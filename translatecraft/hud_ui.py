@@ -1,0 +1,1359 @@
+"""Frameless dark Ghost HUD desktop UI with supersampled controls and WCAG 2.2 AA polish."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+import ctypes
+from pathlib import Path
+import queue
+import re
+import threading
+import time
+import tkinter as tk
+from tkinter import font as tkfont
+
+from .agy_engine import TranslationEngine
+from .cache import TranslationResult
+from .config import AppConfig
+from .prompts import detect_direction, parse_gear2_output
+from .ui_kit import (
+    BG_CODE,
+    BG_ELEVATED,
+    BG_HOUSING,
+    BG_HOVER,
+    BG_SHEET,
+    BORDER_CONTROL,
+    BORDER_SUBTLE,
+    CODE_INK,
+    FOCUS_RING,
+    INK_PRIMARY,
+    INK_SECONDARY,
+    INK_SUBTLE,
+    REGISTER_BARS,
+    SIGNAL_EN2ZH,
+    SIGNAL_G1,
+    SIGNAL_G1_INK,
+    SIGNAL_G2,
+    SIGNAL_G2_INK,
+    STATUS_ERR,
+    STATUS_OK,
+    STATUS_WARN,
+    HudIconButton,
+    HudPillButton,
+    render_rounded_pill,
+)
+from .win32_integration import (
+    CaptureResult,
+    apply_win11_rounded_dark_window,
+    capture_selected_text_detailed,
+    get_cursor_clamped_position,
+    get_cursor_pos,
+    get_foreground_window_hwnd,
+    parse_hotkey,
+    set_clipboard_text_win32,
+)
+
+HUD_WIDTH = 564
+HUD_MIN_HEIGHT = 230
+HUD_MAX_HEIGHT = 660
+
+_MD_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$")
+_MD_HEADING_RE = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
+_MD_HR_RE = re.compile(r"^[ \t]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_MD_QUOTE_RE = re.compile(r"^[ \t]{0,3}> ?(.*)$")
+_MD_LIST_RE = re.compile(r"^([ \t]*)([-*+]|\d+\.)[ \t]+(.*)$")
+_MD_TASK_RE = re.compile(r"^\[([ xX])\][ \t]+(.*)$")
+_MD_ALERT_RE = re.compile(r"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$", re.IGNORECASE)
+_MD_INLINE_TOKEN_RE = re.compile(
+    r"(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]+\]\([^)\n]+\))"
+)
+
+
+class GhostHudApp:
+    """Tray-hosted floating translation HUD with single-threaded Tk queue dispatch."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        engine: TranslationEngine,
+        icon_path: Path | None = None,
+        on_exit_request: Callable[[], None] | None = None,
+        on_open_workbench: Callable[[], None] | None = None,
+    ) -> None:
+        self.config = config
+        self.engine = engine
+        self.icon_path = icon_path
+        self.on_exit_request = on_exit_request
+        self.on_open_workbench = on_open_workbench
+
+        self._ui_queue: queue.Queue[tuple[str, object]] = queue.Queue()
+        self._visible = False
+        self._pinned = False
+        self._source_expanded = False
+        self._shown_at = 0.0
+        self._request_seq = 0
+        self._seq_lock = threading.Lock()
+        self._drag_origin: tuple[int, int] = (0, 0)
+
+        self._current_source = ""
+        self._current_direction = "auto"
+        self._effective_direction = "zh2en"
+        self._current_gear = 1
+        self._markdown_rendered = True
+        self._last_streaming_text = ""
+        self._current_result: TranslationResult | None = None
+        self._pending_anchor: tuple[int, int] | None = None
+        try:
+            self._selection_vk = parse_hotkey(config.hotkey_selection)[1]
+        except ValueError:
+            self._selection_vk = ord("Q")
+        self._toast_after_id: str | None = None
+        self._copy_reset_after_id: str | None = None
+        self._badge_img = None
+
+        self.root = tk.Tk()
+        self._setup_window()
+        self._build_widgets()
+        self._bind_events()
+
+    def _setup_window(self) -> None:
+        self.root.title("TranslateCraft")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.configure(bg=BORDER_CONTROL)
+        if self.icon_path and self.icon_path.exists():
+            try:
+                self.root.iconbitmap(str(self.icon_path))
+            except tk.TclError:
+                pass
+        self.root.withdraw()
+
+        self.font_brand = tkfont.Font(family="Microsoft YaHei UI", size=10, weight="bold")
+        self.font_ui = tkfont.Font(family="Microsoft YaHei UI", size=10)
+        self.font_small = tkfont.Font(family="Microsoft YaHei UI", size=9)
+        self.font_output = tkfont.Font(family="Microsoft YaHei UI", size=11)
+        self.font_h1 = tkfont.Font(family="Microsoft YaHei UI", size=13, weight="bold")
+        self.font_h2 = tkfont.Font(family="Microsoft YaHei UI", size=12, weight="bold")
+        self.font_h3 = tkfont.Font(family="Microsoft YaHei UI", size=11, weight="bold")
+        self.font_bold = tkfont.Font(family="Microsoft YaHei UI", size=11, weight="bold")
+        self.font_italic = tkfont.Font(family="Microsoft YaHei UI", size=11, slant="italic")
+        self.font_strike = tkfont.Font(family="Microsoft YaHei UI", size=11, overstrike=True)
+        self.font_link = tkfont.Font(family="Microsoft YaHei UI", size=11, underline=True)
+        self.font_mono = tkfont.Font(family="Consolas", size=9)
+        self.font_code = tkfont.Font(family="Consolas", size=10)
+
+    def _build_widgets(self) -> None:
+        self.outer = tk.Frame(self.root, bg=BG_HOUSING, padx=16, pady=14)
+        self.outer.pack(fill="both", expand=True, padx=1, pady=1)
+
+        # --- Row 1: Top Instrument Header (Draggable) ---
+        self.header = tk.Frame(self.outer, bg=BG_HOUSING, cursor="fleur")
+        self.header.pack(fill="x", pady=(0, 10))
+
+        self.brand_badge = tk.Canvas(
+            self.header,
+            width=26,
+            height=26,
+            bg=BG_HOUSING,
+            highlightthickness=0,
+            bd=0,
+        )
+        self._badge_img = render_rounded_pill(
+            self.brand_badge,
+            26,
+            26,
+            radius=7,
+            fill=BG_ELEVATED,
+            outline=SIGNAL_G1,
+            outline_width=1,
+        )
+        self.brand_badge.create_image(0, 0, anchor="nw", image=self._badge_img)
+        self.brand_badge.create_text(13, 13, text="TC", fill=SIGNAL_G1, font=self.font_mono)
+        self.brand_badge.pack(side="left", padx=(0, 8))
+
+        self.brand_lbl = tk.Label(
+            self.header,
+            text="TranslateCraft",
+            bg=BG_HOUSING,
+            fg=INK_PRIMARY,
+            font=self.font_brand,
+        )
+        self.brand_lbl.pack(side="left")
+
+        self.status_lbl = tk.Label(
+            self.header,
+            text="  ◌ 预热中...",
+            bg=BG_HOUSING,
+            fg=STATUS_WARN,
+            font=self.font_small,
+        )
+        self.status_lbl.pack(side="left", padx=(6, 0))
+
+        # Right icon actions (all >=28x28px WCAG AA targets with crisp vector icons)
+        self.close_btn = HudIconButton(
+            self.header,
+            icon="close",
+            command=self.hide,
+            fg=INK_SECONDARY,
+        )
+        self.close_btn.pack(side="right", padx=(4, 0))
+
+        self.pin_btn = HudIconButton(
+            self.header,
+            icon="pin",
+            command=self._toggle_pin,
+            fg=INK_SECONDARY,
+            active_fg=SIGNAL_G1,
+        )
+        self.pin_btn.pack(side="right", padx=(4, 0))
+
+        self.studio_btn = HudPillButton(
+            self.header,
+            text="工作台",
+            icon="studio",
+            command=self._open_workbench,
+            font=self.font_small,
+            bg_parent=BG_HOUSING,
+            fill=BG_ELEVATED,
+            hover_fill=BG_HOVER,
+            fg=INK_SECONDARY,
+            outline=BORDER_SUBTLE,
+            pad_x=8,
+        )
+        self.studio_btn.pack(side="right", padx=(6, 2))
+
+        self.dir_btn = HudPillButton(
+            self.header,
+            text="中 → 英",
+            icon="swap",
+            command=self._flip_direction,
+            font=self.font_small,
+            bg_parent=BG_HOUSING,
+            fill=BG_ELEVATED,
+            hover_fill=BG_HOVER,
+            fg=SIGNAL_G1,
+            outline=BORDER_CONTROL,
+            pad_x=9,
+        )
+        self.dir_btn.pack(side="right", padx=(4, 0))
+
+        # --- Row 2: Tactile Segmented Gear Shifter + Telemetry ---
+        self.gear_bar = tk.Frame(self.outer, bg=BG_HOUSING)
+        self.gear_bar.pack(fill="x", pady=(0, 10))
+
+        self.shifter_shell = tk.Frame(
+            self.gear_bar,
+            bg=BG_SHEET,
+            highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE,
+            padx=3,
+            pady=3,
+        )
+        self.shifter_shell.pack(side="left")
+
+        self.gear1_pill = HudPillButton(
+            self.shifter_shell,
+            text="1档 · 极速直译",
+            command=lambda: self._switch_gear(1),
+            font=self.font_small,
+            bg_parent=BG_SHEET,
+            fill=BG_SHEET,
+            hover_fill=BG_HOVER,
+            fg=INK_SECONDARY,
+            outline=BG_SHEET,
+            active=True,
+            active_fill=SIGNAL_G1,
+            active_fg=SIGNAL_G1_INK,
+            radius=6,
+            pad_x=10,
+        )
+        self.gear1_pill.pack(side="left", padx=(0, 3))
+
+        self.gear2_pill = HudPillButton(
+            self.shifter_shell,
+            text="2档 · 三版精修",
+            icon="spark",
+            icon_size=13,
+            command=lambda: self._switch_gear(2),
+            font=self.font_small,
+            bg_parent=BG_SHEET,
+            fill=BG_SHEET,
+            hover_fill=BG_HOVER,
+            fg=INK_SECONDARY,
+            outline=BG_SHEET,
+            active=False,
+            active_fill=SIGNAL_G2,
+            active_fg=SIGNAL_G2_INK,
+            radius=6,
+            pad_x=10,
+        )
+        self.gear2_pill.pack(side="left")
+
+        self.md_mode_btn = HudPillButton(
+            self.gear_bar,
+            text="MD 渲染",
+            command=self._toggle_markdown_view,
+            font=self.font_small,
+            bg_parent=BG_HOUSING,
+            fill=BG_ELEVATED,
+            hover_fill=BG_HOVER,
+            fg=SIGNAL_G1,
+            outline=BORDER_SUBTLE,
+            radius=6,
+            pad_x=8,
+        )
+        self.md_mode_btn.pack(side="right", padx=(6, 0))
+
+        self.meta_lbl = tk.Label(
+            self.gear_bar,
+            text="",
+            bg=BG_HOUSING,
+            fg=INK_SUBTLE,
+            font=self.font_mono,
+        )
+        self.meta_lbl.pack(side="right", padx=(6, 0))
+
+        # --- Row 3: Source Folio (Accent Strip + Compact Preview or Editable Box) ---
+        self.source_card = tk.Frame(
+            self.outer,
+            bg=BG_SHEET,
+            highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE,
+        )
+        self.source_card.pack(fill="x", pady=(0, 10))
+
+        self.source_accent = tk.Frame(self.source_card, bg=SIGNAL_G1, width=3)
+        self.source_accent.pack(side="left", fill="y")
+
+        self.source_inner = tk.Frame(self.source_card, bg=BG_SHEET, padx=11, pady=8)
+        self.source_inner.pack(side="left", fill="both", expand=True)
+
+        # Compact preview row
+        self.source_preview_row = tk.Frame(self.source_inner, bg=BG_SHEET)
+        self.source_preview_row.pack(fill="x")
+
+        self.source_preview_lbl = tk.Label(
+            self.source_preview_row,
+            text="选中文本按 Alt+Q，或点击编辑输入待翻译内容",
+            bg=BG_SHEET,
+            fg=INK_SECONDARY,
+            font=self.font_small,
+            anchor="w",
+            justify="left",
+            wraplength=HUD_WIDTH - 138,
+            cursor="hand2",
+        )
+        self.source_preview_lbl.pack(side="left", fill="x", expand=True)
+
+        self.edit_source_btn = HudPillButton(
+            self.source_preview_row,
+            text="编辑",
+            icon="edit",
+            icon_size=13,
+            command=lambda: self._set_source_expanded(True),
+            font=self.font_small,
+            bg_parent=BG_SHEET,
+            fill=BG_ELEVATED,
+            hover_fill=BG_HOVER,
+            fg=INK_SECONDARY,
+            outline=BORDER_SUBTLE,
+            pad_x=8,
+        )
+        self.edit_source_btn.pack(side="right", padx=(8, 0))
+
+        # Expanded editable composer
+        self.source_input_frame = tk.Frame(self.source_inner, bg=BG_SHEET)
+        self.source_box_border = tk.Frame(
+            self.source_input_frame,
+            bg=BG_HOUSING,
+            highlightthickness=1,
+            highlightbackground=BORDER_CONTROL,
+            highlightcolor=FOCUS_RING,
+            padx=8,
+            pady=6,
+        )
+        self.source_box_border.pack(fill="x")
+
+        self.source_text = tk.Text(
+            self.source_box_border,
+            height=3,
+            bg=BG_HOUSING,
+            fg=INK_PRIMARY,
+            insertbackground=SIGNAL_G1,
+            selectbackground="#1E40AF",
+            relief="flat",
+            font=self.font_ui,
+            wrap="word",
+            borderwidth=0,
+            spacing1=2,
+            spacing2=4,
+            spacing3=2,
+        )
+        self.source_text.pack(fill="x", expand=True)
+
+        self.input_action_row = tk.Frame(self.source_input_frame, bg=BG_SHEET)
+        self.input_action_row.pack(fill="x", pady=(8, 0))
+
+        self.char_count_lbl = tk.Label(
+            self.input_action_row,
+            text="0 字 · Enter 翻译 · Shift+Enter 换行",
+            bg=BG_SHEET,
+            fg=INK_SUBTLE,
+            font=self.font_small,
+        )
+        self.char_count_lbl.pack(side="left")
+
+        self.translate_btn = HudPillButton(
+            self.input_action_row,
+            text="翻译 ↵",
+            command=self._submit_input_box,
+            font=self.font_small,
+            bg_parent=BG_SHEET,
+            active=True,
+            active_fill=SIGNAL_G1,
+            active_fg=SIGNAL_G1_INK,
+            radius=7,
+            pad_x=12,
+        )
+        self.translate_btn.pack(side="right")
+
+        # --- Row 4: Output Container (Gear 1 Sheet OR Gear 2 Register Folios) ---
+        self.output_container = tk.Frame(self.outer, bg=BG_HOUSING)
+        self.output_container.pack(fill="both", expand=True)
+
+        # Gear 1 editorial output sheet
+        self.gear1_frame = tk.Frame(
+            self.output_container,
+            bg=BG_SHEET,
+            highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE,
+            padx=14,
+            pady=12,
+        )
+        self.gear1_text = tk.Text(
+            self.gear1_frame,
+            height=3,
+            bg=BG_SHEET,
+            fg=INK_PRIMARY,
+            relief="flat",
+            font=self.font_output,
+            wrap="word",
+            borderwidth=0,
+            selectbackground="#1E40AF",
+            cursor="arrow",
+            spacing1=3,
+            spacing2=5,
+            spacing3=4,
+        )
+        self._configure_markdown_tags(self.gear1_text)
+        self.gear1_text.pack(fill="x", expand=True)
+        self.gear1_text.configure(state="disabled")
+
+        self.naming_row = tk.Frame(self.gear1_frame, bg=BG_SHEET)
+
+        self.copy_g1_row = tk.Frame(self.gear1_frame, bg=BG_SHEET)
+        self.copy_g1_row.pack(fill="x", pady=(10, 0))
+
+        self.g1_model_lbl = tk.Label(
+            self.copy_g1_row,
+            text=self.config.gear1_model,
+            bg=BG_SHEET,
+            fg=INK_SUBTLE,
+            font=self.font_mono,
+        )
+        self.g1_model_lbl.pack(side="left")
+
+        self.copy_g1_btn = HudPillButton(
+            self.copy_g1_row,
+            text="复制译文 (Enter)",
+            icon="copy",
+            icon_size=14,
+            command=self._copy_primary_and_maybe_close,
+            font=self.font_small,
+            bg_parent=BG_SHEET,
+            fill=BG_ELEVATED,
+            hover_fill=BG_HOVER,
+            fg=INK_PRIMARY,
+            outline=BORDER_CONTROL,
+            pad_x=10,
+        )
+        self.copy_g1_btn.pack(side="right")
+
+        # Gear 2 three register folio cards + note
+        self.gear2_frame = tk.Frame(self.output_container, bg=BG_HOUSING)
+        self._variant_cards: list[dict] = []
+        for idx in range(1, 4):
+            accent_color = REGISTER_BARS[idx - 1]
+            card = tk.Frame(
+                self.gear2_frame,
+                bg=BG_SHEET,
+                highlightthickness=1,
+                highlightbackground=BORDER_SUBTLE,
+                highlightcolor=FOCUS_RING,
+                takefocus=1,
+                cursor="hand2",
+            )
+            card.pack(fill="x", pady=(0, 7))
+
+            stripe = tk.Frame(card, bg=accent_color, width=3)
+            stripe.pack(side="left", fill="y")
+
+            inner = tk.Frame(card, bg=BG_SHEET, padx=11, pady=8, cursor="hand2")
+            inner.pack(side="left", fill="both", expand=True)
+
+            hdr_row = tk.Frame(inner, bg=BG_SHEET, cursor="hand2")
+            hdr_row.pack(fill="x")
+
+            keycap = tk.Label(
+                hdr_row,
+                text=f" {idx} ",
+                bg=BG_ELEVATED,
+                fg=accent_color,
+                font=self.font_mono,
+                highlightthickness=1,
+                highlightbackground=BORDER_CONTROL,
+            )
+            keycap.pack(side="left", padx=(0, 7))
+
+            hdr = tk.Label(
+                hdr_row,
+                text="等待精修...",
+                bg=BG_SHEET,
+                fg=INK_SECONDARY,
+                font=self.font_small,
+                anchor="w",
+                cursor="hand2",
+            )
+            hdr.pack(side="left", fill="x", expand=True)
+
+            hint = tk.Label(
+                hdr_row,
+                text=f"按 {idx} 复制",
+                bg=BG_SHEET,
+                fg=INK_SUBTLE,
+                font=self.font_small,
+                cursor="hand2",
+            )
+            hint.pack(side="right")
+
+            body = tk.Text(
+                inner,
+                height=2,
+                bg=BG_SHEET,
+                fg=INK_PRIMARY,
+                relief="flat",
+                font=self.font_ui,
+                wrap="word",
+                borderwidth=0,
+                highlightthickness=0,
+                cursor="hand2",
+                spacing1=2,
+                spacing2=4,
+                spacing3=2,
+            )
+            self._configure_markdown_tags(body)
+            body.configure(state="disabled")
+            body.pack(fill="x", pady=(5, 0))
+
+            self._variant_cards.append(
+                {
+                    "index": idx,
+                    "card": card,
+                    "inner": inner,
+                    "hdr_row": hdr_row,
+                    "hdr": hdr,
+                    "hint": hint,
+                    "body": body,
+                }
+            )
+
+        self.note_card = tk.Frame(
+            self.gear2_frame,
+            bg="#121722",
+            highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE,
+        )
+        self.note_card.pack(fill="x", pady=(1, 0))
+        tk.Frame(self.note_card, bg=BORDER_CONTROL, width=3).pack(side="left", fill="y")
+        self.note_lbl = tk.Label(
+            self.note_card,
+            text="",
+            bg="#121722",
+            fg=INK_SECONDARY,
+            font=self.font_small,
+            anchor="w",
+            justify="left",
+            wraplength=HUD_WIDTH - 76,
+            padx=10,
+            pady=7,
+        )
+        self.note_lbl.pack(side="left", fill="x", expand=True)
+
+        # --- Row 5: Accessible Footer Bar ---
+        self.footer = tk.Frame(self.outer, bg=BG_HOUSING)
+        self.footer.pack(fill="x", pady=(10, 0))
+        self.footer_lbl = tk.Label(
+            self.footer,
+            text="Enter 复制关闭  ·  Tab 换档  ·  Alt+M 视图  ·  Alt+D 换向  ·  Esc 收起",
+            bg=BG_HOUSING,
+            fg=INK_SUBTLE,
+            font=self.font_small,
+            anchor="w",
+        )
+        self.footer_lbl.pack(side="left")
+
+        self.toast_lbl = tk.Label(
+            self.footer,
+            text="",
+            bg=BG_HOUSING,
+            fg=STATUS_OK,
+            font=self.font_small,
+            anchor="e",
+        )
+        self.toast_lbl.pack(side="right")
+
+        self._show_gear1_panel()
+
+    def _bind_events(self) -> None:
+        for widget in (self.header, self.brand_badge, self.brand_lbl, self.status_lbl, self.meta_lbl):
+            widget.bind("<ButtonPress-1>", self._start_drag)
+            widget.bind("<B1-Motion>", self._on_drag)
+
+        self.source_preview_lbl.bind("<Button-1>", lambda _e: self._set_source_expanded(True))
+        self.source_text.bind("<KeyRelease>", self._on_source_modified)
+
+        for info in self._variant_cards:
+            idx = info["index"]
+            card = info["card"]
+            hover_targets = (info["inner"], info["hdr_row"], info["hdr"], info["hint"], info["body"])
+
+            def _set_card_bg(bg: str, c: tk.Frame = card, targets: tuple = hover_targets) -> None:
+                c.configure(bg=bg)
+                for w in targets:
+                    w.configure(bg=bg)
+
+            for w in (card, *hover_targets):
+                w.bind("<Button-1>", lambda _e, i=idx: self._copy_variant(i))
+                w.bind("<Enter>", lambda _e, fn=_set_card_bg: fn(BG_HOVER))
+                w.bind("<Leave>", lambda _e, fn=_set_card_bg: fn(BG_SHEET))
+            card.bind("<FocusIn>", lambda _e, c=card: c.configure(highlightthickness=2, highlightbackground=FOCUS_RING))
+            card.bind("<FocusOut>", lambda _e, c=card: c.configure(highlightthickness=1, highlightbackground=BORDER_SUBTLE))
+            card.bind("<Return>", lambda _e, i=idx: (self._copy_variant(i), "break")[1])
+            card.bind("<space>", lambda _e, i=idx: (self._copy_variant(i), "break")[1])
+
+        self.root.bind("<Escape>", lambda _e: self.hide())
+        self.root.bind("<Tab>", self._on_tab_key)
+        self.root.bind("<Return>", self._on_return_key)
+        self.root.bind("<Control-e>", lambda _e: self._toggle_source_expanded())
+        self.root.bind("<Control-E>", lambda _e: self._toggle_source_expanded())
+        self.root.bind("<Alt-d>", lambda _e: self._flip_direction())
+        self.root.bind("<Alt-D>", lambda _e: self._flip_direction())
+        self.root.bind("<Alt-m>", lambda _e: self._toggle_markdown_view())
+        self.root.bind("<Alt-M>", lambda _e: self._toggle_markdown_view())
+        for num in ("1", "2", "3"):
+            self.root.bind(num, self._on_number_key)
+
+        self.source_text.bind("<Return>", self._on_source_return)
+        self.source_text.bind("<Shift-Return>", lambda _e: None)
+        self.source_text.bind("<Control-Return>", lambda _e: (self._submit_input_box(), "break")[1])
+        self.source_text.bind("<Tab>", self._on_tab_key)
+
+        self.root.bind("<FocusOut>", self._on_focus_out)
+        self.root.protocol("WM_DELETE_WINDOW", self.hide)
+
+    # --- Thread-safe UI Queue API ---
+
+    def post_status(self, state: str, detail: str) -> None:
+        self._ui_queue.put(("status", (state, detail)))
+
+    def post_selection_hotkey(self) -> None:
+        # Snapshot foreground HWND & mouse position IMMEDIATELY on the hotkey thread
+        target_hwnd = get_foreground_window_hwnd()
+        cursor_pos = get_cursor_pos()
+        self._ui_queue.put(("hotkey_selection", (target_hwnd, cursor_pos)))
+
+    def post_input_hotkey(self) -> None:
+        self._ui_queue.put(("hotkey_input", get_cursor_pos()))
+
+    def post_warning(self, message: str) -> None:
+        self._ui_queue.put(("warning", message))
+
+    def post_quit(self) -> None:
+        self._ui_queue.put(("quit", None))
+
+    def _poll_queue(self) -> None:
+        try:
+            while True:
+                kind, payload = self._ui_queue.get_nowait()
+                self._handle_queue_event(kind, payload)
+        except queue.Empty:
+            pass
+        self.root.after(16, self._poll_queue)
+
+    def _handle_queue_event(self, kind: str, payload: object) -> None:
+        if kind == "status":
+            state, detail = payload  # type: ignore[misc]
+            self._render_status(str(state), str(detail))
+        elif kind == "hotkey_selection":
+            target_hwnd, cursor_pos = payload if isinstance(payload, tuple) else (0, None)
+            self._handle_selection_trigger(int(target_hwnd), cursor_pos)
+        elif kind == "hotkey_input":
+            self._pending_anchor = payload if isinstance(payload, tuple) else None
+            self._open_input_hud()
+        elif kind == "warning":
+            self._open_input_hud(prefill_warning=str(payload))
+        elif kind == "delta":
+            req_id, gear, text = payload  # type: ignore[misc]
+            if req_id == self._current_seq():
+                self._render_streaming_delta(int(gear), str(text))
+        elif kind == "result":
+            req_id, res = payload  # type: ignore[misc]
+            if req_id == self._current_seq():
+                self._render_result(res)  # type: ignore[arg-type]
+        elif kind == "error":
+            req_id, msg = payload  # type: ignore[misc]
+            if req_id == self._current_seq():
+                self._render_error(str(msg))
+        elif kind == "quit":
+            self._quit_immediately()
+
+    # --- Window Lifecycle & Positioning ---
+
+    def _apply_dwm_and_position(self, reposition: bool) -> None:
+        self.root.update_idletasks()
+        req_h = min(HUD_MAX_HEIGHT, max(HUD_MIN_HEIGHT, self.outer.winfo_reqheight() + 4))
+        if reposition:
+            x, y = get_cursor_clamped_position(HUD_WIDTH, req_h, anchor=self._pending_anchor)
+            self._pending_anchor = None
+            self.root.geometry(f"{HUD_WIDTH}x{req_h}+{x}+{y}")
+        else:
+            x = self.root.winfo_x()
+            y = self.root.winfo_y()
+            self.root.geometry(f"{HUD_WIDTH}x{req_h}+{x}+{y}")
+
+        hwnd = self.root.winfo_id()
+        parent_hwnd = ctypes.windll.user32.GetParent(hwnd)
+        apply_win11_rounded_dark_window(parent_hwnd or hwnd)
+
+    def show(self, focus_input: bool = False) -> None:
+        reposition = not self._visible
+        self._visible = True
+        self._shown_at = time.monotonic()
+        self.root.deiconify()
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self._apply_dwm_and_position(reposition=reposition)
+        self.root.focus_force()
+        if focus_input:
+            self.source_text.focus_set()
+        else:
+            self.outer.focus_set()
+
+    def hide(self) -> None:
+        self._visible = False
+        self._cancel_pending()
+        self.root.withdraw()
+
+    def _on_focus_out(self, _event: tk.Event) -> None:
+        if not self._visible or self._pinned:
+            return
+        self.root.after(80, self._check_focus_loss)
+
+    def _check_focus_loss(self) -> None:
+        if not self._visible or self._pinned:
+            return
+        if time.monotonic() - self._shown_at < 0.45:
+            return
+        if self.root.focus_displayof() is None:
+            self.hide()
+
+    def _start_drag(self, event: tk.Event) -> None:
+        self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
+
+    def _on_drag(self, event: tk.Event) -> None:
+        nx = event.x_root - self._drag_origin[0]
+        ny = event.y_root - self._drag_origin[1]
+        self.root.geometry(f"+{nx}+{ny}")
+
+    def _toggle_pin(self) -> None:
+        self._pinned = not self._pinned
+        self.pin_btn.configure_state(
+            icon="pin_active" if self._pinned else "pin",
+            active=self._pinned,
+        )
+        self._show_toast("✓ 已固定窗口" if self._pinned else "已取消固定")
+
+    def _open_workbench(self) -> None:
+        if self.on_open_workbench is not None:
+            threading.Thread(target=self.on_open_workbench, name="tc-open-web", daemon=True).start()
+            self._show_toast("✓ 已打开 Web 工作台")
+        else:
+            self._show_toast("Web 工作台未启用", color=STATUS_WARN)
+
+    # --- Hotkey & Translation Flow ---
+
+    def _handle_selection_trigger(
+        self,
+        target_hwnd: int = 0,
+        cursor_pos: tuple[int, int] | None = None,
+    ) -> None:
+        def _capture_worker() -> None:
+            result = capture_selected_text_detailed(
+                trigger_vk=self._selection_vk,
+                target_hwnd=target_hwnd or None,
+                cursor_pos=cursor_pos,
+                restore_clipboard=True,
+            )
+            self.root.after(0, lambda: self._on_selection_captured(result, cursor_pos))
+
+        threading.Thread(target=_capture_worker, name="tc-capture", daemon=True).start()
+
+    def _on_selection_captured(
+        self,
+        captured: CaptureResult,
+        cursor_pos: tuple[int, int] | None = None,
+    ) -> None:
+        self._pending_anchor = cursor_pos
+        if not captured.text:
+            self._open_input_hud(prefill_warning="未检测到选中文本或剪贴板内容，请直接输入后按 Enter")
+            return
+        self._current_direction = "auto"
+        self._set_source_expanded(False)
+        self._start_translation(captured.text, gear=1, focus_input=False)
+        if captured.source == "clipboard":
+            self._show_toast("未检测到新选区，已回退翻译剪贴板", color=STATUS_WARN)
+
+    def _open_input_hud(self, prefill_warning: str = "") -> None:
+        self._current_direction = "auto"
+        self._set_source_expanded(True)
+        self.source_text.delete("1.0", "end")
+        if self._current_source and not prefill_warning:
+            self.source_text.insert("1.0", self._current_source)
+            self.source_text.tag_add("sel", "1.0", "end")
+        self._on_source_modified()
+        self._show_gear1_panel()
+        self._set_gear1_text(prefill_warning or "输入中英文片段或代码注释，按 Enter 极速互译；Tab 切换 2 档三版精修。")
+        self.meta_lbl.configure(text="")
+        self.show(focus_input=True)
+
+    def _set_source_expanded(self, expanded: bool) -> None:
+        self._source_expanded = expanded
+        if expanded:
+            self.source_preview_row.pack_forget()
+            self.source_input_frame.pack(fill="x")
+            self._on_source_modified()
+        else:
+            self.source_input_frame.pack_forget()
+            self.source_preview_row.pack(fill="x")
+
+    def _toggle_source_expanded(self) -> str:
+        new_state = not self._source_expanded
+        self._set_source_expanded(new_state)
+        if new_state:
+            self.source_text.delete("1.0", "end")
+            self.source_text.insert("1.0", self._current_source)
+            self._on_source_modified()
+            self.source_text.focus_set()
+        else:
+            self.outer.focus_set()
+        self._apply_dwm_and_position(reposition=False)
+        return "break"
+
+    def _on_source_modified(self, _event: tk.Event | None = None) -> None:
+        raw = self.source_text.get("1.0", "end").strip()
+        self.char_count_lbl.configure(text=f"{len(raw)} 字 · Enter 翻译 · Shift+Enter 换行")
+        if raw:
+            self._current_direction = "auto"
+            self._effective_direction = detect_direction(raw, override="auto")
+            self._update_direction_pill()
+
+    def _submit_input_box(self) -> None:
+        text = self.source_text.get("1.0", "end").strip()
+        if not text:
+            self._show_toast("请先输入待翻译文本", color=STATUS_WARN)
+            return
+        self._current_direction = "auto"
+        self._start_translation(text, gear=self._current_gear, focus_input=False)
+        self.outer.focus_set()
+
+    def _next_seq(self) -> int:
+        with self._seq_lock:
+            self._request_seq += 1
+            return self._request_seq
+
+    def _current_seq(self) -> int:
+        with self._seq_lock:
+            return self._request_seq
+
+    def _cancel_pending(self) -> None:
+        with self._seq_lock:
+            self._request_seq += 1
+
+    def _switch_gear(self, target_gear: int) -> None:
+        text = (
+            self.source_text.get("1.0", "end").strip()
+            if self._source_expanded
+            else self._current_source
+        )
+        self._current_gear = target_gear
+        if not text:
+            if target_gear == 1:
+                self._show_gear1_panel()
+            else:
+                self._show_gear2_panel()
+            self._apply_dwm_and_position(reposition=False)
+            return
+        self._start_translation(text, gear=target_gear, focus_input=False)
+
+    def _start_translation(
+        self,
+        text: str,
+        gear: int,
+        focus_input: bool = False,
+        bypass_cache: bool = False,
+    ) -> None:
+        cleaned = text.strip()
+        if not cleaned:
+            return
+
+        self._current_source = cleaned
+        self._current_gear = gear
+        self._current_result = None
+        self._effective_direction = detect_direction(cleaned, override=self._current_direction)
+        self._update_direction_pill()
+
+        preview = cleaned.replace("\n", " ↵ ")
+        if len(preview) > 120:
+            preview = preview[:117] + "..."
+        self.source_preview_lbl.configure(text=preview)
+
+        if gear == 1:
+            self._show_gear1_panel()
+            self._set_gear1_text("▍ 正在高速翻译...")
+            self._render_naming_chips(())
+            self.meta_lbl.configure(text="1档 · 响应中")
+        else:
+            self._show_gear2_panel()
+            for info in self._variant_cards:
+                info["hdr"].configure(text="正在生成语域变体...")
+                self._insert_formatted_text(info["body"], "▍", max_lines=5)
+            self.note_lbl.configure(text="措辞点拨：正在通过高阶模型生成多语气对照...")
+            self.meta_lbl.configure(text="2档 · 精修中")
+
+        self.show(focus_input=focus_input)
+        req_id = self._next_seq()
+        direction_override = self._current_direction
+
+        def _worker() -> None:
+            try:
+                res = self.engine.translate(
+                    cleaned,
+                    gear=gear,
+                    direction_override=direction_override,
+                    on_delta=lambda partial: self._ui_queue.put(("delta", (req_id, gear, partial))),
+                    is_cancelled=lambda: req_id != self._current_seq(),
+                    bypass_cache=bypass_cache,
+                )
+                self._ui_queue.put(("result", (req_id, res)))
+            except Exception as exc:
+                self._ui_queue.put(("error", (req_id, str(exc))))
+
+        threading.Thread(target=_worker, name=f"tc-req-{req_id}", daemon=True).start()
+
+    # --- Rendering ---
+
+    def _render_status(self, state: str, detail: str) -> None:
+        if state == "ready":
+            self.status_lbl.configure(text=f"  ● {detail}", fg=STATUS_OK)
+        elif state == "warming":
+            self.status_lbl.configure(text=f"  ◌ {detail}", fg=STATUS_WARN)
+        elif state == "error":
+            self.status_lbl.configure(text="  ▲ CLI 异常", fg=STATUS_ERR)
+        else:
+            self.status_lbl.configure(text=f"  ○ {detail}", fg=INK_SUBTLE)
+
+    def _update_direction_pill(self) -> None:
+        is_zh2en = self._effective_direction == "zh2en"
+        arrow = "中→英" if is_zh2en else "英→中"
+        label = f"自动 {arrow}" if self._current_direction == "auto" else f"手动 {arrow}"
+        accent = SIGNAL_G1 if is_zh2en else SIGNAL_EN2ZH
+        self.dir_btn.configure_state(text=label, fg=accent)
+        self.source_accent.configure(bg=accent)
+
+    def _show_gear1_panel(self) -> None:
+        self.gear2_frame.pack_forget()
+        self.gear1_frame.pack(fill="both", expand=True)
+        self.gear1_pill.configure_state(active=True)
+        self.gear2_pill.configure_state(active=False)
+
+    def _show_gear2_panel(self) -> None:
+        self.gear1_frame.pack_forget()
+        self.gear2_frame.pack(fill="both", expand=True)
+        self.gear1_pill.configure_state(active=False)
+        self.gear2_pill.configure_state(active=True)
+
+    def _configure_markdown_tags(self, widget: tk.Text) -> None:
+        widget.tag_configure("h1", font=self.font_h1, foreground=INK_PRIMARY, spacing1=8, spacing3=4)
+        widget.tag_configure("h2", font=self.font_h2, foreground=INK_PRIMARY, spacing1=7, spacing3=3)
+        widget.tag_configure("h3", font=self.font_h3, foreground=SIGNAL_G1, spacing1=6, spacing3=2)
+        widget.tag_configure("bold", font=self.font_bold, foreground=INK_PRIMARY)
+        widget.tag_configure("italic", font=self.font_italic, foreground=INK_SECONDARY)
+        widget.tag_configure("strike", font=self.font_strike, foreground=INK_SUBTLE)
+        widget.tag_configure("code", font=self.font_code, background=BG_CODE, foreground=CODE_INK)
+        widget.tag_configure(
+            "code_block",
+            font=self.font_mono,
+            background=BG_HOUSING,
+            foreground=INK_PRIMARY,
+            lmargin1=12,
+            lmargin2=12,
+            rmargin=10,
+            spacing1=1,
+            spacing3=1,
+        )
+        widget.tag_configure(
+            "code_lang",
+            font=self.font_mono,
+            background="#101520",
+            foreground=INK_SUBTLE,
+            lmargin1=12,
+            lmargin2=12,
+            spacing1=5,
+            spacing3=2,
+        )
+        widget.tag_configure("quote_bar", font=self.font_bold, foreground=SIGNAL_G1, lmargin1=8, lmargin2=18)
+        widget.tag_configure("quote", font=self.font_italic, foreground=INK_SECONDARY, lmargin1=8, lmargin2=18)
+        widget.tag_configure("list_bullet", font=self.font_bold, foreground=SIGNAL_G1, lmargin1=8, lmargin2=22)
+        widget.tag_configure("list_body", lmargin1=8, lmargin2=22)
+        widget.tag_configure("task_done", font=self.font_bold, foreground=STATUS_OK, lmargin1=8, lmargin2=24)
+        widget.tag_configure("task_todo", font=self.font_bold, foreground=INK_SUBTLE, lmargin1=8, lmargin2=24)
+        widget.tag_configure(
+            "table",
+            font=self.font_mono,
+            background=BG_HOUSING,
+            foreground=INK_SECONDARY,
+            lmargin1=8,
+            lmargin2=8,
+        )
+        widget.tag_configure("link", font=self.font_link, foreground=SIGNAL_G1)
+        widget.tag_configure("hr", font=self.font_mono, foreground=INK_SUBTLE, spacing1=4, spacing3=4)
+        widget.tag_configure("raw_md", font=self.font_mono, foreground=INK_PRIMARY)
+
+    def _insert_inline_markdown(self, widget: tk.Text, text: str, base_tags: tuple[str, ...] = ()) -> None:
+        for token in _MD_INLINE_TOKEN_RE.split(text):
+            if not token:
+                continue
+            if token.startswith("`") and token.endswith("`") and len(token) >= 2:
+                widget.insert("end", f" {token[1:-1]} ", (*base_tags, "code"))
+            elif (
+                (token.startswith("**") and token.endswith("**"))
+                or (token.startswith("__") and token.endswith("__"))
+            ) and len(token) >= 4:
+                widget.insert("end", token[2:-2], (*base_tags, "bold"))
+            elif token.startswith("~~") and token.endswith("~~") and len(token) >= 4:
+                widget.insert("end", token[2:-2], (*base_tags, "strike"))
+            elif token.startswith("*") and token.endswith("*") and len(token) >= 2:
+                widget.insert("end", token[1:-1], (*base_tags, "italic"))
+            elif token.startswith("[") and "](" in token and token.endswith(")"):
+                split_idx = token.find("](")
+                label = token[1:split_idx]
+                widget.insert("end", label or token[split_idx + 2 : -1], (*base_tags, "link"))
+            else:
+                widget.insert("end", token, base_tags)
+
+    def _insert_formatted_text(self, widget: tk.Text, text: str, max_lines: int = 16) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+
+        normalized = text.replace("\r\n", "\n")
+        if not self._markdown_rendered:
+            widget.insert("end", normalized, ("raw_md",))
+            visual_lines = sum(max(1, len(ln) // 48 + 1) for ln in normalized.splitlines() or [""])
+            widget.configure(height=max(2, min(max_lines, visual_lines)), state="disabled")
+            return
+
+        lines = normalized.split("\n")
+        in_fence = False
+        fence_char = ""
+        fence_len = 0
+        visual_lines = 0
+
+        for idx, line in enumerate(lines):
+            if idx > 0:
+                widget.insert("end", "\n")
+
+            if in_fence:
+                if re.match(rf"^[ \t]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", line):
+                    in_fence = False
+                    continue
+                widget.insert("end", f"  {line}", ("code_block",))
+                visual_lines += max(1, len(line) // 48 + 1)
+                continue
+
+            fm = _MD_FENCE_RE.match(line)
+            if fm and not (fm.group(1).startswith("`") and "`" in fm.group(2)):
+                in_fence = True
+                fence_char = fm.group(1)[0]
+                fence_len = len(fm.group(1))
+                lang = fm.group(2).strip().split()[0] if fm.group(2).strip() else "code"
+                widget.insert("end", f" {lang} ", ("code_lang",))
+                visual_lines += 1
+                continue
+
+            hm = _MD_HEADING_RE.match(line)
+            if hm:
+                level = len(hm.group(1))
+                tag = "h1" if level == 1 else ("h2" if level == 2 else "h3")
+                self._insert_inline_markdown(widget, hm.group(2).strip(), (tag,))
+                visual_lines += max(1, len(hm.group(2)) // 34 + 1)
+                continue
+
+            if _MD_HR_RE.match(line):
+                widget.insert("end", "─" * 38, ("hr",))
+                visual_lines += 1
+                continue
+
+            qm = _MD_QUOTE_RE.match(line)
+            if qm:
+                qbody = qm.group(1).strip()
+                am = _MD_ALERT_RE.match(qbody)
+                widget.insert("end", "│ ", ("quote_bar",))
+                if am:
+                    widget.insert("end", f"[{am.group(1).upper()}]", ("bold",))
+                else:
+                    self._insert_inline_markdown(widget, qbody, ("quote",))
+                visual_lines += max(1, len(qbody) // 40 + 1)
+                continue
+
+            lm = _MD_LIST_RE.match(line)
+            if lm:
+                indent_spaces = len(lm.group(1).replace("\t", "  "))
+                prefix_pad = " " * min(6, indent_spaces)
+                marker = lm.group(2)
+                body_str = lm.group(3)
+                tm = _MD_TASK_RE.match(body_str)
+                if tm:
+                    checked = tm.group(1).lower() == "x"
+                    widget.insert(
+                        "end",
+                        f"{prefix_pad}{'☑' if checked else '☐'} ",
+                        ("task_done" if checked else "task_todo",),
+                    )
+                    self._insert_inline_markdown(widget, tm.group(2), ("list_body",))
+                else:
+                    bullet = "•" if marker in ("-", "*", "+") else marker
+                    widget.insert("end", f"{prefix_pad}{bullet} ", ("list_bullet",))
+                    self._insert_inline_markdown(widget, body_str, ("list_body",))
+                visual_lines += max(1, len(body_str) // 40 + 1)
+                continue
+
+            if "|" in line and line.strip().startswith("|") and line.strip().endswith("|"):
+                widget.insert("end", line.strip(), ("table",))
+                visual_lines += max(1, len(line) // 48 + 1)
+                continue
+
+            self._insert_inline_markdown(widget, line)
+            visual_lines += max(1, len(line) // 42 + 1)
+
+        widget.configure(height=max(2, min(max_lines, visual_lines)), state="disabled")
+
+    def _set_gear1_text(self, text: str) -> None:
+        self._insert_formatted_text(self.gear1_text, text, max_lines=16)
+
+    def _toggle_markdown_view(self) -> str:
+        self._markdown_rendered = not self._markdown_rendered
+        self.md_mode_btn.configure_state(
+            text="MD 渲染" if self._markdown_rendered else "MD 源码",
+            fg=SIGNAL_G1 if self._markdown_rendered else SIGNAL_G2,
+        )
+        if self._current_result is not None:
+            self._render_result(self._current_result)
+        elif self._last_streaming_text:
+            self._render_streaming_delta(self._current_gear, self._last_streaming_text)
+        self._show_toast("✓ 已切换为 Markdown 渲染视图" if self._markdown_rendered else "✓ 已切换为 Markdown 源码视图")
+        return "break"
+
+    def _render_naming_chips(self, suggestions: tuple[str, ...]) -> None:
+        for child in self.naming_row.winfo_children():
+            child.destroy()
+        if not suggestions:
+            self.naming_row.pack_forget()
+            return
+        self.naming_row.pack(fill="x", pady=(10, 0), before=self.copy_g1_row)
+        tk.Label(
+            self.naming_row,
+            text="命名建议",
+            bg=BG_SHEET,
+            fg=INK_SUBTLE,
+            font=self.font_small,
+        ).pack(side="left", padx=(0, 8))
+        for item in suggestions[:3]:
+            chip = HudPillButton(
+                self.naming_row,
+                text=item,
+                command=lambda val=item: self._copy_text(val, close_after=False),
+                font=self.font_mono,
+                bg_parent=BG_SHEET,
+                fill=BG_CODE,
+                hover_fill=BG_HOVER,
+                fg=CODE_INK,
+                outline=BORDER_CONTROL,
+                radius=6,
+                pad_x=8,
+            )
+            chip.pack(side="left", padx=(0, 6))
+
+    def _render_streaming_delta(self, gear: int, partial: str) -> None:
+        self._last_streaming_text = partial
+        if gear == 1:
+            preview = partial.split("NAMING:")[0].strip()
+            self._set_gear1_text((preview or "...") + " ▍")
+        else:
+            parsed = parse_gear2_output(partial)
+            variants = parsed.get("variants") or []
+            for idx, info in enumerate(self._variant_cards):
+                if idx < len(variants):
+                    v = variants[idx]
+                    info["hdr"].configure(text=str(v["label"]))
+                    self._insert_formatted_text(info["body"], str(v["text"]) or "▍", max_lines=6)
+            if parsed.get("note"):
+                self.note_lbl.configure(text=f"措辞点拨：{parsed['note']}")
+        self._apply_dwm_and_position(reposition=False)
+
+    def _render_result(self, result: TranslationResult) -> None:
+        self._current_result = result
+        self._last_streaming_text = ""
+        badge = "0ms 缓存命中" if result.cached else f"{result.duration_ms / 1000:.2f}s"
+        md_tag = " · MD" if result.is_markdown else ""
+        self.meta_lbl.configure(text=f"{result.gear}档{md_tag} · {badge}")
+
+        if result.gear == 1:
+            self._show_gear1_panel()
+            self._set_gear1_text(result.translation)
+            self._render_naming_chips(result.naming_suggestions)
+            self.g1_model_lbl.configure(text=result.model)
+            self.copy_g1_btn.configure_state(
+                icon="copy",
+                text="复制 Markdown (Enter)" if result.is_markdown else "复制译文 (Enter)",
+            )
+            if self.config.auto_copy_gear1:
+                set_clipboard_text_win32(result.translation)
+                self._show_toast("✓ 已自动复制")
+        else:
+            self._show_gear2_panel()
+            for idx, info in enumerate(self._variant_cards):
+                if idx < len(result.variants):
+                    v = result.variants[idx]
+                    info["hdr"].configure(text=str(v["label"]))
+                    self._insert_formatted_text(info["body"], str(v["text"]), max_lines=6)
+                else:
+                    info["hdr"].configure(text="—")
+                    self._insert_formatted_text(info["body"], "", max_lines=2)
+            self.note_lbl.configure(
+                text=f"措辞点拨：{result.note}" if result.note else "措辞点拨：已生成三版语域对照"
+            )
+
+        self._apply_dwm_and_position(reposition=False)
+
+    def _render_error(self, msg: str) -> None:
+        self._show_gear1_panel()
+        self._set_gear1_text(f"调用 Antigravity CLI 失败：\n{msg}")
+        self.meta_lbl.configure(text="▲ 错误")
+        self._apply_dwm_and_position(reposition=False)
+
+    # --- Shortcuts & Clipboard ---
+
+    def _flip_direction(self) -> str:
+        if not self._current_source:
+            self._effective_direction = "en2zh" if self._effective_direction == "zh2en" else "zh2en"
+            self._current_direction = self._effective_direction
+            self._update_direction_pill()
+            return "break"
+        self._current_direction = "en2zh" if self._effective_direction == "zh2en" else "zh2en"
+        self._start_translation(self._current_source, gear=self._current_gear)
+        return "break"
+
+    def _on_tab_key(self, _event: tk.Event) -> str:
+        next_gear = 2 if self._current_gear == 1 else 1
+        self._switch_gear(next_gear)
+        return "break"
+
+    def _on_source_return(self, event: tk.Event) -> str | None:
+        if event.state & 0x0001:
+            return None
+        self._submit_input_box()
+        return "break"
+
+    def _on_return_key(self, _event: tk.Event) -> str | None:
+        focused = self.root.focus_get()
+        if focused == self.source_text or isinstance(focused, HudPillButton):
+            return None
+        self._copy_primary_and_maybe_close()
+        return "break"
+
+    def _on_number_key(self, event: tk.Event) -> str | None:
+        if self.root.focus_get() == self.source_text:
+            return None
+        if self._current_gear == 2 and event.char in ("1", "2", "3"):
+            self._copy_variant(int(event.char))
+            return "break"
+        return None
+
+    def _copy_primary_and_maybe_close(self) -> None:
+        if self._current_result is None:
+            return
+        self.copy_g1_btn.configure_state(icon="check", text="已复制")
+        if self._copy_reset_after_id is not None:
+            try:
+                self.root.after_cancel(self._copy_reset_after_id)
+            except tk.TclError:
+                pass
+        reset_label = "复制 Markdown (Enter)" if self._current_result.is_markdown else "复制译文 (Enter)"
+        self._copy_reset_after_id = self.root.after(
+            1400,
+            lambda lbl=reset_label: self.copy_g1_btn.configure_state(icon="copy", text=lbl),
+        )
+        self._copy_text(self._current_result.translation, close_after=not self._pinned)
+
+    def _copy_variant(self, index: int) -> None:
+        if self._current_result is None:
+            return
+        for variant in self._current_result.variants:
+            if str(variant.get("index")) == str(index):
+                self._copy_text(variant.get("text", ""), close_after=not self._pinned)
+                return
+
+    def _copy_text(self, value: str, close_after: bool) -> None:
+        if not value:
+            return
+        set_clipboard_text_win32(value)
+        if close_after:
+            self.hide()
+        else:
+            preview = value if len(value) <= 20 else value[:17] + "..."
+            self._show_toast(f"✓ 已复制：{preview}")
+
+    def _show_toast(self, message: str, color: str = STATUS_OK) -> None:
+        if self._toast_after_id is not None:
+            try:
+                self.root.after_cancel(self._toast_after_id)
+            except tk.TclError:
+                pass
+        self.toast_lbl.configure(text=message, fg=color)
+        self._toast_after_id = self.root.after(2200, lambda: self.toast_lbl.configure(text=""))
+
+    def _quit_immediately(self) -> None:
+        self._cancel_pending()
+        try:
+            self.root.quit()
+            self.root.destroy()
+        except tk.TclError:
+            pass
+        if self.on_exit_request:
+            self.on_exit_request()
+
+    def run(self, auto_exit_ms: int | None = None) -> None:
+        self.root.after(16, self._poll_queue)
+        if auto_exit_ms is not None:
+            self.root.after(auto_exit_ms, self.post_quit)
+        self.root.mainloop()

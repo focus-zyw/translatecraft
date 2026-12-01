@@ -1,0 +1,226 @@
+"""Configuration, Antigravity CLI path discovery, and hot-reloading glossary."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import threading
+
+
+def project_root() -> Path:
+    """Return the TranslateCraft repository root directory."""
+    return Path(__file__).resolve().parent.parent
+
+
+@dataclass(slots=True)
+class AppConfig:
+    """Runtime configuration loaded from ``config.json``."""
+
+    agy_path: str = ""
+    hotkey_selection: str = "Alt+Q"
+    hotkey_input: str = "Alt+Shift+Q"
+    gear1_model: str = "gemini-4-hydrogen-low"
+    gear1_effort: str = ""
+    gear2_model: str = "gemini-4-carbon-high"
+    gear2_effort: str = ""
+    max_turns_before_rotate: int = 16
+    gear2_idle_seconds: int = 600
+    cache_size: int = 256
+    auto_copy_gear1: bool = False
+    web_port: int = 18765
+    config_path: Path = field(default_factory=lambda: project_root() / "config.json")
+    glossary_path: Path = field(default_factory=lambda: project_root() / "glossary.json")
+
+    @classmethod
+    def load(cls, config_path: Path | None = None, glossary_path: Path | None = None) -> AppConfig:
+        """Load configuration from JSON, falling back to defaults for omitted fields."""
+        cfg_file = config_path or (project_root() / "config.json")
+        gls_file = glossary_path or (cfg_file.parent / "glossary.json")
+        raw: dict = {}
+        if cfg_file.exists():
+            try:
+                raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                raw = {}
+        return cls(
+            agy_path=str(raw.get("agy_path", "")),
+            hotkey_selection=str(raw.get("hotkey_selection", "Alt+Q")),
+            hotkey_input=str(raw.get("hotkey_input", "Alt+Shift+Q")),
+            gear1_model=str(raw.get("gear1_model", "gemini-4-hydrogen-low")),
+            gear1_effort=str(raw.get("gear1_effort", "")),
+            gear2_model=str(raw.get("gear2_model", "gemini-4-carbon-high")),
+            gear2_effort=str(raw.get("gear2_effort", "")),
+            max_turns_before_rotate=max(1, int(raw.get("max_turns_before_rotate", 16))),
+            gear2_idle_seconds=max(30, int(raw.get("gear2_idle_seconds", 600))),
+            cache_size=max(16, int(raw.get("cache_size", 256))),
+            auto_copy_gear1=bool(raw.get("auto_copy_gear1", False)),
+            web_port=max(1024, min(65535, int(raw.get("web_port", 18765)))),
+            config_path=cfg_file,
+            glossary_path=gls_file,
+        )
+
+
+def resolve_agy_path(configured_path: str = "") -> str:
+    """Resolve the Antigravity CLI executable path or raise a descriptive error."""
+    candidates: list[Path] = []
+    if configured_path and configured_path.strip():
+        candidates.append(Path(os.path.expandvars(configured_path.strip())).expanduser())
+
+    for cmd in ("agy", "agy.exe"):
+        found = shutil.which(cmd)
+        if found:
+            candidates.append(Path(found))
+
+    candidates.append(Path.home() / ".gemini" / "bin" / "agy.exe")
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+
+    raise FileNotFoundError(
+        "未找到 Antigravity CLI (agy.exe)。请确认已安装 agy 或在 config.json 的 agy_path 中指定路径，"
+        f"默认探测路径：{Path.home() / '.gemini' / 'bin' / 'agy.exe'}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GlossarySnapshot:
+    """Immutable point-in-time glossary data and fingerprint."""
+
+    terms: dict[str, str]
+    do_not_translate: tuple[str, ...]
+    fingerprint: str
+
+    def format_summary(self) -> str:
+        """Format full glossary instructions for session warmup or prompt injection."""
+        lines: list[str] = []
+        if self.terms:
+            pairs = "; ".join(f"{src} -> {tgt}" for src, tgt in self.terms.items())
+            lines.append(f"Glossary terms: {pairs}")
+        if self.do_not_translate:
+            lines.append(f"Keep untranslated: {', '.join(self.do_not_translate)}")
+        return "\n".join(lines)
+
+    def format_hint_for_text(self, text: str) -> str:
+        """Return matching glossary terms for the input text (or concise summary if small)."""
+        lowered = text.lower()
+        matched_terms = [
+            f"{src} -> {tgt}"
+            for src, tgt in self.terms.items()
+            if src.lower() in lowered or tgt.lower() in lowered
+        ]
+        matched_keep = [term for term in self.do_not_translate if term.lower() in lowered]
+
+        parts: list[str] = []
+        if matched_terms:
+            parts.append("Mandatory glossary: " + "; ".join(matched_terms))
+        elif len(self.terms) <= 20 and self.terms:
+            parts.append(
+                "Glossary: " + "; ".join(f"{src} -> {tgt}" for src, tgt in self.terms.items())
+            )
+        if matched_keep:
+            parts.append("Do not translate: " + ", ".join(matched_keep))
+        return "\n".join(parts)
+
+
+class HotReloadGlossary:
+    """Thread-safe glossary loader that reloads automatically when ``glossary.json`` changes."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+        self._last_mtime_ns: int | None = None
+        self._snapshot = GlossarySnapshot(terms={}, do_not_translate=(), fingerprint="empty")
+
+    def snapshot(self) -> GlossarySnapshot:
+        """Return current glossary snapshot, reloading from disk only if mtime changed."""
+        with self._lock:
+            try:
+                stat = self.path.stat()
+                mtime_ns = stat.st_mtime_ns
+            except OSError:
+                self._last_mtime_ns = None
+                self._snapshot = GlossarySnapshot(terms={}, do_not_translate=(), fingerprint="empty")
+                return self._snapshot
+
+            if self._last_mtime_ns == mtime_ns:
+                return self._snapshot
+
+            try:
+                payload = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return self._snapshot
+
+            raw_terms = payload.get("terms") or {}
+            terms = {
+                str(k).strip(): str(v).strip()
+                for k, v in raw_terms.items()
+                if str(k).strip() and str(v).strip()
+            }
+            raw_keep = payload.get("do_not_translate") or []
+            keep = tuple(str(item).strip() for item in raw_keep if str(item).strip())
+            canonical = json.dumps(
+                {"terms": terms, "do_not_translate": keep},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            fp = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+            self._last_mtime_ns = mtime_ns
+            self._snapshot = GlossarySnapshot(terms=terms, do_not_translate=keep, fingerprint=fp)
+            return self._snapshot
+
+    def update(self, terms: dict[str, str], do_not_translate: list[str]) -> GlossarySnapshot:
+        """Atomically persist updated glossary terms and refresh the in-memory snapshot."""
+        clean_terms = {
+            str(k).strip(): str(v).strip()
+            for k, v in terms.items()
+            if str(k).strip() and str(v).strip()
+        }
+        seen: set[str] = set()
+        clean_keep: list[str] = []
+        for item in do_not_translate:
+            cleaned = str(item).strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                clean_keep.append(cleaned)
+
+        with self._lock:
+            notes = "在此添加固定术语译法（保存即热生效，无需重启应用）"
+            if self.path.exists():
+                try:
+                    existing = json.loads(self.path.read_text(encoding="utf-8"))
+                    if isinstance(existing.get("notes"), str) and existing["notes"].strip():
+                        notes = existing["notes"]
+                except (OSError, json.JSONDecodeError):
+                    pass
+
+            payload = {
+                "notes": notes,
+                "terms": clean_terms,
+                "do_not_translate": clean_keep,
+            }
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.path.with_suffix(".json.tmp")
+            tmp_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, self.path)
+            mtime_ns = self.path.stat().st_mtime_ns
+            canonical = json.dumps(
+                {"terms": clean_terms, "do_not_translate": tuple(clean_keep)},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            fp = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+            self._last_mtime_ns = mtime_ns
+            self._snapshot = GlossarySnapshot(
+                terms=clean_terms,
+                do_not_translate=tuple(clean_keep),
+                fingerprint=fp,
+            )
+            return self._snapshot

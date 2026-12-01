@@ -1,0 +1,16 @@
+{
+  "notes": "在此添加固定术语译法（保存即热生效，无需重启应用）",
+  "terms": {
+    "底座": "platform foundation",
+    "幂等": "idempotent",
+    "竞态条件": "race condition",
+    "心流": "flow state",
+    "兜底": "fallback"
+  },
+  "do_not_translate": [
+    "Antigravity",
+    "TranslateCraft",
+    "Skill Hub",
+    "PUCT"
+  ]
+}

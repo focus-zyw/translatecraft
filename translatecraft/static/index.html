@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TranslateCraft — 双语研发互译工作台</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#source-input">跳至原文输入框</a>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-cluster">
+        <span class="brand-mark" aria-hidden="true">TC</span>
+        <div class="brand-titles">
+          <h1>TranslateCraft</h1>
+          <p class="brand-sub">双语研发互译台 · Antigravity CLI</p>
+        </div>
+      </div>
+
+      <div class="gear-shifter" role="group" aria-label="翻译档位切换">
+        <button id="gear1-btn" type="button" class="gear-btn is-active" aria-pressed="true" data-gear="1">
+          <span class="gear-index" aria-hidden="true">1</span>
+          <span>极速直译</span>
+        </button>
+        <button id="gear2-btn" type="button" class="gear-btn" aria-pressed="false" data-gear="2">
+          <span class="gear-index" aria-hidden="true">2</span>
+          <span>三版精修</span>
+          <kbd>Alt+G</kbd>
+        </button>
+      </div>
+
+      <div class="daemon-cluster">
+        <div id="daemon-status" class="status-pill" role="status" aria-live="polite">
+          <span id="status-glyph" class="status-dot is-warming" aria-hidden="true"></span>
+          <span id="status-text">检测引擎状态…</span>
+        </div>
+        <button id="rewarm-btn" type="button" class="btn-subtle" aria-label="后台换血并重新预热引擎" title="后台换血重预热">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+            <path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5v3h-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>换血</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main-content" class="desk-grid">
+      <!-- Left Source Sheet -->
+      <section id="source-sheet" class="sheet sheet-source" aria-labelledby="source-heading">
+        <div class="sheet-bar">
+          <h2 id="source-heading" class="sheet-title">
+            <label for="source-input">原文输入</label>
+          </h2>
+          <div class="sheet-controls">
+            <button id="direction-btn" type="button" class="btn-direction" aria-label="切换翻译方向，快捷键 Alt+D">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                <path d="M2.5 5.5h11m-2.5-2.5 2.5 2.5-2.5 2.5M13.5 10.5h-11m2.5-2.5-2.5 2.5 2.5 2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span id="direction-label">自动 · 中 → 英</span>
+              <kbd>Alt+D</kbd>
+            </button>
+            <button id="source-preview-btn" type="button" class="btn-ghost" aria-pressed="false" aria-label="切换原文 Markdown 渲染预览">预览</button>
+            <label for="md-file-input" class="sr-only">导入 Markdown 文件</label>
+            <input id="md-file-input" type="file" accept=".md,.markdown,.txt" class="sr-only">
+            <button id="import-md-btn" type="button" class="btn-ghost" aria-label="导入本地 Markdown 文件">导入 .md</button>
+            <button id="clear-btn" type="button" class="btn-ghost" aria-label="清空原文输入">清空</button>
+          </div>
+        </div>
+
+        <div class="composer-wrap">
+          <textarea
+            id="source-input"
+            class="source-textarea"
+            rows="8"
+            spellcheck="false"
+            placeholder="粘贴纯文本或完整 Markdown 文档（支持标题、列表、任务项、表格、引用与代码块，也可直接拖入 .md 文件）…"
+          ></textarea>
+          <div id="source-preview" class="source-preview md-root" hidden></div>
+        </div>
+
+        <div class="sample-strip" role="group" aria-labelledby="sample-label">
+          <span id="sample-label" class="sample-label">试一试：</span>
+          <button type="button" class="sample-chip" data-sample="这个接口存在并发竞态条件，建议对 `sessionToken` 加幂等锁。">并发竞态</button>
+          <button type="button" class="sample-chip" data-sample="并发幂等锁">短词命名</button>
+          <button type="button" class="sample-chip" data-sample="Zero-copy deserialization reduces GC pressure on the hot path while keeping latency predictable.">英译中技术句</button>
+          <button type="button" class="sample-chip" data-sample-md="1">Markdown 文档示例</button>
+        </div>
+
+        <div class="sheet-footer">
+          <span id="char-counter" class="telemetry-text" aria-live="off">0 字 · 0 行</span>
+          <div class="submit-group">
+            <button id="submit-btn" type="button" class="btn-primary">
+              <span id="submit-label">开始互译</span>
+              <kbd class="kbd-on-accent">Ctrl+↵</kbd>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Target Sheet -->
+      <section class="sheet sheet-output" aria-labelledby="output-heading">
+        <div class="sheet-bar">
+          <h2 id="output-heading" class="sheet-title">译文输出</h2>
+          <div class="sheet-controls">
+            <span id="latency-badge" class="telemetry-pill" aria-live="polite">待命</span>
+            <div class="view-toggle" role="group" aria-label="译文视图切换">
+              <button id="view-render-btn" type="button" class="view-btn is-active" aria-pressed="true">渲染</button>
+              <button id="view-raw-btn" type="button" class="view-btn" aria-pressed="false" title="切换 Markdown 源码 (Alt+M)">源码</button>
+            </div>
+            <button id="export-md-btn" type="button" class="btn-ghost" disabled aria-label="导出译文为 Markdown 文件">导出 .md</button>
+            <button id="copy-primary-btn" type="button" class="btn-subtle" disabled>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                <rect x="5" y="5" width="8.5" height="9" rx="1.6" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M3 10.5V3.6A1.6 1.6 0 0 1 4.6 2h6.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+              <span id="copy-primary-label">复制译文</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+        <div id="output-live" class="output-stage" aria-live="polite" aria-busy="false">
+          <!-- Empty state -->
+          <div id="empty-state" class="empty-state">
+            <p class="empty-lead">输入文本或 Markdown 文档后按 <kbd>Ctrl+Enter</kbd>，也可拖入本地 <code>.md</code> 文件直接双语对照渲染。</p>
+            <ul class="shortcut-matrix">
+              <li><kbd>Alt+G</kbd><span>在 1 档极速直译与 2 档三版精修之间换挡</span></li>
+              <li><kbd>Alt+M</kbd><span>在 Markdown 渲染视图与原始源码之间一键切换</span></li>
+              <li><kbd>Alt+D</kbd><span>一键反转中英方向并立即重译</span></li>
+              <li><kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd><span>在 2 档模式下直接复制对应语气版本的 Markdown</span></li>
+            </ul>
+          </div>
+
+          <!-- Gear 1 Output View -->
+          <div id="gear1-view" class="gear1-view" hidden>
+            <div id="gear1-prose" class="editorial-prose md-root"></div>
+            <div id="naming-strip" class="naming-strip" hidden>
+              <h3 class="sub-label">变量命名建议</h3>
+              <ul id="naming-list" class="naming-list"></ul>
+            </div>
+          </div>
+
+          <!-- Gear 2 Three Register Folios -->
+          <div id="gear2-view" class="gear2-view" hidden>
+            <div id="variant-list" class="variant-list"></div>
+            <aside id="gear2-note-box" class="editorial-note" aria-labelledby="note-heading" hidden>
+              <h3 id="note-heading" class="sub-label">措辞点拨</h3>
+              <div id="gear2-note-text" class="note-prose md-root"></div>
+            </aside>
+          </div>
+        </div>
+
+        <div class="sheet-footer">
+          <span id="model-telemetry" class="telemetry-text">1档：gemini-4-hydrogen-low</span>
+          <button id="upgrade-gear2-btn" type="button" class="btn-brass" hidden>
+            <span>升 2 档三版精修</span>
+            <kbd class="kbd-on-brass">Alt+G</kbd>
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Workspace Shelf: Personal Glossary + Recent History -->
+    <section class="shelf" aria-labelledby="shelf-heading">
+      <div class="shelf-head">
+        <h2 id="shelf-heading" class="sr-only">术语锁与历史记录</h2>
+        <div class="tablist" role="tablist" aria-label="工作区辅助面板">
+          <button
+            id="tab-glossary"
+            type="button"
+            role="tab"
+            class="tab-btn is-selected"
+            aria-selected="true"
+            aria-controls="panel-glossary"
+            tabindex="0"
+          >
+            个人术语锁 <span id="glossary-count" class="count-badge">0</span>
+          </button>
+          <button
+            id="tab-history"
+            type="button"
+            role="tab"
+            class="tab-btn"
+            aria-selected="false"
+            aria-controls="panel-history"
+            tabindex="-1"
+          >
+            最近互译记录 <span id="history-count" class="count-badge">0</span>
+          </button>
+        </div>
+        <span class="shelf-hint">改动直接写入 glossary.json，悬浮窗与工作台即时同步</span>
+      </div>
+
+      <div id="panel-glossary" role="tabpanel" aria-labelledby="tab-glossary" class="tab-panel">
+        <form id="glossary-form" class="glossary-form">
+          <div class="field-group">
+            <label for="gls-src">源词</label>
+            <input id="gls-src" name="src" type="text" placeholder="例如：底座" autocomplete="off">
+          </div>
+          <div class="field-group">
+            <label for="gls-tgt">固定译法</label>
+            <input id="gls-tgt" name="tgt" type="text" placeholder="例如：platform foundation" autocomplete="off">
+          </div>
+          <button type="submit" class="btn-subtle btn-form-add">添加术语</button>
+        </form>
+
+        <div class="glossary-lists">
+          <div>
+            <h3 class="sub-label">固定词条</h3>
+            <ul id="terms-list" class="chip-grid" aria-label="已配置的固定术语"></ul>
+          </div>
+          <div>
+            <h3 class="sub-label">免译专有名词</h3>
+            <div class="dnt-bar">
+              <ul id="dnt-list" class="chip-grid" aria-label="保持原文不翻译的专有名词"></ul>
+              <form id="dnt-form" class="dnt-form">
+                <label for="dnt-input" class="sr-only">新增免译专有名词</label>
+                <input id="dnt-input" type="text" placeholder="新增免译词，回车保存" autocomplete="off">
+                <button type="submit" class="btn-ghost">加入</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-history" role="tabpanel" aria-labelledby="tab-history" class="tab-panel" hidden>
+        <div class="history-toolbar">
+          <span class="telemetry-text">与桌面悬浮窗共享最近 30 条记录，点击任意一条立即回填</span>
+          <button id="clear-history-btn" type="button" class="btn-ghost">清空记录</button>
+        </div>
+        <ul id="history-list" class="history-list" aria-label="最近翻译历史"></ul>
+      </div>
+    </section>
+
+    <footer class="app-footer">
+      <span>本机环回服务（127.0.0.1），零第三方 API Key · 支持 Markdown 无损翻译与安全渲染</span>
+      <span id="hotkey-summary">桌面全局热键：Alt+Q 选中即译 · Alt+Shift+Q 输入互译</span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/static/markdown.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local temporary & OS files
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,610 @@
+"""Persistent Antigravity CLI (agy.exe) stream-json worker pool and orchestrator."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+import json
+from pathlib import Path
+import subprocess
+import threading
+import time
+
+from .cache import TranslationCache, TranslationResult
+from .config import AppConfig, HotReloadGlossary, resolve_agy_path
+from .prompts import (
+    build_gear1_turn_prompt,
+    build_gear2_turn_prompt,
+    build_warmup_prompt,
+    detect_direction,
+    is_markdown_text,
+    is_short_concept,
+    parse_gear1_output,
+    parse_gear2_output,
+    protect_code_fences,
+    restore_code_fences,
+    strip_spurious_markdown_fence,
+)
+
+StatusCallback = Callable[[str, str], None]
+DeltaCallback = Callable[[str], None]
+CancelCheck = Callable[[], bool]
+
+
+class WorkerStreamError(RuntimeError):
+    """Raised when the underlying agy.exe stream-json process fails or exits unexpectedly."""
+
+
+class AgyStreamWorker:
+    """Single long-lived ``agy.exe`` process communicating via NDJSON ``stream-json``."""
+
+    def __init__(
+        self,
+        agy_path: str,
+        model: str,
+        effort: str,
+        gear: int,
+        sandbox_dir: Path,
+    ) -> None:
+        self.agy_path = agy_path
+        self.model = model
+        self.effort = effort
+        self.gear = gear
+        self.sandbox_dir = sandbox_dir
+        self.lock = threading.Lock()
+        self.user_turns = 0
+        self.warmed = False
+        self.closed = False
+        self.proc: subprocess.Popen[str] | None = None
+        self._stderr_tail: list[str] = []
+        self._stderr_lock = threading.Lock()
+
+    def _build_command(self) -> list[str]:
+        settings_json = json.dumps(
+            {
+                "permissions": {
+                    "deny": ["command(*)", "write_file(*)", "edit_file(*)"],
+                }
+            },
+            separators=(",", ":"),
+        )
+        cmd = [
+            self.agy_path,
+            "--model",
+            self.model,
+        ]
+        # Model slugs with explicit effort suffixes (e.g. -low/-high) conflict with a differing --effort flag.
+        has_effort_suffix = self.model.endswith(("-low", "-medium", "-high", "-xhigh", "-max"))
+        if self.effort.strip() and not has_effort_suffix:
+            cmd.extend(["--effort", self.effort.strip()])
+        cmd.extend(
+            [
+                "--disable-slash-commands",
+                "--settings",
+                settings_json,
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ]
+        )
+        return cmd
+
+    def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for line in proc.stderr:
+                clean = line.strip()
+                if not clean:
+                    continue
+                with self._stderr_lock:
+                    self._stderr_tail.append(clean)
+                    if len(self._stderr_tail) > 20:
+                        self._stderr_tail.pop(0)
+        except OSError:
+            pass
+
+    def _recent_stderr(self) -> str:
+        with self._stderr_lock:
+            return " | ".join(self._stderr_tail[-5:])
+
+    def start(self) -> None:
+        """Spawn the background ``agy.exe`` child process without opening a console window."""
+        self.sandbox_dir.mkdir(parents=True, exist_ok=True)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self.proc = subprocess.Popen(
+            self._build_command(),
+            cwd=str(self.sandbox_dir),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=creationflags,
+        )
+        threading.Thread(
+            target=self._drain_stderr,
+            args=(self.proc,),
+            name=f"agy-stderr-g{self.gear}",
+            daemon=True,
+        ).start()
+
+    def is_alive(self) -> bool:
+        """Return True if the child process is still running."""
+        return self.proc is not None and self.proc.poll() is None and not self.closed
+
+    def warmup(self, glossary_summary: str) -> None:
+        """Send Turn 1 warmup instructions to prime Prompt Cache and verify ``READY``."""
+        with self.lock:
+            if not self.is_alive():
+                self.start()
+            prompt = build_warmup_prompt(self.gear, glossary_summary)
+            self._execute_turn_locked(prompt, count_as_user_turn=False)
+            self.warmed = True
+
+    def send_turn(
+        self,
+        prompt: str,
+        on_delta: DeltaCallback | None = None,
+        is_cancelled: CancelCheck | None = None,
+    ) -> tuple[str, dict]:
+        """Run one prompt turn synchronously under lock, streaming text deltas via callback."""
+        with self.lock:
+            if not self.is_alive():
+                raise WorkerStreamError("AGY worker process is not running")
+            return self._execute_turn_locked(
+                prompt,
+                on_delta=on_delta,
+                is_cancelled=is_cancelled,
+                count_as_user_turn=True,
+            )
+
+    def _execute_turn_locked(
+        self,
+        prompt: str,
+        on_delta: DeltaCallback | None = None,
+        is_cancelled: CancelCheck | None = None,
+        count_as_user_turn: bool = True,
+    ) -> tuple[str, dict]:
+        proc = self.proc
+        if proc is None or proc.stdin is None or proc.stdout is None:
+            raise WorkerStreamError("AGY worker pipes are unavailable")
+
+        payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False)
+        try:
+            proc.stdin.write(payload + "\n")
+            proc.stdin.flush()
+        except OSError as exc:
+            raise WorkerStreamError(f"Failed writing to agy stdin: {exc}") from exc
+
+        accumulated: list[str] = []
+        while True:
+            raw_line = proc.stdout.readline()
+            if not raw_line:
+                err_tail = self._recent_stderr()
+                raise WorkerStreamError(
+                    f"agy.exe stream closed unexpectedly (rc={proc.poll()}, stderr={err_tail})"
+                )
+
+            line = raw_line.strip()
+            if not line:
+                continue
+
+            try:
+                event_obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            ev_type = event_obj.get("event")
+            if ev_type == "step_update":
+                step = event_obj.get("step_update") or {}
+                if step.get("step_type") == "agent_response":
+                    delta = step.get("text_delta") or ""
+                    if delta:
+                        accumulated.append(delta)
+                        if on_delta is not None and not (is_cancelled and is_cancelled()):
+                            on_delta("".join(accumulated))
+            elif ev_type == "result":
+                res = event_obj.get("result") or {}
+                status = res.get("status", "")
+                if status != "SUCCESS":
+                    err_msg = res.get("error") or f"AGY returned status={status}"
+                    raise WorkerStreamError(err_msg)
+                if count_as_user_turn:
+                    self.user_turns += 1
+                final_text = (res.get("response") or "".join(accumulated)).strip()
+                usage = res.get("usage") or {}
+                return final_text, usage
+
+    def close(self) -> None:
+        """Terminate the underlying ``agy.exe`` process and close all stdio pipes cleanly."""
+        self.closed = True
+        proc = self.proc
+        self.proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except OSError:
+                pass
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+
+class TranslationEngine:
+    """High-level Gear 1 / Gear 2 translation engine with warmup, caching, and rotation."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        on_status: StatusCallback | None = None,
+        worker_factory: Callable[[int, str, str], AgyStreamWorker] | None = None,
+    ) -> None:
+        self.config = config
+        self._on_status = on_status
+        self.glossary = HotReloadGlossary(config.glossary_path)
+        self.cache = TranslationCache(max_size=config.cache_size)
+        self.sandbox_dir = Path.home() / ".translatecraft" / "agy-sandbox"
+        self._agy_path: str | None = None
+        self._worker_factory = worker_factory
+
+        self._state_lock = threading.Lock()
+        self._gear1_worker: AgyStreamWorker | None = None
+        self._gear1_boot_lock = threading.Lock()
+        self._gear2_worker: AgyStreamWorker | None = None
+        self._gear2_boot_lock = threading.Lock()
+        self._gear2_idle_timer: threading.Timer | None = None
+        self._rotating = False
+        self._status = ("idle", "未预热")
+        self._history: list[dict] = []
+        self._history_max = 30
+
+    def _emit_status(self, state: str, detail: str) -> None:
+        with self._state_lock:
+            self._status = (state, detail)
+        if self._on_status is not None:
+            try:
+                self._on_status(state, detail)
+            except Exception:
+                pass
+
+    def status_snapshot(self) -> tuple[str, str]:
+        """Return current ``(state, detail)`` tuple."""
+        with self._state_lock:
+            return self._status
+
+    def _get_agy_path(self) -> str:
+        if self._agy_path is None:
+            self._agy_path = resolve_agy_path(self.config.agy_path)
+        return self._agy_path
+
+    def _create_worker(self, gear: int) -> AgyStreamWorker:
+        model = self.config.gear1_model if gear == 1 else self.config.gear2_model
+        effort = self.config.gear1_effort if gear == 1 else self.config.gear2_effort
+        if self._worker_factory is not None:
+            return self._worker_factory(gear, model, effort)
+        return AgyStreamWorker(
+            agy_path=self._get_agy_path(),
+            model=model,
+            effort=effort,
+            gear=gear,
+            sandbox_dir=self.sandbox_dir,
+        )
+
+    def _spawn_warmed_worker(self, gear: int) -> AgyStreamWorker:
+        snap = self.glossary.snapshot()
+        worker = self._create_worker(gear)
+        try:
+            worker.warmup(snap.format_summary())
+        except Exception:
+            worker.close()
+            raise
+        return worker
+
+    def start_background_warmup(self) -> None:
+        """Start warming Gear 1 in a daemon thread so initial boot never blocks UI."""
+        self._emit_status("warming", "1档预热中...")
+        threading.Thread(
+            target=self._warmup_gear1_safe,
+            name="tc-gear1-warmup",
+            daemon=True,
+        ).start()
+
+    def _warmup_gear1_safe(self) -> None:
+        try:
+            self._ensure_worker(gear=1, force_new=False)
+            self._emit_status("ready", "1档热备")
+        except Exception as exc:
+            self._emit_status("error", str(exc))
+
+    def _ensure_worker(self, gear: int, force_new: bool = False) -> AgyStreamWorker:
+        boot_lock = self._gear1_boot_lock if gear == 1 else self._gear2_boot_lock
+        with boot_lock:
+            with self._state_lock:
+                current = self._gear1_worker if gear == 1 else self._gear2_worker
+
+            if not force_new and current is not None and current.is_alive() and current.warmed:
+                return current
+
+            old_worker = current
+            new_worker = self._spawn_warmed_worker(gear)
+            with self._state_lock:
+                if gear == 1:
+                    self._gear1_worker = new_worker
+                else:
+                    self._gear2_worker = new_worker
+
+            if old_worker is not None and old_worker is not new_worker:
+                threading.Thread(
+                    target=self._retire_worker,
+                    args=(old_worker,),
+                    name=f"tc-retire-g{gear}",
+                    daemon=True,
+                ).start()
+            return new_worker
+
+    @staticmethod
+    def _retire_worker(worker: AgyStreamWorker) -> None:
+        with worker.lock:
+            worker.close()
+
+    def rotate_gear1_now(self) -> None:
+        """Proactively warm a fresh Gear 1 worker in the background and swap it in."""
+        with self._state_lock:
+            if self._rotating:
+                return
+            self._rotating = True
+
+        def _rotate() -> None:
+            try:
+                self._emit_status("warming", "后台换血预热中...")
+                fresh = self._spawn_warmed_worker(gear=1)
+                with self._state_lock:
+                    old = self._gear1_worker
+                    self._gear1_worker = fresh
+                self._emit_status("ready", "1档热备")
+                if old is not None:
+                    self._retire_worker(old)
+            except Exception as exc:
+                self._emit_status("error", str(exc))
+            finally:
+                with self._state_lock:
+                    self._rotating = False
+
+        threading.Thread(target=_rotate, name="tc-gear1-rotate", daemon=True).start()
+
+    def _maybe_schedule_rotation(self, worker: AgyStreamWorker) -> None:
+        if worker.user_turns >= self.config.max_turns_before_rotate:
+            self.rotate_gear1_now()
+
+    def _reset_gear2_idle_timer(self) -> None:
+        with self._state_lock:
+            if self._gear2_idle_timer is not None:
+                self._gear2_idle_timer.cancel()
+            timer = threading.Timer(self.config.gear2_idle_seconds, self._reap_idle_gear2)
+            timer.daemon = True
+            timer.start()
+            self._gear2_idle_timer = timer
+
+    def _reap_idle_gear2(self) -> None:
+        with self._state_lock:
+            worker = self._gear2_worker
+            self._gear2_worker = None
+            self._gear2_idle_timer = None
+        if worker is not None:
+            self._retire_worker(worker)
+
+    def translate(
+        self,
+        text: str,
+        gear: int = 1,
+        direction_override: str = "auto",
+        on_delta: DeltaCallback | None = None,
+        is_cancelled: CancelCheck | None = None,
+        bypass_cache: bool = False,
+    ) -> TranslationResult:
+        """Translate ``text`` using Gear 1 (fast) or Gear 2 (3-variant polish)."""
+        cleaned = text.strip()
+        if not cleaned:
+            raise ValueError("待翻译内容不能为空")
+
+        direction = detect_direction(cleaned, override=direction_override)
+        glossary_snap = self.glossary.snapshot()
+
+        if not bypass_cache:
+            cached = self.cache.get(cleaned, gear, direction, glossary_snap.fingerprint)
+            if cached is not None:
+                self._record_history(cached)
+                return cached
+
+        markdown_mode = is_markdown_text(cleaned)
+        protected_text, code_blocks = protect_code_fences(cleaned) if markdown_mode else (cleaned, [])
+        short_concept = gear == 1 and not markdown_mode and is_short_concept(cleaned, direction)
+        hint = glossary_snap.format_hint_for_text(cleaned)
+        if gear == 1:
+            prompt = build_gear1_turn_prompt(
+                protected_text,
+                direction,
+                short_concept,
+                hint,
+                markdown_mode=markdown_mode,
+            )
+        else:
+            prompt = build_gear2_turn_prompt(
+                protected_text,
+                direction,
+                hint,
+                markdown_mode=markdown_mode,
+            )
+
+        delta_cb: DeltaCallback | None = None
+        if on_delta is not None:
+            if code_blocks:
+                delta_cb = lambda partial: on_delta(restore_code_fences(partial, code_blocks))
+            else:
+                delta_cb = on_delta
+
+        t0 = time.perf_counter()
+        raw_output, usage = self._run_with_recovery(
+            gear=gear,
+            prompt=prompt,
+            on_delta=delta_cb,
+            is_cancelled=is_cancelled,
+        )
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+
+        restored_raw = restore_code_fences(raw_output, code_blocks) if code_blocks else raw_output
+        model = self.config.gear1_model if gear == 1 else self.config.gear2_model
+        if gear == 1:
+            translation, naming = parse_gear1_output(restored_raw)
+            if markdown_mode:
+                translation = strip_spurious_markdown_fence(cleaned, translation)
+            result = TranslationResult(
+                source_text=cleaned,
+                direction=direction,
+                gear=1,
+                model=model,
+                raw_output=restored_raw,
+                translation=translation,
+                naming_suggestions=tuple(naming),
+                duration_ms=duration_ms,
+                cached=False,
+                is_markdown=markdown_mode,
+                usage=usage,
+            )
+            self._emit_status("ready", "1档热备")
+        else:
+            parsed = parse_gear2_output(restored_raw)
+            variants = tuple(
+                {
+                    "index": str(v["index"]),
+                    "label": str(v["label"]),
+                    "text": (
+                        strip_spurious_markdown_fence(cleaned, str(v["text"]))
+                        if markdown_mode
+                        else str(v["text"])
+                    ),
+                }
+                for v in parsed["variants"]
+            )
+            first_text = variants[0]["text"] if variants else restored_raw
+            result = TranslationResult(
+                source_text=cleaned,
+                direction=direction,
+                gear=2,
+                model=model,
+                raw_output=restored_raw,
+                translation=first_text,
+                variants=variants,
+                note=str(parsed.get("note", "")),
+                duration_ms=duration_ms,
+                cached=False,
+                is_markdown=markdown_mode,
+                usage=usage,
+            )
+            self._reset_gear2_idle_timer()
+
+        self.cache.put(glossary_snap.fingerprint, result)
+        self._record_history(result)
+        return result
+
+    def _record_history(self, result: TranslationResult) -> None:
+        entry = {
+            "source_text": result.source_text,
+            "direction": result.direction,
+            "gear": result.gear,
+            "model": result.model,
+            "translation": result.translation,
+            "naming_suggestions": list(result.naming_suggestions),
+            "variants": list(result.variants),
+            "note": result.note,
+            "duration_ms": result.duration_ms,
+            "cached": result.cached,
+            "is_markdown": result.is_markdown,
+            "timestamp": int(time.time()),
+        }
+        with self._state_lock:
+            self._history = [
+                item
+                for item in self._history
+                if not (
+                    item["source_text"] == entry["source_text"]
+                    and item["gear"] == entry["gear"]
+                    and item["direction"] == entry["direction"]
+                )
+            ]
+            self._history.insert(0, entry)
+            if len(self._history) > self._history_max:
+                self._history = self._history[: self._history_max]
+
+    def history(self) -> list[dict]:
+        """Return recent translations newest-first."""
+        with self._state_lock:
+            return [dict(item) for item in self._history]
+
+    def clear_history(self) -> None:
+        """Clear in-memory translation history."""
+        with self._state_lock:
+            self._history.clear()
+
+    def _run_with_recovery(
+        self,
+        gear: int,
+        prompt: str,
+        on_delta: DeltaCallback | None,
+        is_cancelled: CancelCheck | None,
+    ) -> tuple[str, dict]:
+        last_error: Exception | None = None
+        for attempt in range(2):
+            force_new = attempt > 0
+            if gear == 2 and force_new is False:
+                with self._state_lock:
+                    needs_boot = self._gear2_worker is None or not self._gear2_worker.is_alive()
+                if needs_boot:
+                    self._emit_status("warming", "唤醒2档精修模型...")
+            try:
+                worker = self._ensure_worker(gear=gear, force_new=force_new)
+                raw_output, usage = worker.send_turn(
+                    prompt,
+                    on_delta=on_delta,
+                    is_cancelled=is_cancelled,
+                )
+                if gear == 1:
+                    self._maybe_schedule_rotation(worker)
+                return raw_output, usage
+            except WorkerStreamError as exc:
+                last_error = exc
+                if attempt == 0:
+                    continue
+                self._emit_status("error", str(exc))
+                raise
+        raise WorkerStreamError(str(last_error or "Unknown worker error"))
+
+    def close(self) -> None:
+        """Shutdown all active CLI workers and idle timers."""
+        with self._state_lock:
+            if self._gear2_idle_timer is not None:
+                self._gear2_idle_timer.cancel()
+                self._gear2_idle_timer = None
+            workers = [w for w in (self._gear1_worker, self._gear2_worker) if w is not None]
+            self._gear1_worker = None
+            self._gear2_worker = None
+        for worker in workers:
+            worker.close()

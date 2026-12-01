@@ -1,0 +1,14 @@
+{
+  "agy_path": "",
+  "hotkey_selection": "Alt+Q",
+  "hotkey_input": "Alt+Shift+Q",
+  "gear1_model": "gemini-4-hydrogen-low",
+  "gear1_effort": "",
+  "gear2_model": "gemini-4-carbon-high",
+  "gear2_effort": "",
+  "max_turns_before_rotate": 16,
+  "gear2_idle_seconds": 600,
+  "cache_size": 256,
+  "auto_copy_gear1": false,
+  "web_port": 18765
+}
