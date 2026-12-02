@@ -120,7 +120,7 @@
       els.daemonText.textContent = "守护进程离线";
       showError(
         (resp && resp.error) ||
-          "未检测到本机 TranslateCraft 守护进程，请双击 start_translatecraft.vbs 启动。"
+          "未检测到本机 TranslateCraft 守护进程，请双击 TranslateCraft.lnk（或运行 translatecraft-gui）启动。"
       );
     }
   }

@@ -87,7 +87,7 @@ async function fetchDaemonStatus(portOverride) {
     return {
       ok: false,
       port,
-      error: `未连接到本机 TranslateCraft 守护进程 (127.0.0.1:${port})，请先双击 start_translatecraft.vbs 启动桌面托盘。`,
+      error: `未连接到本机 TranslateCraft 守护进程 (127.0.0.1:${port})，请先双击 TranslateCraft.lnk（或运行 translatecraft-gui）启动桌面托盘。`,
     };
   } finally {
     clearTimeout(timer);

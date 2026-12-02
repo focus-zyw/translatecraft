@@ -11,7 +11,8 @@ dist/
 .mypy_cache/
 .ruff_cache/
 
-# Local temporary & OS files
+# Local temporary, generated launchers & OS files
+TranslateCraft.lnk
 *.tmp
 *.log
 .DS_Store

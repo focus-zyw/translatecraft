@@ -3,6 +3,9 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
+set "NO_PAUSE="
+if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
+
 echo ==================================================
 echo   TranslateCraft 一键环境初始化 (Windows)
 echo ==================================================
@@ -21,32 +24,40 @@ if %ERRORLEVEL%==0 (
 
 if "%PY_CMD%"=="" (
     echo [错误] 未检测到 Python 3.10+，请先从 https://www.python.org/downloads/ 安装 Python（勾选 Add to PATH）。
-    pause
+    if not defined NO_PAUSE pause
     exit /b 1
 )
 
 if not exist ".venv\Scripts\python.exe" (
-    echo [1/3] 正在创建独立虚拟环境 .venv ...
+    echo [1/4] 正在创建独立虚拟环境 .venv ...
     %PY_CMD% -m venv .venv
     if errorlevel 1 (
         echo [错误] 创建虚拟环境失败，请检查 Python 安装。
-        pause
+        if not defined NO_PAUSE pause
         exit /b 1
     )
 ) else (
-    echo [1/3] 已检测到现有 .venv 虚拟环境。
+    echo [1/4] 已检测到现有 .venv 虚拟环境。
 )
 
-echo [2/3] 正在安装依赖 (Pillow) ...
+echo [2/4] 正在安装 TranslateCraft 与依赖 (生成无黑框入口 translatecraft-gui) ...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul 2>&1
-".venv\Scripts\python.exe" -m pip install -r requirements.txt
+".venv\Scripts\python.exe" -m pip install -e .
 if errorlevel 1 (
-    echo [错误] 依赖安装失败，请检查网络后重试。
-    pause
+    echo [错误] 安装失败，请检查网络或代理后重试。
+    if not defined NO_PAUSE pause
     exit /b 1
 )
 
-echo [3/3] 正在校验运行环境与 Antigravity CLI ...
+echo [3/4] 正在生成无黑框快捷方式 TranslateCraft.lnk ...
+".venv\Scripts\python.exe" -c "from pathlib import Path; from translatecraft.win32_integration import create_project_shortcut; print('   快捷方式已生成:', create_project_shortcut(Path.cwd()))"
+if errorlevel 1 (
+    echo [错误] 生成 TranslateCraft.lnk 失败。
+    if not defined NO_PAUSE pause
+    exit /b 1
+)
+
+echo [4/4] 正在校验运行环境与 Antigravity CLI ...
 ".venv\Scripts\python.exe" -c "import PIL, tkinter, translatecraft; print('   Python + Pillow + Tkinter OK (TranslateCraft v' + translatecraft.__version__ + ')')"
 ".venv\Scripts\python.exe" -c "from translatecraft.config import resolve_agy_path; print('   Antigravity CLI OK:', resolve_agy_path())" 2>nul
 if errorlevel 1 (
@@ -56,8 +67,9 @@ if errorlevel 1 (
 
 echo.
 echo 初始化完成！现在可以：
-echo   1. 双击 start_translatecraft.vbs 启动后台托盘（含 Alt+Q 悬浮窗 + 网页扩展后端）
-echo   2. 在 Edge/Chrome 扩展页开启开发者模式，加载本目录下的 extension 文件夹
+echo   1. 双击本目录下的 TranslateCraft.lnk 启动后台托盘（无黑框，含 Alt+Q 悬浮窗 + 网页扩展后端）
+echo   2. 右键系统托盘图标勾选「开机自启」，即可开机自动静默启动
+echo   3. 在 Edge/Chrome 扩展页开启开发者模式，加载本目录下的 extension 文件夹
 echo.
-pause
+if not defined NO_PAUSE pause
 exit /b 0

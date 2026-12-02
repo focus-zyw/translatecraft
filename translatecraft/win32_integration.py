@@ -8,6 +8,8 @@ from ctypes import wintypes as wt
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -978,17 +980,114 @@ def _default_app_root() -> Path:
 def build_startup_command(app_root: Path | None = None) -> str:
     """Build a silent Windows startup command pointing to the current TranslateCraft install."""
     root = (app_root or _default_app_root()).resolve()
-    vbs_path = root / "start_translatecraft.vbs"
-    if vbs_path.is_file():
-        sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
-        wscript = sys_root / "System32" / "wscript.exe"
-        wscript_cmd = str(wscript) if wscript.is_file() else "wscript.exe"
-        return f'"{wscript_cmd}" "{vbs_path}"'
+    venv_gui = root / ".venv" / "Scripts" / "translatecraft-gui.exe"
+    if venv_gui.is_file():
+        return f'"{venv_gui}"'
+
+    if app_root is None:
+        exe_gui = Path(sys.executable).resolve().with_name("translatecraft-gui.exe")
+        if exe_gui.is_file():
+            return f'"{exe_gui}"'
+        which_gui = shutil.which("translatecraft-gui.exe") or shutil.which("translatecraft-gui")
+        if which_gui:
+            return f'"{Path(which_gui).resolve()}"'
+
+    venv_pyw = root / ".venv" / "Scripts" / "pythonw.exe"
+    if venv_pyw.is_file():
+        return f'"{venv_pyw}" -m translatecraft'
 
     exe = Path(sys.executable).resolve()
     pyw = exe.with_name("pythonw.exe")
     launcher = pyw if pyw.is_file() else exe
     return f'"{launcher}" -m translatecraft'
+
+
+def create_windows_shortcut(
+    shortcut_path: Path,
+    target_path: Path | str,
+    *,
+    arguments: str = "",
+    working_dir: Path | None = None,
+    icon_location: str = "",
+    description: str = "",
+) -> Path:
+    """Create a Windows ``.lnk`` shortcut via ``WScript.Shell`` COM with Unicode-safe env args."""
+    lnk = Path(shortcut_path).resolve()
+    lnk.parent.mkdir(parents=True, exist_ok=True)
+    target_str = str(target_path)
+    workdir_str = str((working_dir or lnk.parent).resolve())
+
+    env = os.environ.copy()
+    env["TC_LNK_PATH"] = str(lnk)
+    env["TC_LNK_TARGET"] = target_str
+    env["TC_LNK_ARGS"] = arguments
+    env["TC_LNK_WORKDIR"] = workdir_str
+    env["TC_LNK_ICON"] = icon_location
+    env["TC_LNK_DESC"] = description
+
+    ps_script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$ws = New-Object -ComObject WScript.Shell; "
+        "$sc = $ws.CreateShortcut($env:TC_LNK_PATH); "
+        "$sc.TargetPath = $env:TC_LNK_TARGET; "
+        "if ($env:TC_LNK_ARGS) { $sc.Arguments = $env:TC_LNK_ARGS }; "
+        "$sc.WorkingDirectory = $env:TC_LNK_WORKDIR; "
+        "if ($env:TC_LNK_ICON) { $sc.IconLocation = $env:TC_LNK_ICON }; "
+        "if ($env:TC_LNK_DESC) { $sc.Description = $env:TC_LNK_DESC }; "
+        "$sc.Save()"
+    )
+    powershell_exe = shutil.which("powershell.exe") or shutil.which("pwsh") or "powershell.exe"
+    res = subprocess.run(
+        [powershell_exe, "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        env=env,
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=15,
+    )
+    if res.returncode != 0 or not lnk.is_file():
+        detail = (res.stderr or res.stdout or "").strip()
+        raise OSError(f"Failed to create shortcut {lnk}: {detail or f'exit {res.returncode}'}")
+    return lnk
+
+
+def create_project_shortcut(
+    app_root: Path | None = None,
+    *,
+    shortcut_name: str = "TranslateCraft.lnk",
+    icon_path: Path | None = None,
+) -> Path:
+    """Create a silent ``TranslateCraft.lnk`` launcher in ``app_root`` targeting ``translatecraft-gui.exe``."""
+    root = (app_root or _default_app_root()).resolve()
+    venv_gui = root / ".venv" / "Scripts" / "translatecraft-gui.exe"
+    exe_gui = Path(sys.executable).resolve().with_name("translatecraft-gui.exe")
+    venv_pyw = root / ".venv" / "Scripts" / "pythonw.exe"
+
+    if venv_gui.is_file():
+        target: Path | str = venv_gui
+        arguments = ""
+    elif app_root is None and exe_gui.is_file():
+        target = exe_gui
+        arguments = ""
+    elif venv_pyw.is_file():
+        target = venv_pyw
+        arguments = "-m translatecraft"
+    else:
+        exe = Path(sys.executable).resolve()
+        pyw = exe.with_name("pythonw.exe")
+        target = pyw if pyw.is_file() else exe
+        arguments = "-m translatecraft"
+
+    resolved_icon = icon_path or (Path.home() / ".translatecraft" / "translatecraft.ico")
+    generate_tray_icon_file(resolved_icon)
+    return create_windows_shortcut(
+        root / shortcut_name,
+        target,
+        arguments=arguments,
+        working_dir=root,
+        icon_location=f"{resolved_icon},0",
+        description="TranslateCraft — 极速中英互译桌面悬浮小窗与 Web 工作台",
+    )
 
 
 def is_launch_at_startup_enabled(

@@ -36,6 +36,7 @@ from translatecraft.win32_integration import (
     STARTUP_APPROVED_SUBKEY,
     SystemTrayIcon,
     build_startup_command,
+    create_project_shortcut,
     is_launch_at_startup_enabled,
     parse_hotkey,
     set_launch_at_startup,
@@ -296,16 +297,23 @@ class PromptsAndCacheTests(unittest.TestCase):
     def test_launch_at_startup_registry_and_checkable_tray_entries(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tc_startup_") as tmp:
             root = Path(tmp)
-            # Without start_translatecraft.vbs -> falls back to pythonw/python -m translatecraft
+            # Without .venv\Scripts\translatecraft-gui.exe -> falls back to pythonw/python -m translatecraft
             cmd_py = build_startup_command(root)
             self.assertIn("-m translatecraft", cmd_py)
 
-            # With start_translatecraft.vbs -> uses wscript.exe silently
-            vbs = root / "start_translatecraft.vbs"
-            vbs.write_text("WScript.Quit 0\r\n", encoding="utf-8")
-            cmd_vbs = build_startup_command(root)
-            self.assertIn("wscript.exe", cmd_vbs.lower())
-            self.assertIn(str(vbs.resolve()), cmd_vbs)
+            # With .venv\Scripts\translatecraft-gui.exe -> uses native GUI-subsystem exe directly
+            gui_exe = root / ".venv" / "Scripts" / "translatecraft-gui.exe"
+            gui_exe.parent.mkdir(parents=True, exist_ok=True)
+            gui_exe.write_bytes(b"MZ")
+            cmd_gui = build_startup_command(root)
+            self.assertEqual(cmd_gui, f'"{gui_exe.resolve()}"')
+
+            # create_project_shortcut generates a valid TranslateCraft.lnk pointing to translatecraft-gui.exe
+            if os.name == "nt":
+                lnk_path = create_project_shortcut(root, icon_path=root / "tc_test.ico")
+                self.assertEqual(lnk_path.name, "TranslateCraft.lnk")
+                self.assertTrue(lnk_path.is_file())
+                self.assertGreater(lnk_path.stat().st_size, 0)
 
             if winreg is not None:
                 test_val = f"TranslateCraft_UnitTest_{os.getpid()}"

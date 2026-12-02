@@ -27,14 +27,15 @@
 
 ### 方式一：一键初始化脚本（推荐）
 1. 下载或克隆本仓库到本地任意目录。
-2. 双击运行 [setup.cmd](setup.cmd)（自动创建独立 `.venv` 虚拟环境、安装 `Pillow` 并检测 `agy.exe`）。
-3. 双击 [start_translatecraft.vbs](start_translatecraft.vbs)（无黑框驻留系统托盘，同时启动桌面悬浮窗、Web 工作台与浏览器扩展本地服务）。如需开机自动运行，右键右下角托盘图标勾选 **「开机自启」**（或在 Web 工作台「运行设置」中勾选）即可。
+2. 双击运行 [setup.cmd](setup.cmd)（自动创建独立 `.venv` 虚拟环境、以 editable 方式安装 TranslateCraft 与 `Pillow`、生成无黑框入口 `translatecraft-gui.exe`，并在项目根目录生成 **`TranslateCraft.lnk`** 快捷方式，同时校验 `agy.exe`）。
+3. 双击项目根目录生成的 **`TranslateCraft.lnk`**（无黑框驻留系统托盘，同时启动桌面悬浮窗、Web 工作台与浏览器扩展本地服务）。如需开机自动运行，右键右下角托盘图标勾选 **「开机自启」**（或在 Web 工作台「运行设置」中勾选）即可。
 
-### 方式二：使用已有 Python 环境
+### 方式二：使用已有 Python 环境（`pyproject.toml` GUI 入口）
 ```powershell
-pip install -r requirements.txt
-python -m translatecraft
+pip install -e .
+translatecraft-gui
 ```
+（也可用 `python -m translatecraft` 或 `translatecraft` 命令行入口直接启动。）
 
 ### 安装 Edge / Chrome 双语网页扩展
 1. 确保 TranslateCraft 桌面守护进程正在运行（右下角托盘图标在线）。
