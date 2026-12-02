@@ -281,10 +281,16 @@
             </div>
           </div>
           <div class="settings-footer-row">
-            <label class="checkbox-row" for="set-auto-copy">
-              <input id="set-auto-copy" name="auto_copy_gear1" type="checkbox">
-              <span>1 档极速直译完成后自动写入系统剪贴板</span>
-            </label>
+            <div class="settings-checkboxes">
+              <label class="checkbox-row" for="set-auto-copy">
+                <input id="set-auto-copy" name="auto_copy_gear1" type="checkbox">
+                <span>1 档极速直译完成后自动写入系统剪贴板</span>
+              </label>
+              <label class="checkbox-row" for="set-launch-startup">
+                <input id="set-launch-startup" name="launch_at_startup" type="checkbox">
+                <span>Windows 开机自动启动（后台托盘）</span>
+              </label>
+            </div>
             <div class="settings-submit-wrap">
               <span class="telemetry-text">模型修改立即热切换；全局热键修改在重启托盘进程后生效</span>
               <button id="save-settings-btn" type="submit" class="btn-primary">保存设置</button>

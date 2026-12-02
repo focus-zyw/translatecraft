@@ -35,6 +35,8 @@ from .win32_integration import (
     SystemTrayIcon,
     enable_dpi_awareness,
     generate_tray_icon_file,
+    is_launch_at_startup_enabled,
+    set_launch_at_startup,
     verify_win32_structs,
 )
 
@@ -319,6 +321,13 @@ def _run_desktop_hud() -> int:
         on_open_workbench=lambda: open_workbench_window(web_url),
     )
 
+    def _toggle_launch_at_startup() -> None:
+        try:
+            target = not is_launch_at_startup_enabled()
+            set_launch_at_startup(target)
+        except OSError as exc:
+            hud.post_warning(f"开机自启设置失败：{exc}")
+
     menu_items = [
         (f"选中翻译 ({config.hotkey_selection})", hud.post_selection_hotkey),
         (f"输入互译 ({config.hotkey_input})", hud.post_input_hotkey),
@@ -327,6 +336,7 @@ def _run_desktop_hud() -> int:
         ("后台换血重预热", engine.rotate_gear1_now),
         ("编辑术语表 (glossary.json)", lambda: _open_file_in_shell(config.glossary_path)),
         ("编辑配置 (config.json)", lambda: _open_file_in_shell(config.config_path)),
+        ("开机自启", _toggle_launch_at_startup, is_launch_at_startup_enabled),
         None,
         ("退出 TranslateCraft", hud.post_quit),
     ]

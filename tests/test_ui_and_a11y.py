@@ -381,6 +381,7 @@ class UiAndAccessibilityTests(unittest.TestCase):
                 with urllib.request.urlopen(f"{url}/api/settings", timeout=2.0) as resp:
                     cur_settings = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(cur_settings["hotkey_selection"], "Alt+Q")
+                self.assertIsInstance(cur_settings["launch_at_startup"], bool)
 
                 bad_set = urllib.request.Request(
                     f"{url}/api/settings",

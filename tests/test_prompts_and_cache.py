@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
 import unittest
+try:
+    import winreg
+except ImportError:
+    winreg = None  # type: ignore[assignment]
 
 from translatecraft.cache import TranslationCache, TranslationResult
 from translatecraft.config import HotReloadGlossary
@@ -23,10 +28,17 @@ from translatecraft.prompts import (
     strip_spurious_markdown_fence,
 )
 from translatecraft.win32_integration import (
+    MF_CHECKED,
+    MF_STRING,
     MOD_ALT,
     MOD_NOREPEAT,
     MOD_SHIFT,
+    STARTUP_APPROVED_SUBKEY,
+    SystemTrayIcon,
+    build_startup_command,
+    is_launch_at_startup_enabled,
     parse_hotkey,
+    set_launch_at_startup,
     verify_win32_structs,
 )
 
@@ -280,6 +292,65 @@ class PromptsAndCacheTests(unittest.TestCase):
                 self.assertEqual(reopened.list_records(), [])
             finally:
                 reopened.close()
+
+    def test_launch_at_startup_registry_and_checkable_tray_entries(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tc_startup_") as tmp:
+            root = Path(tmp)
+            # Without start_translatecraft.vbs -> falls back to pythonw/python -m translatecraft
+            cmd_py = build_startup_command(root)
+            self.assertIn("-m translatecraft", cmd_py)
+
+            # With start_translatecraft.vbs -> uses wscript.exe silently
+            vbs = root / "start_translatecraft.vbs"
+            vbs.write_text("WScript.Quit 0\r\n", encoding="utf-8")
+            cmd_vbs = build_startup_command(root)
+            self.assertIn("wscript.exe", cmd_vbs.lower())
+            self.assertIn(str(vbs.resolve()), cmd_vbs)
+
+            if winreg is not None:
+                test_val = f"TranslateCraft_UnitTest_{os.getpid()}"
+                try:
+                    set_launch_at_startup(False, value_name=test_val)
+                    self.assertFalse(is_launch_at_startup_enabled(value_name=test_val))
+
+                    self.assertTrue(set_launch_at_startup(True, app_root=root, value_name=test_val))
+                    self.assertTrue(is_launch_at_startup_enabled(value_name=test_val))
+
+                    # Simulate Task Manager disabling startup via StartupApproved\Run (leading byte 0x03)
+                    with winreg.CreateKeyEx(
+                        winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_SUBKEY, 0, winreg.KEY_SET_VALUE
+                    ) as key:
+                        winreg.SetValueEx(key, test_val, 0, winreg.REG_BINARY, bytes([0x03]) + bytes(11))
+                    self.assertFalse(is_launch_at_startup_enabled(value_name=test_val))
+
+                    # Re-enabling clears stale Task Manager override
+                    self.assertTrue(set_launch_at_startup(True, app_root=root, value_name=test_val))
+                    self.assertTrue(is_launch_at_startup_enabled(value_name=test_val))
+
+                    self.assertFalse(set_launch_at_startup(False, value_name=test_val))
+                    self.assertFalse(is_launch_at_startup_enabled(value_name=test_val))
+                finally:
+                    set_launch_at_startup(False, value_name=test_val)
+
+        # Verify SystemTrayIcon resolves plain, checkable, dynamic, and error-safe entries
+        noop = lambda: None
+        self.assertIsNone(SystemTrayIcon._resolve_menu_entry(None))
+        label_plain, _, flags_plain = SystemTrayIcon._resolve_menu_entry(("普通项", noop))  # type: ignore[misc]
+        self.assertEqual(label_plain, "普通项")
+        self.assertEqual(flags_plain, MF_STRING)
+
+        state = {"checked": True}
+        _, _, flags_on = SystemTrayIcon._resolve_menu_entry(("开机自启", noop, lambda: state["checked"]))  # type: ignore[misc]
+        self.assertTrue(bool(flags_on & MF_CHECKED))
+        state["checked"] = False
+        _, _, flags_off = SystemTrayIcon._resolve_menu_entry(("开机自启", noop, lambda: state["checked"]))  # type: ignore[misc]
+        self.assertFalse(bool(flags_off & MF_CHECKED))
+
+        def _boom() -> bool:
+            raise RuntimeError("boom")
+
+        _, _, flags_err = SystemTrayIcon._resolve_menu_entry(("容错项", noop, _boom))  # type: ignore[misc]
+        self.assertFalse(bool(flags_err & MF_CHECKED))
 
 
 if __name__ == "__main__":

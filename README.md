@@ -28,7 +28,7 @@
 ### 方式一：一键初始化脚本（推荐）
 1. 下载或克隆本仓库到本地任意目录。
 2. 双击运行 [setup.cmd](setup.cmd)（自动创建独立 `.venv` 虚拟环境、安装 `Pillow` 并检测 `agy.exe`）。
-3. 双击 [start_translatecraft.vbs](start_translatecraft.vbs)（无黑框驻留系统托盘，同时启动桌面悬浮窗、Web 工作台与浏览器扩展本地服务）。
+3. 双击 [start_translatecraft.vbs](start_translatecraft.vbs)（无黑框驻留系统托盘，同时启动桌面悬浮窗、Web 工作台与浏览器扩展本地服务）。如需开机自动运行，右键右下角托盘图标勾选 **「开机自启」**（或在 Web 工作台「运行设置」中勾选）即可。
 
 ### 方式二：使用已有 Python 环境
 ```powershell

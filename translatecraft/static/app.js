@@ -104,6 +104,7 @@
     setG1Model: document.getElementById("set-g1-model"),
     setG2Model: document.getElementById("set-g2-model"),
     setAutoCopy: document.getElementById("set-auto-copy"),
+    setLaunchStartup: document.getElementById("set-launch-startup"),
     hotkeySummary: document.getElementById("hotkey-summary"),
     toast: document.getElementById("toast"),
   };
@@ -778,6 +779,7 @@
       if (els.setG1Model) els.setG1Model.value = cfg.gear1_model || state.models.g1;
       if (els.setG2Model) els.setG2Model.value = cfg.gear2_model || state.models.g2;
       if (els.setAutoCopy) els.setAutoCopy.checked = Boolean(cfg.auto_copy_gear1);
+      if (els.setLaunchStartup) els.setLaunchStartup.checked = Boolean(cfg.launch_at_startup);
     } catch {
       /* ignore transient */
     }
@@ -937,6 +939,7 @@
         gear1_model: els.setG1Model.value.trim(),
         gear2_model: els.setG2Model.value.trim(),
         auto_copy_gear1: Boolean(els.setAutoCopy.checked),
+        launch_at_startup: Boolean(els.setLaunchStartup && els.setLaunchStartup.checked),
       };
       try {
         const resp = await fetch("/api/settings", {

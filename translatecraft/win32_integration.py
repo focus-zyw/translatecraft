@@ -8,8 +8,13 @@ from ctypes import wintypes as wt
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import sys
 import threading
 import time
+try:
+    import winreg
+except ImportError:  # pragma: no cover - non-Windows fallback
+    winreg = None  # type: ignore[assignment]
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -83,10 +88,16 @@ IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x00000010
 
 MF_STRING = 0x00000000
+MF_UNCHECKED = 0x00000000
+MF_CHECKED = 0x00000008
 MF_SEPARATOR = 0x00000800
 TPM_LEFTALIGN = 0x0000
 TPM_BOTTOMALIGN = 0x0020
 TPM_RIGHTBUTTON = 0x0002
+
+STARTUP_RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_APPROVED_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+STARTUP_VALUE_NAME = "TranslateCraft"
 
 ERROR_ALREADY_EXISTS = 183
 
@@ -960,6 +971,102 @@ def generate_tray_icon_file(output_path: Path) -> Path:
     return output_path
 
 
+def _default_app_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def build_startup_command(app_root: Path | None = None) -> str:
+    """Build a silent Windows startup command pointing to the current TranslateCraft install."""
+    root = (app_root or _default_app_root()).resolve()
+    vbs_path = root / "start_translatecraft.vbs"
+    if vbs_path.is_file():
+        sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        wscript = sys_root / "System32" / "wscript.exe"
+        wscript_cmd = str(wscript) if wscript.is_file() else "wscript.exe"
+        return f'"{wscript_cmd}" "{vbs_path}"'
+
+    exe = Path(sys.executable).resolve()
+    pyw = exe.with_name("pythonw.exe")
+    launcher = pyw if pyw.is_file() else exe
+    return f'"{launcher}" -m translatecraft'
+
+
+def is_launch_at_startup_enabled(
+    *,
+    value_name: str = STARTUP_VALUE_NAME,
+    run_subkey: str = STARTUP_RUN_SUBKEY,
+    approved_subkey: str = STARTUP_APPROVED_SUBKEY,
+) -> bool:
+    """Return True if TranslateCraft is registered and enabled in per-user Windows Startup."""
+    if winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_subkey, 0, winreg.KEY_READ) as key:
+            val, _reg_type = winreg.QueryValueEx(key, value_name)
+    except OSError:
+        return False
+
+    if not isinstance(val, str) or not val.strip():
+        return False
+
+    # Respect Windows Task Manager's StartupApproved override if the user disabled it there
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, approved_subkey, 0, winreg.KEY_READ) as key:
+            raw_state, _reg_type = winreg.QueryValueEx(key, value_name)
+        if isinstance(raw_state, (bytes, bytearray)) and len(raw_state) >= 1 and raw_state[0] != 0x02:
+            return False
+    except OSError:
+        pass
+
+    return True
+
+
+def set_launch_at_startup(
+    enabled: bool,
+    *,
+    app_root: Path | None = None,
+    value_name: str = STARTUP_VALUE_NAME,
+    run_subkey: str = STARTUP_RUN_SUBKEY,
+    approved_subkey: str = STARTUP_APPROVED_SUBKEY,
+) -> bool:
+    """Enable or disable per-user Windows launch-at-startup via HKCU\\...\\Run."""
+    if winreg is None:
+        raise OSError("Windows registry API is unavailable on this platform")
+
+    if enabled:
+        cmd = build_startup_command(app_root)
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, run_subkey, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, value_name, 0, winreg.REG_SZ, cmd)
+        # Clear any stale Task Manager disabled flag so re-enabling always takes effect on boot
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, approved_subkey, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, value_name)
+        except OSError:
+            pass
+        return True
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_subkey, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, value_name)
+    except FileNotFoundError:
+        pass
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, approved_subkey, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, value_name)
+    except OSError:
+        pass
+
+    return False
+
+
+TrayMenuEntry = (
+    tuple[str, Callable[[], None]]
+    | tuple[str, Callable[[], None], Callable[[], bool] | bool]
+    | None
+)
+
+
 class SystemTrayIcon:
     """Zero-dependency native Win32 system tray icon + context menu on a daemon thread."""
 
@@ -967,7 +1074,7 @@ class SystemTrayIcon:
         self,
         tooltip: str,
         icon_path: Path,
-        menu_items: list[tuple[str, Callable[[], None]] | None],
+        menu_items: list[TrayMenuEntry],
         on_double_click: Callable[[], None] | None = None,
     ) -> None:
         self._tooltip = tooltip[:120]
@@ -1060,17 +1167,33 @@ class SystemTrayIcon:
             _user32.DestroyIcon(self._hicon)
             self._hicon = None
 
+    @staticmethod
+    def _resolve_menu_entry(entry: TrayMenuEntry) -> tuple[str, Callable[[], None], int] | None:
+        if entry is None:
+            return None
+        if len(entry) == 3:
+            label, callback, checked_spec = entry
+            try:
+                is_checked = bool(checked_spec()) if callable(checked_spec) else bool(checked_spec)
+            except Exception:
+                is_checked = False
+            flags = MF_STRING | (MF_CHECKED if is_checked else MF_UNCHECKED)
+            return (label, callback, flags)
+        label, callback = entry
+        return (label, callback, MF_STRING)
+
     def _show_context_menu(self, hwnd: wt.HWND) -> None:
         hmenu = _user32.CreatePopupMenu()
         self._command_map.clear()
         cmd_id = 1001
         for entry in self._menu_items:
-            if entry is None:
+            resolved = self._resolve_menu_entry(entry)
+            if resolved is None:
                 _user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
                 continue
-            label, callback = entry
+            label, callback, flags = resolved
             self._command_map[cmd_id] = callback
-            _user32.AppendMenuW(hmenu, MF_STRING, cmd_id, label)
+            _user32.AppendMenuW(hmenu, flags, cmd_id, label)
             cmd_id += 1
 
         pt = wt.POINT()

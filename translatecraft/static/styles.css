@@ -1325,6 +1325,13 @@ kbd {
   border-top: 1px solid var(--border-subtle);
 }
 
+.settings-checkboxes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+
 .checkbox-row {
   display: inline-flex;
   align-items: center;

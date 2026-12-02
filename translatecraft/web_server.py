@@ -17,7 +17,12 @@ import webbrowser
 from . import __version__
 from .agy_engine import TranslationEngine
 from .config import AppConfig
-from .win32_integration import generate_tray_icon_file, parse_hotkey
+from .win32_integration import (
+    generate_tray_icon_file,
+    is_launch_at_startup_enabled,
+    parse_hotkey,
+    set_launch_at_startup,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _EXT_ORIGIN_RE = re.compile(r"^(?:chrome-extension|moz-extension|extension)://[a-zA-Z0-9._-]+$")
@@ -200,6 +205,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     "gear1_model": cfg.gear1_model,
                     "gear2_model": cfg.gear2_model,
                     "auto_copy_gear1": cfg.auto_copy_gear1,
+                    "launch_at_startup": is_launch_at_startup_enabled(),
                     "web_port": cfg.web_port,
                 }
             )
@@ -295,6 +301,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 gear2_model=g2_model,
                 auto_copy_gear1=auto_copy,
             )
+            if "launch_at_startup" in body:
+                try:
+                    saved["launch_at_startup"] = set_launch_at_startup(bool(body.get("launch_at_startup")))
+                except OSError as exc:
+                    self._send_json({"error": f"开机自启设置失败：{exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+            else:
+                saved["launch_at_startup"] = is_launch_at_startup_enabled()
             self._send_json({"ok": True, "settings": saved})
             return
         if path == "/api/glossary":
