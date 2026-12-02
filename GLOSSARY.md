@@ -12,6 +12,10 @@ _Avoid_: Popup window, mini window, tooltip
 The dedicated parallel-sheet workspace for side-by-side drafting, full document review, **Term Lock** curation, and **Translation Record** management.
 _Avoid_: Web page, dashboard, admin panel, studio
 
+**Bilingual Overlay**:
+In-page parallel translations injected beneath readable webpage paragraphs inside the browser while preserving surrounding layout, links, and code blocks.
+_Avoid_: Page rewrite, DOM replacement
+
 **Selection Capture**:
 The act of acquiring highlighted text directly from the user's active window upon hotkey invocation without requiring a manual copy step or disturbing clipboard contents.
 _Avoid_: Screen scraping, clipboard polling

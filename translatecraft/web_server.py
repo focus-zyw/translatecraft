@@ -7,17 +7,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import threading
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
+from . import __version__
 from .agy_engine import TranslationEngine
 from .config import AppConfig
 from .win32_integration import generate_tray_icon_file, parse_hotkey
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+_EXT_ORIGIN_RE = re.compile(r"^(?:chrome-extension|moz-extension|extension)://[a-zA-Z0-9._-]+$")
 
 
 def _find_msedge() -> str | None:
@@ -80,12 +83,35 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             f"http://localhost:{port}",
         }
 
+    def _is_allowed_origin(self, origin: str | None) -> bool:
+        if not origin:
+            return True
+        if origin in self._allowed_origins():
+            return True
+        return bool(_EXT_ORIGIN_RE.match(origin))
+
+    def _send_cors_headers(self) -> None:
+        origin = self.headers.get("Origin")
+        if origin and self._is_allowed_origin(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
     def _verify_same_origin(self) -> bool:
         origin = self.headers.get("Origin")
-        if origin and origin not in self._allowed_origins():
+        if origin and not self._is_allowed_origin(origin):
             self._send_json({"error": "Forbidden cross-origin request"}, status=HTTPStatus.FORBIDDEN)
             return False
         return True
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        if not self._verify_same_origin():
+            return
+        self.send_response(int(HTTPStatus.NO_CONTENT))
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _send_json(self, payload: object, status: HTTPStatus = HTTPStatus.OK) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -93,6 +119,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -148,6 +175,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 {
                     "state": state,
                     "detail": detail,
+                    "version": __version__,
                     "gear1_model": self.server.config.gear1_model,
                     "gear2_model": self.server.config.gear2_model,
                     "hotkey_selection": self.server.config.hotkey_selection,
@@ -275,6 +303,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/translate/stream":
             self._handle_translate_stream()
             return
+        if path == "/api/translate/batch":
+            self._handle_translate_batch()
+            return
         self.send_error(HTTPStatus.NOT_FOUND)
 
     def _handle_translate_stream(self) -> None:
@@ -294,6 +325,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
+        self._send_cors_headers()
         self.end_headers()
 
         write_lock = threading.Lock()
@@ -338,6 +370,60 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     },
                 }
             )
+        except Exception as exc:
+            _write_event({"type": "error", "error": str(exc)})
+
+    def _handle_translate_batch(self) -> None:
+        body = self._read_json_body()
+        raw_items = body.get("items")
+        if not isinstance(raw_items, list) or not raw_items:
+            self._send_json({"error": "items 必须为非空数组"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if len(raw_items) > 40:
+            self._send_json({"error": "单次批量翻译最多支持 40 个段落"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        direction = str(body.get("direction", "auto"))
+        if direction not in ("auto", "zh2en", "en2zh"):
+            direction = "auto"
+        bypass_cache = bool(body.get("bypass_cache", False))
+
+        items = [item for item in raw_items if isinstance(item, dict) and str(item.get("text", "")).strip()]
+        if not items:
+            self._send_json({"error": "待翻译段落不能为空"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        self.send_response(int(HTTPStatus.OK))
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self._send_cors_headers()
+        self.end_headers()
+
+        write_lock = threading.Lock()
+        client_disconnected = threading.Event()
+
+        def _write_event(obj: dict) -> None:
+            if client_disconnected.is_set():
+                return
+            line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+            with write_lock:
+                try:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+                except OSError:
+                    client_disconnected.set()
+
+        try:
+            done_items = self.server.engine.translate_batch(
+                items,
+                direction_override=direction,
+                on_item=lambda item_res: _write_event({"type": "item", "item": item_res}),
+                is_cancelled=client_disconnected.is_set,
+                bypass_cache=bypass_cache,
+                record_history=False,
+            )
+            _write_event({"type": "done", "total": len(done_items)})
         except Exception as exc:
             _write_event({"type": "error", "error": str(exc)})
 

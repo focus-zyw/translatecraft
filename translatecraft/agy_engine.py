@@ -13,12 +13,14 @@ from .cache import TranslationCache, TranslationResult
 from .config import AppConfig, HotReloadGlossary, resolve_agy_path
 from .storage import TranslationStore
 from .prompts import (
+    build_batch_turn_prompt,
     build_gear1_turn_prompt,
     build_gear2_turn_prompt,
     build_warmup_prompt,
     detect_direction,
     is_markdown_text,
     is_short_concept,
+    parse_batch_output,
     parse_gear1_output,
     parse_gear2_output,
     protect_code_fences,
@@ -426,6 +428,7 @@ class TranslationEngine:
         on_delta: DeltaCallback | None = None,
         is_cancelled: CancelCheck | None = None,
         bypass_cache: bool = False,
+        record_history: bool = True,
     ) -> TranslationResult:
         """Translate ``text`` using Gear 1 (fast) or Gear 2 (3-variant polish)."""
         cleaned = text.strip()
@@ -438,7 +441,8 @@ class TranslationEngine:
         if not bypass_cache:
             cached = self.cache.get(cleaned, gear, direction, glossary_snap.fingerprint)
             if cached is not None:
-                self._record_history(cached)
+                if record_history:
+                    self._record_history(cached)
                 return cached
             if self.store is not None:
                 disk_cached = self.store.get_cached(
@@ -446,7 +450,8 @@ class TranslationEngine:
                 )
                 if disk_cached is not None:
                     self.cache.put(glossary_snap.fingerprint, disk_cached)
-                    self._record_history(disk_cached)
+                    if record_history:
+                        self._record_history(disk_cached)
                     return disk_cached
 
         markdown_mode = is_markdown_text(cleaned)
@@ -539,8 +544,215 @@ class TranslationEngine:
         self.cache.put(glossary_snap.fingerprint, result)
         if self.store is not None:
             self.store.put_cached(glossary_snap.fingerprint, result)
-        self._record_history(result)
+        if record_history:
+            self._record_history(result)
         return result
+
+    def translate_batch(
+        self,
+        items: list[dict],
+        direction_override: str = "auto",
+        on_item: Callable[[dict], None] | None = None,
+        is_cancelled: CancelCheck | None = None,
+        bypass_cache: bool = False,
+        record_history: bool = False,
+        max_batch_items: int = 8,
+        max_batch_chars: int = 2800,
+    ) -> list[dict]:
+        """Translate multiple webpage segments in Gear 1 with L1/L2 cache hits and streaming emit."""
+        glossary_snap = self.glossary.snapshot()
+        normalized: list[dict] = []
+        for idx, raw_item in enumerate(items):
+            text = str(raw_item.get("text", "")).strip()
+            if not text:
+                continue
+            item_id = str(raw_item.get("id", idx))
+            item_dir_override = str(raw_item.get("direction", direction_override) or direction_override)
+            if item_dir_override not in ("auto", "zh2en", "en2zh"):
+                item_dir_override = "auto"
+            direction = detect_direction(text, override=item_dir_override)
+            normalized.append({"pos": len(normalized), "id": item_id, "text": text, "direction": direction})
+
+        if not normalized:
+            return []
+
+        results_by_pos: dict[int, dict] = {}
+        pending_by_dir: dict[str, list[dict]] = {"en2zh": [], "zh2en": []}
+
+        def _emit(pos: int, payload: dict) -> None:
+            results_by_pos[pos] = payload
+            if on_item is not None:
+                on_item(payload)
+
+        # 1. Serve L1 RAM & L2 SQLite cache hits immediately (0ms)
+        for entry in normalized:
+            if is_cancelled is not None and is_cancelled():
+                break
+            cached: TranslationResult | None = None
+            if not bypass_cache:
+                cached = self.cache.get(entry["text"], 1, entry["direction"], glossary_snap.fingerprint)
+                if cached is None and self.store is not None:
+                    cached = self.store.get_cached(
+                        entry["text"], 1, entry["direction"], glossary_snap.fingerprint
+                    )
+                    if cached is not None:
+                        self.cache.put(glossary_snap.fingerprint, cached)
+            if cached is not None:
+                if record_history:
+                    self._record_history(cached)
+                _emit(
+                    entry["pos"],
+                    {
+                        "id": entry["id"],
+                        "source_text": entry["text"],
+                        "translation": cached.translation,
+                        "direction": cached.direction,
+                        "model": cached.model,
+                        "cached": True,
+                        "duration_ms": 0,
+                    },
+                )
+            else:
+                pending_by_dir[entry["direction"]].append(entry)
+
+        # 2. Chunk uncached items by direction and translate in streaming batches
+        for direction, entries in pending_by_dir.items():
+            if not entries:
+                continue
+            chunks: list[list[dict]] = []
+            cur_chunk: list[dict] = []
+            cur_chars = 0
+            for entry in entries:
+                seg_len = len(entry["text"])
+                if cur_chunk and (
+                    len(cur_chunk) >= max_batch_items or cur_chars + seg_len > max_batch_chars
+                ):
+                    chunks.append(cur_chunk)
+                    cur_chunk = []
+                    cur_chars = 0
+                cur_chunk.append(entry)
+                cur_chars += seg_len
+            if cur_chunk:
+                chunks.append(cur_chunk)
+
+            for chunk in chunks:
+                if is_cancelled is not None and is_cancelled():
+                    break
+                if len(chunk) == 1:
+                    entry = chunk[0]
+                    res = self.translate(
+                        entry["text"],
+                        gear=1,
+                        direction_override=direction,
+                        is_cancelled=is_cancelled,
+                        bypass_cache=bypass_cache,
+                        record_history=record_history,
+                    )
+                    _emit(
+                        entry["pos"],
+                        {
+                            "id": entry["id"],
+                            "source_text": entry["text"],
+                            "translation": res.translation,
+                            "direction": res.direction,
+                            "model": res.model,
+                            "cached": res.cached,
+                            "duration_ms": res.duration_ms,
+                        },
+                    )
+                    continue
+
+                combined_text = "\n".join(e["text"] for e in chunk)
+                hint = glossary_snap.format_hint_for_text(combined_text)
+                prompt = build_batch_turn_prompt(
+                    [(idx, e["text"]) for idx, e in enumerate(chunk)],
+                    direction=direction,
+                    glossary_hint=hint,
+                )
+
+                emitted_indices: set[int] = set()
+                t0 = time.perf_counter()
+
+                def _store_and_emit(local_idx: int, translated_text: str) -> None:
+                    if local_idx in emitted_indices or not (0 <= local_idx < len(chunk)):
+                        return
+                    emitted_indices.add(local_idx)
+                    entry = chunk[local_idx]
+                    elapsed = int((time.perf_counter() - t0) * 1000)
+                    tr = TranslationResult(
+                        source_text=entry["text"],
+                        direction=direction,
+                        gear=1,
+                        model=self.config.gear1_model,
+                        raw_output=translated_text,
+                        translation=translated_text,
+                        duration_ms=elapsed,
+                        cached=False,
+                        is_markdown=False,
+                    )
+                    self.cache.put(glossary_snap.fingerprint, tr)
+                    if self.store is not None:
+                        self.store.put_cached(glossary_snap.fingerprint, tr)
+                    if record_history:
+                        self._record_history(tr)
+                    _emit(
+                        entry["pos"],
+                        {
+                            "id": entry["id"],
+                            "source_text": entry["text"],
+                            "translation": translated_text,
+                            "direction": direction,
+                            "model": self.config.gear1_model,
+                            "cached": False,
+                            "duration_ms": elapsed,
+                        },
+                    )
+
+                def _on_batch_delta(partial: str) -> None:
+                    completed = parse_batch_output(partial, include_incomplete=False)
+                    for local_idx, txt in sorted(completed.items()):
+                        _store_and_emit(local_idx, txt)
+
+                raw_output, _usage = self._run_with_recovery(
+                    gear=1,
+                    prompt=prompt,
+                    on_delta=_on_batch_delta,
+                    is_cancelled=is_cancelled,
+                )
+                self._emit_status("ready", "1档热备")
+
+                final_map = parse_batch_output(raw_output, include_incomplete=True)
+                for local_idx, txt in sorted(final_map.items()):
+                    _store_and_emit(local_idx, txt)
+
+                # Safety net: recover any paragraph whose sentinel was omitted by the model
+                for local_idx, entry in enumerate(chunk):
+                    if local_idx in emitted_indices:
+                        continue
+                    if is_cancelled is not None and is_cancelled():
+                        break
+                    fallback = self.translate(
+                        entry["text"],
+                        gear=1,
+                        direction_override=direction,
+                        is_cancelled=is_cancelled,
+                        bypass_cache=True,
+                        record_history=record_history,
+                    )
+                    _emit(
+                        entry["pos"],
+                        {
+                            "id": entry["id"],
+                            "source_text": entry["text"],
+                            "translation": fallback.translation,
+                            "direction": fallback.direction,
+                            "model": fallback.model,
+                            "cached": False,
+                            "duration_ms": fallback.duration_ms,
+                        },
+                    )
+
+        return [results_by_pos[i] for i in range(len(normalized)) if i in results_by_pos]
 
     def _record_history(self, result: TranslationResult) -> None:
         if self.store is not None:

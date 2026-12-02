@@ -1,24 +1,24 @@
-# TranslateCraft (v0.2.0)
+# TranslateCraft (v0.3.0)
 
-基于本机 **Antigravity CLI (`agy.exe`)** 常驻 `stream-json` 管道的极客中英互译双端工具：**Ghost HUD 桌面悬浮小窗** + **本地 Web 翻译工作台（独立窗口模式）** + **守护进程直连 CLI (`tc.cmd`)**，完整支持 **Markdown / GFM 无损翻译与安全渲染**。
+基于本机 **Antigravity CLI (`agy.exe`)** 常驻 `stream-json` 管道的极客中英互译三端工具：**沉浸式双语网页浏览器扩展（Edge / Chrome MV3）** + **Ghost HUD 桌面悬浮小窗** + **本地 Web 翻译工作台 & 守护进程直连 CLI (`tc.cmd`)**，完整支持 **Markdown / GFM 无损翻译与安全渲染**。
 
-## 核心特性
-- **三层免复制划词即译 (`Alt+Q`) + 语义比重智能中英识别**：
-  - 优先通过 Windows UI Automation (`TextPattern.GetSelection`) 无损读取选中文本；回退路径发送 `0xE8` 菜单掩码键并分步模拟扫描码 `Ctrl+C`（捕获后还原原剪贴板）；
-  - 剥离代码块、URL、CLI 参数及 `camelCase`/`snake_case`/全大写缩写后按语义比重自动判定 `zh2en` / `en2zh`。
-- **完整 Markdown / GFM 翻译与渲染**：
-  - 自动识别标题（`#`–`######`）、列表与任务清单（`- [ ]`/`- [x]`）、引用与 GitHub Alerts（`[!NOTE]` 等）、GFM 表格（保留对齐）、粗斜体/删除线、行内代码、链接（仅译可见文本、严格锁定 URL）与围栏代码块；
-  - 含正文的 Markdown 文档自动对围栏代码块执行 **占位符零误差隔离**，确保代码逐字节不变且显著提速，并自动剥离多余外层 ```` ```markdown ```` 围栏；
-  - **Web 工作台** 内置零依赖防 XSS 的 GFM 渲染器，支持 `渲染 / 源码` 切换（`Alt+M`）、原文 Markdown 预览、`.md` 文件导入/拖拽与一键导出，代码块自带「复制代码」按钮；
-  - **Ghost HUD 悬浮窗** 原生支持 Markdown 富文本排版与 `MD 渲染 / MD 源码` 切换（`Alt+M`），`Enter` 复制始终保留原始 Markdown 源码。
-- **SQLite 跨重启持久化缓存与收藏检索 (`v0.2.0`)**：
-  - 二级持久化存储（内存 LRU + `~/.translatecraft/translatecraft.db` WAL 模式）：应用重启后相同查询依然 `0ms` 命中缓存；
-  - 支持关键词检索互译记录、星标收藏常用译文（清空历史时自动保护收藏项）及单条删除；
-  - 支持跳过缓存强制重译（悬浮窗 `Ctrl+R` / 工作台 `Ctrl+Shift+R` / CLI `--no-cache`）与悬浮窗内 `Alt+←` / `Alt+→` 历史回溯。
-- **Web 运行设置热切换 & 守护进程优先 CLI (`v0.2.0`)**：
-  - 工作台内置「运行设置」面板，可直接修改并校验全局热键、在线热切换 1/2 档模型及自动复制开关；
-  - 命令行 `tc.cmd` 自动复用本机运行中的守护进程热通道，免除 CLI 冷启动开销（守护进程未运行时自动回退本地直连）。
-- **启动无感预热 + 安全沙箱**：后台预热 `gemini-4-hydrogen-low`，每 16 轮静默轮换热进程；强制 `--disable-slash-commands`、禁用工具与写权限、本地服务仅绑定 `127.0.0.1` 并校验同源请求。
+## 场景分工（三端共用同一本机引擎、术语锁与 SQLite 缓存）
+- **浏览器网页阅读（Edge / Chrome 扩展 `extension/`，`v0.3.0`）**：
+  - 直接在原网页段落下方插入 **双语对照译文**（不破坏页面布局、链接与代码块），支持 **双语对照 / 仅看译文 / 还原原文** 零损瞬切；
+  - **视口懒加载 + 批量流式合并 (`POST /api/translate/batch`)**：仅译当前视口及下方预加载区域，已译段落 `0ms` 命中 SQLite 缓存，未命中段落打包送往常驻 `agy.exe` 并边生成边逐段回填，且不污染个人历史记录；
+  - 支持 `Alt+A` 整页开关、`Alt+S` 切换双语/仅译文、鼠标悬停段落按 `Alt+T` 单段即译、4 种自适应亮/暗网页的译文样式，以及按域名自动翻译白名单；
+  - 网页内若需对某句话做「2 档三版润色」或「变量命名建议」，依然可直接选中按 `Alt+Q` 呼出桌面悬浮窗。
+- **任意非浏览器桌面应用（IDE / 终端 / 微信 / PDF / Notion）**：
+  - **三层免复制划词即译 (`Alt+Q`) + 语义比重智能中英识别**：优先通过 Windows UI Automation (`TextPattern.GetSelection`) 无损读取选中文本，回退路径经 `0xE8` 菜单掩码与扫描码 `Ctrl+C`（还原原剪贴板）；
+  - **完整 Markdown / GFM 翻译与渲染**：代码围栏占位符零误差隔离、防 XSS 的 GFM 渲染器、`Alt+M` 渲染/源码切换、`.md` 拖入导入与导出；
+  - **SQLite 跨重启持久化缓存与收藏检索**：内存 LRU + `~/.translatecraft/translatecraft.db` WAL 模式，支持关键词搜索、星标收藏与跳过缓存重译（悬浮窗 `Ctrl+R` / 工作台 `Ctrl+Shift+R` / CLI `--no-cache`）；
+  - **在线运行设置与守护进程直连 CLI (`tc.cmd`)**：工作台「运行设置」面板支持热键校验与 1/2 档模型热切换，`tc.cmd` 自动复用运行中的本机守护进程。
+
+## 安装浏览器双语翻译扩展（Edge / Chrome）
+1. 确保 TranslateCraft 桌面守护进程正在运行（双击 [start_translatecraft.vbs](start_translatecraft.vbs)）。
+2. 在 Edge 打开 `edge://extensions/`（或 Chrome 打开 `chrome://extensions/`），开启右上角/左下角 **「开发人员模式」**。
+3. 点击 **「加载解压缩的扩展」**，选择目录 `c:\mineproject\translatecraft\extension`。
+4. 打开任意英文技术博客、GitHub 或文档页，按 **`Alt+A`**（或点击扩展图标 →「开始双语翻译此页」）即可开始沉浸式双语阅读！
 
 ## 领域文档与架构决策
 - 领域统一语言词典：[GLOSSARY.md](GLOSSARY.md)
@@ -26,10 +26,11 @@
   - [0001-persistent-stream-json-workers.md](docs/adr/0001-persistent-stream-json-workers.md)
   - [0002-hookless-three-tier-selection-capture.md](docs/adr/0002-hookless-three-tier-selection-capture.md)
 
-## 快速启动
-- **桌面托盘常驻（推荐，含悬浮窗 + 本地 Web 工作台）**：双击 [start_translatecraft.vbs](start_translatecraft.vbs)（无黑框驻留托盘）或 [start_translatecraft.cmd](start_translatecraft.cmd)。
-- **直接打开 Web 翻译工作台（Edge 独立应用窗口）**：双击 [start_workbench.cmd](start_workbench.cmd) 或点击托盘菜单「打开 Web 翻译工作台」/ 悬浮窗右上角「工作台」。
+## 快速启动与快捷键
+- **桌面托盘常驻（推荐，含悬浮窗 + Web 工作台 + 浏览器扩展后端服务）**：双击 [start_translatecraft.vbs](start_translatecraft.vbs) 或 [start_translatecraft.cmd](start_translatecraft.cmd)。
+- **直接打开 Web 翻译工作台（Edge 独立窗口）**：双击 [start_workbench.cmd](start_workbench.cmd)。
 - **常用快捷键**：
+  - 浏览器扩展：`Alt+A` 开关整页双语翻译 · `Alt+S` 切换双语/仅译文 · 悬停段落按 `Alt+T` 单段即译
   - 桌面全局：`Alt+Q` 选中即译 · `Alt+Shift+Q` 输入互译
   - 悬浮窗内：`Enter` 复制 Markdown 并关闭 · `Tab` 切 1/2 档 · `Alt+M` 切换渲染/源码 · `Ctrl+R` 强制重译 · `Alt+←/→` 翻阅历史 · `1/2/3` 复制精修版 · `Alt+D` 换向 · `Ctrl+E` 编辑原文 · `Esc` 收起
   - 工作台内：`Ctrl+Enter` 开始互译 · `Ctrl+Shift+R` 强制重译 · `Alt+G` 切 1/2 档 · `Alt+M` 切换渲染/源码 · `Alt+D` 换向 · `Alt+1/2/3` 复制精修版

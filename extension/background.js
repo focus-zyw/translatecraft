@@ -1,0 +1,241 @@
+"use strict";
+
+const DEFAULT_SETTINGS = {
+  port: 18765,
+  direction: "auto", // "auto" | "en2zh" | "zh2en"
+  displayMode: "bilingual", // "bilingual" | "target-only"
+  stylePreset: "accent", // "accent" | "underline" | "subtle" | "plain"
+  autoHosts: [],
+};
+
+async function getSettings() {
+  const stored = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
+  const port = Number(stored.port);
+  return {
+    port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_SETTINGS.port,
+    direction: ["auto", "en2zh", "zh2en"].includes(stored.direction)
+      ? stored.direction
+      : DEFAULT_SETTINGS.direction,
+    displayMode: ["bilingual", "target-only"].includes(stored.displayMode)
+      ? stored.displayMode
+      : DEFAULT_SETTINGS.displayMode,
+    stylePreset: ["accent", "underline", "subtle", "plain"].includes(stored.stylePreset)
+      ? stored.stylePreset
+      : DEFAULT_SETTINGS.stylePreset,
+    autoHosts: Array.isArray(stored.autoHosts)
+      ? stored.autoHosts.filter((h) => typeof h === "string" && h.trim())
+      : [],
+  };
+}
+
+async function saveSettings(patch) {
+  const current = await getSettings();
+  const next = { ...current, ...(patch || {}) };
+  const port = Number(next.port);
+  next.port = Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_SETTINGS.port;
+  if (!["auto", "en2zh", "zh2en"].includes(next.direction)) next.direction = "auto";
+  if (!["bilingual", "target-only"].includes(next.displayMode)) next.displayMode = "bilingual";
+  if (!["accent", "underline", "subtle", "plain"].includes(next.stylePreset)) next.stylePreset = "accent";
+  if (!Array.isArray(next.autoHosts)) next.autoHosts = [];
+  next.autoHosts = Array.from(new Set(next.autoHosts.map((h) => String(h).trim().toLowerCase()).filter(Boolean)));
+  await chrome.storage.local.set(next);
+  return next;
+}
+
+async function fetchDaemonStatus(portOverride) {
+  const settings = await getSettings();
+  const port = portOverride || settings.port;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1600);
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/api/status`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      return { ok: false, port, error: `HTTP ${resp.status}` };
+    }
+    const status = await resp.json();
+    return { ok: true, port, status };
+  } catch {
+    return {
+      ok: false,
+      port,
+      error: `未连接到本机 TranslateCraft 守护进程 (127.0.0.1:${port})，请先双击 start_translatecraft.vbs 启动桌面托盘。`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendToActiveTab(message) {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = tabs && tabs[0];
+  if (!tab || !tab.id) return { ok: false, error: "当前没有活动标签页" };
+  try {
+    const res = await chrome.tabs.sendMessage(tab.id, message);
+    return { ok: true, result: res };
+  } catch (err) {
+    return {
+      ok: false,
+      error: "当前页面不支持脚本注入（如浏览器内置设置页或扩展商店页），请刷新普通网页后重试。",
+      detail: String(err && err.message ? err.message : err),
+    };
+  }
+}
+
+function registerContextMenus() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "tc-toggle-page",
+      title: "TranslateCraft：双语翻译 / 还原当前网页 (Alt+A)",
+      contexts: ["page", "selection"],
+    });
+    chrome.contextMenus.create({
+      id: "tc-toggle-mode",
+      title: "TranslateCraft：切换双语对照 / 仅看译文 (Alt+S)",
+      contexts: ["page", "selection"],
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(registerContextMenus);
+chrome.runtime.onStartup.addListener(registerContextMenus);
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (!tab || !tab.id) return;
+  if (info.menuItemId === "tc-toggle-page") {
+    chrome.tabs.sendMessage(tab.id, { type: "TC_TOGGLE_PAGE" }).catch(() => {});
+  } else if (info.menuItemId === "tc-toggle-mode") {
+    chrome.tabs.sendMessage(tab.id, { type: "TC_TOGGLE_MODE" }).catch(() => {});
+  }
+});
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command === "toggle-page-translate") {
+    sendToActiveTab({ type: "TC_TOGGLE_PAGE" });
+  } else if (command === "toggle-display-mode") {
+    sendToActiveTab({ type: "TC_TOGGLE_MODE" });
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || typeof msg.type !== "string") return false;
+
+  if (msg.type === "TC_GET_STATUS") {
+    fetchDaemonStatus(msg.port).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "TC_GET_SETTINGS") {
+    getSettings().then((settings) => sendResponse({ ok: true, settings }));
+    return true;
+  }
+
+  if (msg.type === "TC_SAVE_SETTINGS") {
+    saveSettings(msg.patch).then(async (settings) => {
+      const tabs = await chrome.tabs.query({});
+      for (const tab of tabs) {
+        if (tab.id) {
+          chrome.tabs.sendMessage(tab.id, { type: "TC_SETTINGS_UPDATED", settings }).catch(() => {});
+        }
+      }
+      sendResponse({ ok: true, settings });
+    });
+    return true;
+  }
+
+  if (msg.type === "TC_OPEN_WORKBENCH") {
+    getSettings().then((settings) => {
+      chrome.tabs.create({ url: `http://127.0.0.1:${settings.port}/` });
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  return false;
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "tc-batch-stream") return;
+
+  let activeController = null;
+  let disconnected = false;
+
+  port.onDisconnect.addListener(() => {
+    disconnected = true;
+    if (activeController) {
+      activeController.abort();
+      activeController = null;
+    }
+  });
+
+  port.onMessage.addListener(async (req) => {
+    if (!req || !Array.isArray(req.items) || !req.items.length) {
+      if (!disconnected) port.postMessage({ type: "done", total: 0 });
+      return;
+    }
+
+    const settings = await getSettings();
+    const apiPort = settings.port;
+    activeController = new AbortController();
+
+    try {
+      const resp = await fetch(`http://127.0.0.1:${apiPort}/api/translate/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: req.items,
+          direction: req.direction || settings.direction || "auto",
+          bypass_cache: Boolean(req.bypassCache),
+        }),
+        signal: activeController.signal,
+      });
+
+      if (!resp.ok || !resp.body) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${resp.status}`);
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done || disconnected) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const ev = JSON.parse(trimmed);
+            if (!disconnected) port.postMessage(ev);
+          } catch {
+            /* ignore malformed line */
+          }
+        }
+      }
+
+      if (buffer.trim() && !disconnected) {
+        try {
+          port.postMessage(JSON.parse(buffer.trim()));
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch (err) {
+      if (!disconnected && err && err.name !== "AbortError") {
+        const rawMsg = String(err.message || err);
+        const friendly = rawMsg.includes("Failed to fetch")
+          ? `未连接到本机 TranslateCraft 守护进程 (127.0.0.1:${apiPort})，请先启动桌面托盘。`
+          : rawMsg;
+        port.postMessage({ type: "error", error: friendly });
+      }
+    } finally {
+      activeController = null;
+    }
+  });
+});

@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TranslateCraft 双语网页翻译</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="popup-shell">
+    <header class="popup-head">
+      <div class="brand-row">
+        <span class="brand-mark" aria-hidden="true">TC</span>
+        <div>
+          <h1>TranslateCraft</h1>
+          <p class="brand-sub">沉浸式双语网页翻译</p>
+        </div>
+      </div>
+      <div id="daemon-pill" class="status-pill" role="status" aria-live="polite">
+        <span id="daemon-dot" class="status-dot is-warming" aria-hidden="true"></span>
+        <span id="daemon-text">检测守护进程…</span>
+      </div>
+    </header>
+
+    <section class="hero-card" aria-label="当前网页翻译控制">
+      <button id="toggle-page-btn" type="button" class="btn-primary btn-hero">
+        <span id="toggle-page-label">开始双语翻译此页</span>
+        <kbd class="kbd-on-accent">Alt+A</kbd>
+      </button>
+      <p id="page-progress" class="progress-text" role="status" aria-live="polite">
+        悬停任意段落按 <kbd>Alt+T</kbd> 可单段即译
+      </p>
+      <div id="error-box" class="error-box" role="alert" hidden></div>
+    </section>
+
+    <section class="controls-card" aria-label="双语显示与样式设置">
+      <div class="control-row">
+        <span id="mode-label" class="control-label">展示模式</span>
+        <div class="seg-group" role="group" aria-labelledby="mode-label">
+          <button id="mode-bilingual" type="button" class="seg-btn is-active" aria-pressed="true" data-mode="bilingual">
+            双语对照
+          </button>
+          <button id="mode-target" type="button" class="seg-btn" aria-pressed="false" data-mode="target-only">
+            仅看译文
+          </button>
+        </div>
+      </div>
+
+      <div class="control-row">
+        <span id="dir-label" class="control-label">翻译方向</span>
+        <div class="seg-group" role="group" aria-labelledby="dir-label">
+          <button id="dir-auto" type="button" class="seg-btn is-active" aria-pressed="true" data-dir="auto">
+            自动
+          </button>
+          <button id="dir-en2zh" type="button" class="seg-btn" aria-pressed="false" data-dir="en2zh">
+            英 → 中
+          </button>
+          <button id="dir-zh2en" type="button" class="seg-btn" aria-pressed="false" data-dir="zh2en">
+            中 → 英
+          </button>
+        </div>
+      </div>
+
+      <div class="control-row">
+        <label for="style-select" class="control-label">译文样式</label>
+        <select id="style-select" class="select-input">
+          <option value="accent">左侧强调竖线</option>
+          <option value="underline">虚线下划线</option>
+          <option value="subtle">柔和背景卡片</option>
+          <option value="plain">极简纯文本</option>
+        </select>
+      </div>
+
+      <label id="auto-host-row" class="checkbox-row" for="auto-host-checkbox">
+        <input id="auto-host-checkbox" type="checkbox">
+        <span id="auto-host-label">总是自动翻译当前站点</span>
+      </label>
+    </section>
+
+    <section class="footer-card" aria-label="本机守护进程与工作台">
+      <div class="port-row">
+        <label for="port-input" class="control-label">本地端口</label>
+        <div class="port-controls">
+          <input id="port-input" type="number" min="1024" max="65535" value="18765" class="port-input">
+          <button id="save-port-btn" type="button" class="btn-subtle">保存</button>
+        </div>
+      </div>
+
+      <div class="footer-actions">
+        <button id="open-workbench-btn" type="button" class="btn-subtle btn-full">
+          打开 TranslateCraft 桌面工作台
+        </button>
+      </div>
+      <p class="hint-line">
+        桌面划词精修仍按 <kbd>Alt+Q</kbd> · 共用术语锁与 SQLite 本地缓存
+      </p>
+    </section>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

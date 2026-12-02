@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "TranslateCraft — 沉浸式双语网页翻译",
+  "short_name": "TranslateCraft",
+  "version": "0.3.0",
+  "description": "由本机 TranslateCraft 守护进程（Antigravity CLI）驱动的沉浸式双语网页翻译：视口懒加载、保护代码块、共享个人术语锁与 SQLite 本地缓存。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "TranslateCraft 双语网页翻译 (Alt+A)",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "toggle-page-translate": {
+      "suggested_key": {
+        "default": "Alt+A"
+      },
+      "description": "切换当前网页双语对照翻译"
+    },
+    "toggle-display-mode": {
+      "suggested_key": {
+        "default": "Alt+S"
+      },
+      "description": "切换双语对照 / 仅看译文模式"
+    }
+  }
+}
