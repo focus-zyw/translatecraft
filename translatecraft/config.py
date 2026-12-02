@@ -32,11 +32,17 @@ class AppConfig:
     cache_size: int = 256
     auto_copy_gear1: bool = False
     web_port: int = 18765
+    db_path: Path | None = None
     config_path: Path = field(default_factory=lambda: project_root() / "config.json")
     glossary_path: Path = field(default_factory=lambda: project_root() / "glossary.json")
 
     @classmethod
-    def load(cls, config_path: Path | None = None, glossary_path: Path | None = None) -> AppConfig:
+    def load(
+        cls,
+        config_path: Path | None = None,
+        glossary_path: Path | None = None,
+        db_path: Path | None | bool = True,
+    ) -> AppConfig:
         """Load configuration from JSON, falling back to defaults for omitted fields."""
         cfg_file = config_path or (project_root() / "config.json")
         gls_file = glossary_path or (cfg_file.parent / "glossary.json")
@@ -46,6 +52,19 @@ class AppConfig:
                 raw = json.loads(cfg_file.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 raw = {}
+        resolved_db: Path | None
+        if db_path is True:
+            raw_db = str(raw.get("db_path", "")).strip()
+            resolved_db = (
+                Path(os.path.expandvars(raw_db)).expanduser()
+                if raw_db
+                else (Path.home() / ".translatecraft" / "translatecraft.db")
+            )
+        elif db_path is False or db_path is None:
+            resolved_db = None
+        else:
+            resolved_db = Path(db_path)
+
         return cls(
             agy_path=str(raw.get("agy_path", "")),
             hotkey_selection=str(raw.get("hotkey_selection", "Alt+Q")),
@@ -59,9 +78,60 @@ class AppConfig:
             cache_size=max(16, int(raw.get("cache_size", 256))),
             auto_copy_gear1=bool(raw.get("auto_copy_gear1", False)),
             web_port=max(1024, min(65535, int(raw.get("web_port", 18765)))),
+            db_path=resolved_db,
             config_path=cfg_file,
             glossary_path=gls_file,
         )
+
+    def update_settings(
+        self,
+        *,
+        hotkey_selection: str | None = None,
+        hotkey_input: str | None = None,
+        gear1_model: str | None = None,
+        gear2_model: str | None = None,
+        auto_copy_gear1: bool | None = None,
+    ) -> dict:
+        """Update runtime fields and atomically persist them to ``config.json``."""
+        if hotkey_selection is not None and hotkey_selection.strip():
+            self.hotkey_selection = hotkey_selection.strip()
+        if hotkey_input is not None and hotkey_input.strip():
+            self.hotkey_input = hotkey_input.strip()
+        if gear1_model is not None and gear1_model.strip():
+            self.gear1_model = gear1_model.strip()
+        if gear2_model is not None and gear2_model.strip():
+            self.gear2_model = gear2_model.strip()
+        if auto_copy_gear1 is not None:
+            self.auto_copy_gear1 = bool(auto_copy_gear1)
+
+        existing: dict = {}
+        if self.config_path.exists():
+            try:
+                existing = json.loads(self.config_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+
+        existing.update(
+            {
+                "agy_path": self.agy_path,
+                "hotkey_selection": self.hotkey_selection,
+                "hotkey_input": self.hotkey_input,
+                "gear1_model": self.gear1_model,
+                "gear1_effort": self.gear1_effort,
+                "gear2_model": self.gear2_model,
+                "gear2_effort": self.gear2_effort,
+                "max_turns_before_rotate": self.max_turns_before_rotate,
+                "gear2_idle_seconds": self.gear2_idle_seconds,
+                "cache_size": self.cache_size,
+                "auto_copy_gear1": self.auto_copy_gear1,
+                "web_port": self.web_port,
+            }
+        )
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.config_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, self.config_path)
+        return existing
 
 
 def resolve_agy_path(configured_path: str = "") -> str:

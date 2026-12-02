@@ -10,11 +10,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import threading
+from urllib.parse import parse_qs, urlparse
 import webbrowser
 
 from .agy_engine import TranslationEngine
 from .config import AppConfig
-from .win32_integration import generate_tray_icon_file
+from .win32_integration import generate_tray_icon_file, parse_hotkey
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -125,7 +126,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0]
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
+        qs = parse_qs(parsed_url.query)
         if path in ("/", "/index.html"):
             self._send_file(STATIC_DIR / "index.html", "text/html")
             return
@@ -149,7 +152,21 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     "gear2_model": self.server.config.gear2_model,
                     "hotkey_selection": self.server.config.hotkey_selection,
                     "hotkey_input": self.server.config.hotkey_input,
+                    "auto_copy_gear1": self.server.config.auto_copy_gear1,
                     "port": self.server.server_port,
+                }
+            )
+            return
+        if path == "/api/settings":
+            cfg = self.server.config
+            self._send_json(
+                {
+                    "hotkey_selection": cfg.hotkey_selection,
+                    "hotkey_input": cfg.hotkey_input,
+                    "gear1_model": cfg.gear1_model,
+                    "gear2_model": cfg.gear2_model,
+                    "auto_copy_gear1": cfg.auto_copy_gear1,
+                    "web_port": cfg.web_port,
                 }
             )
             return
@@ -164,17 +181,34 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/history":
-            self._send_json({"items": self.server.engine.history()})
+            query = (qs.get("q") or [""])[0]
+            starred_only = (qs.get("starred") or ["0"])[0] in ("1", "true", "yes")
+            self._send_json(
+                {
+                    "items": self.server.engine.history(
+                        query=query,
+                        starred_only=starred_only,
+                        limit=50,
+                    )
+                }
+            )
             return
         self.send_error(HTTPStatus.NOT_FOUND, "Endpoint not found")
 
     def do_DELETE(self) -> None:  # noqa: N802
         if not self._verify_same_origin():
             return
-        path = self.path.split("?", 1)[0]
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
+        qs = parse_qs(parsed_url.query)
         if path == "/api/history":
-            self.server.engine.clear_history()
-            self._send_json({"cleared": True})
+            raw_id = (qs.get("id") or [""])[0].strip()
+            if raw_id.isdigit():
+                deleted = self.server.engine.delete_history_item(int(raw_id))
+                self._send_json({"deleted": deleted, "id": int(raw_id)})
+            else:
+                self.server.engine.clear_history(keep_starred=True)
+                self._send_json({"cleared": True})
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -185,6 +219,42 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/warmup":
             self.server.engine.rotate_gear1_now()
             self._send_json({"ok": True})
+            return
+        if path == "/api/history/star":
+            body = self._read_json_body()
+            rec_id = body.get("id")
+            if not isinstance(rec_id, int):
+                self._send_json({"error": "Invalid record id"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            starred = bool(body.get("starred", True))
+            ok = self.server.engine.set_history_starred(rec_id, starred)
+            self._send_json({"ok": ok, "id": rec_id, "starred": starred})
+            return
+        if path == "/api/settings":
+            body = self._read_json_body()
+            hk_sel = str(body.get("hotkey_selection", self.server.config.hotkey_selection)).strip()
+            hk_inp = str(body.get("hotkey_input", self.server.config.hotkey_input)).strip()
+            g1_model = str(body.get("gear1_model", self.server.config.gear1_model)).strip()
+            g2_model = str(body.get("gear2_model", self.server.config.gear2_model)).strip()
+            auto_copy = bool(body.get("auto_copy_gear1", self.server.config.auto_copy_gear1))
+            try:
+                parse_hotkey(hk_sel)
+                parse_hotkey(hk_inp)
+            except ValueError as exc:
+                self._send_json({"error": f"热键格式无效：{exc}"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if not g1_model or not g2_model:
+                self._send_json({"error": "模型名称不能为空"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            self.server.engine.apply_model_settings(g1_model, g2_model)
+            saved = self.server.config.update_settings(
+                hotkey_selection=hk_sel,
+                hotkey_input=hk_inp,
+                gear1_model=g1_model,
+                gear2_model=g2_model,
+                auto_copy_gear1=auto_copy,
+            )
+            self._send_json({"ok": True, "settings": saved})
             return
         if path == "/api/glossary":
             body = self._read_json_body()

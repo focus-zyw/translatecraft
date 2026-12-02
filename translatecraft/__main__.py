@@ -46,36 +46,118 @@ def _open_file_in_shell(path: Path) -> None:
 
 def _probe_running_workbench(port: int) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=0.5) as resp:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=0.4) as resp:
             return resp.status == 200
     except OSError:
         return False
 
 
-def _run_cli_once(text: str, gear: int, direction: str, output_path: Path | None = None) -> int:
-    config = AppConfig.load()
-    engine = TranslationEngine(config)
+def _translate_via_daemon(
+    port: int,
+    text: str,
+    gear: int,
+    direction: str,
+    bypass_cache: bool = False,
+) -> dict | None:
+    """Delegate a CLI translation to the running local daemon to reuse its Warm Worker pool."""
+    if not _probe_running_workbench(port):
+        return None
+    origin = f"http://127.0.0.1:{port}"
+    payload = json.dumps(
+        {
+            "text": text,
+            "gear": gear,
+            "direction": direction,
+            "bypass_cache": bypass_cache,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{origin}/api/translate/stream",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Origin": origin,
+        },
+        method="POST",
+    )
     try:
-        res = engine.translate(text, gear=gear, direction_override=direction)
-        if gear == 1:
-            rendered = res.translation
-            if res.naming_suggestions:
-                rendered += "\nNAMING: " + " | ".join(res.naming_suggestions)
-        else:
-            parts = [f"[{v['index']}|{v['label']}]\n{v['text']}" for v in res.variants]
-            if res.note:
-                parts.append(f"[Note]\n{res.note}")
-            rendered = "\n\n".join(parts)
+        with urllib.request.urlopen(req, timeout=180.0) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                ev = json.loads(line)
+                if ev.get("type") == "result":
+                    return ev.get("result")
+                if ev.get("type") == "error":
+                    raise RuntimeError(str(ev.get("error") or "Daemon translation error"))
+    except OSError:
+        return None
+    return None
 
-        if output_path is not None:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(rendered + "\n", encoding="utf-8")
-            print(f"Saved translated Markdown to {output_path}")
-        else:
-            print(rendered)
-        return 0
-    finally:
-        engine.close()
+
+def _format_cli_output(gear: int, translation: str, naming: list[str], variants: list[dict], note: str) -> str:
+    if gear == 1:
+        rendered = translation
+        if naming:
+            rendered += "\nNAMING: " + " | ".join(naming)
+        return rendered
+    parts = [f"[{v['index']}|{v['label']}]\n{v['text']}" for v in variants]
+    if note:
+        parts.append(f"[Note]\n{note}")
+    return "\n\n".join(parts)
+
+
+def _run_cli_once(
+    text: str,
+    gear: int,
+    direction: str,
+    output_path: Path | None = None,
+    bypass_cache: bool = False,
+) -> int:
+    config = AppConfig.load()
+    daemon_res = _translate_via_daemon(
+        config.web_port,
+        text,
+        gear=gear,
+        direction=direction,
+        bypass_cache=bypass_cache,
+    )
+    if daemon_res is not None:
+        rendered = _format_cli_output(
+            gear=gear,
+            translation=str(daemon_res.get("translation", "")),
+            naming=list(daemon_res.get("naming_suggestions") or []),
+            variants=list(daemon_res.get("variants") or []),
+            note=str(daemon_res.get("note", "")),
+        )
+    else:
+        engine = TranslationEngine(config)
+        try:
+            res = engine.translate(
+                text,
+                gear=gear,
+                direction_override=direction,
+                bypass_cache=bypass_cache,
+            )
+            rendered = _format_cli_output(
+                gear=gear,
+                translation=res.translation,
+                naming=list(res.naming_suggestions),
+                variants=list(res.variants),
+                note=res.note,
+            )
+        finally:
+            engine.close()
+
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(rendered + "\n", encoding="utf-8")
+        print(f"Saved translated Markdown to {output_path}")
+    else:
+        print(rendered)
+    return 0
 
 
 def _run_web_workbench() -> int:
@@ -122,7 +204,8 @@ def _run_self_test() -> int:
         print(f"   Icon OK ({icon_path.stat().st_size} bytes)")
 
         print("3/4 Smoke-testing upgraded Ghost HUD + Tray + Hotkeys + Web Workbench (800ms)...")
-        config = AppConfig.load()
+        selftest_db = Path(tmpdir) / "selftest.db"
+        config = AppConfig.load(db_path=selftest_db)
         enable_dpi_awareness()
         engine = TranslationEngine(config)
         web = WorkbenchServer(config, engine, port=0, icon_path=icon_path)
@@ -167,24 +250,33 @@ def _run_self_test() -> int:
             engine.close()
         print("   GUI + Tray + Hotkey + Web smoke test OK")
 
-    print("4/4 Running real agy.exe Gear 1 & Gear 2 verification...")
-    config = AppConfig.load()
-    engine = TranslationEngine(config)
-    try:
-        g1 = engine.translate("这个接口存在并发竞态条件，建议对 `sessionToken` 加幂等锁。", gear=1)
-        print(f"   Gear 1 ({g1.duration_ms}ms): {g1.translation}")
-        assert "`sessionToken`" in g1.translation
+        print("4/4 Running real agy.exe Gear 1, Gear 2 & SQLite persistence verification...")
+        config2 = AppConfig.load(db_path=selftest_db)
+        engine2 = TranslationEngine(config2)
+        try:
+            g1 = engine2.translate("这个接口存在并发竞态条件，建议对 `sessionToken` 加幂等锁。", gear=1)
+            print(f"   Gear 1 ({g1.duration_ms}ms): {g1.translation}")
+            assert "`sessionToken`" in g1.translation
 
-        g1_short = engine.translate("并发幂等锁", gear=1)
-        print(f"   Gear 1 short ({g1_short.duration_ms}ms): {g1_short.translation} | naming={g1_short.naming_suggestions}")
-        assert len(g1_short.naming_suggestions) >= 1
+            g1_short = engine2.translate("并发幂等锁", gear=1)
+            print(f"   Gear 1 short ({g1_short.duration_ms}ms): {g1_short.translation} | naming={g1_short.naming_suggestions}")
+            assert len(g1_short.naming_suggestions) >= 1
 
-        g2 = engine.translate("先把底座跑稳，再考虑扩展功能。", gear=2)
-        print(f"   Gear 2 ({g2.duration_ms}ms): {len(g2.variants)} variants")
-        assert len(g2.variants) >= 3
-        assert len(engine.history()) >= 3
-    finally:
-        engine.close()
+            g2 = engine2.translate("先把底座跑稳，再考虑扩展功能。", gear=2)
+            print(f"   Gear 2 ({g2.duration_ms}ms): {len(g2.variants)} variants")
+            assert len(g2.variants) >= 3
+            assert len(engine2.history()) >= 3
+        finally:
+            engine2.close()
+
+        # Verify persistent cross-restart SQLite cache hit (0ms)
+        engine3 = TranslationEngine(AppConfig.load(db_path=selftest_db))
+        try:
+            persisted = engine3.translate("并发幂等锁", gear=1)
+            assert persisted.cached and persisted.duration_ms == 0
+            print("   SQLite cross-restart cache & history OK")
+        finally:
+            engine3.close()
 
     print("ALL SELF-TESTS PASSED")
     return 0
@@ -274,10 +366,12 @@ def main(argv: list[str] | None = None) -> int:
         prog="translatecraft",
         description="TranslateCraft: 极速中英互译桌面悬浮小窗与 Web 工作台 (Powered by Antigravity CLI)",
     )
+    parser.add_argument("text", nargs="*", help="直接传入要翻译的文本（优先复用本机运行中的常驻守护进程）")
     parser.add_argument("--once", metavar="TEXT", help="使用 1 档极速翻译单段文本或 Markdown 并退出")
     parser.add_argument("--polish", metavar="TEXT", help="使用 2 档高阶模型生成三版语气润色并退出")
     parser.add_argument("--file", metavar="PATH", help="读取本地 .md / .txt 文件并保留 Markdown 结构翻译")
-    parser.add_argument("-o", "--output", metavar="PATH", help="配合 --once/--polish/--file 将译文保存至指定文件")
+    parser.add_argument("-o", "--output", metavar="PATH", help="配合命令行模式将译文保存至指定文件")
+    parser.add_argument("--no-cache", action="store_true", help="跳过本地内存与 SQLite 缓存强制重新翻译")
     parser.add_argument(
         "--direction",
         choices=("auto", "zh2en", "en2zh"),
@@ -285,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         help="指定翻译方向（默认自动识别）",
     )
     parser.add_argument("--web", action="store_true", help="打开独立窗口模式的本地 Web 翻译工作台")
-    parser.add_argument("--self-test", action="store_true", help="运行完整自检（Win32/WCAG/GUI/Web/真实 agy 联调）")
+    parser.add_argument("--self-test", action="store_true", help="运行完整自检（Win32/WCAG/GUI/Web/SQLite/真实 agy 联调）")
 
     args = parser.parse_args(argv)
     out_path = Path(args.output) if args.output else None
@@ -298,11 +392,39 @@ def main(argv: list[str] | None = None) -> int:
         if not src_path.is_file():
             parser.error(f"未找到文件：{src_path}")
         content = src_path.read_text(encoding="utf-8")
-        return _run_cli_once(content, gear=1, direction=args.direction, output_path=out_path)
+        return _run_cli_once(
+            content,
+            gear=1,
+            direction=args.direction,
+            output_path=out_path,
+            bypass_cache=args.no_cache,
+        )
     if args.once:
-        return _run_cli_once(args.once, gear=1, direction=args.direction, output_path=out_path)
+        return _run_cli_once(
+            args.once,
+            gear=1,
+            direction=args.direction,
+            output_path=out_path,
+            bypass_cache=args.no_cache,
+        )
     if args.polish:
-        return _run_cli_once(args.polish, gear=2, direction=args.direction, output_path=out_path)
+        return _run_cli_once(
+            args.polish,
+            gear=2,
+            direction=args.direction,
+            output_path=out_path,
+            bypass_cache=args.no_cache,
+        )
+    if args.text:
+        joined = " ".join(args.text).strip()
+        if joined:
+            return _run_cli_once(
+                joined,
+                gear=1,
+                direction=args.direction,
+                output_path=out_path,
+                bypass_cache=args.no_cache,
+            )
     return _run_desktop_hud()
 
 

@@ -109,6 +109,7 @@
               <button id="view-render-btn" type="button" class="view-btn is-active" aria-pressed="true">渲染</button>
               <button id="view-raw-btn" type="button" class="view-btn" aria-pressed="false" title="切换 Markdown 源码 (Alt+M)">源码</button>
             </div>
+            <button id="regenerate-btn" type="button" class="btn-ghost" disabled aria-label="跳过缓存强制重新翻译" title="跳过缓存重译 (Ctrl+Shift+R)">重译</button>
             <button id="export-md-btn" type="button" class="btn-ghost" disabled aria-label="导出译文为 Markdown 文件">导出 .md</button>
             <button id="copy-primary-btn" type="button" class="btn-subtle" disabled>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
@@ -130,6 +131,7 @@
               <li><kbd>Alt+G</kbd><span>在 1 档极速直译与 2 档三版精修之间换挡</span></li>
               <li><kbd>Alt+M</kbd><span>在 Markdown 渲染视图与原始源码之间一键切换</span></li>
               <li><kbd>Alt+D</kbd><span>一键反转中英方向并立即重译</span></li>
+              <li><kbd>Ctrl+Shift+R</kbd><span>跳过本地缓存强制重新翻译当前原文</span></li>
               <li><kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd><span>在 2 档模式下直接复制对应语气版本的 Markdown</span></li>
             </ul>
           </div>
@@ -163,10 +165,10 @@
       </section>
     </main>
 
-    <!-- Bottom Workspace Shelf: Personal Glossary + Recent History -->
+    <!-- Bottom Workspace Shelf: Personal Glossary + Translation History + Runtime Settings -->
     <section class="shelf" aria-labelledby="shelf-heading">
       <div class="shelf-head">
-        <h2 id="shelf-heading" class="sr-only">术语锁与历史记录</h2>
+        <h2 id="shelf-heading" class="sr-only">术语锁、历史记录与运行设置</h2>
         <div class="tablist" role="tablist" aria-label="工作区辅助面板">
           <button
             id="tab-glossary"
@@ -188,10 +190,21 @@
             aria-controls="panel-history"
             tabindex="-1"
           >
-            最近互译记录 <span id="history-count" class="count-badge">0</span>
+            互译记录 <span id="history-count" class="count-badge">0</span>
+          </button>
+          <button
+            id="tab-settings"
+            type="button"
+            role="tab"
+            class="tab-btn"
+            aria-selected="false"
+            aria-controls="panel-settings"
+            tabindex="-1"
+          >
+            运行设置
           </button>
         </div>
-        <span class="shelf-hint">改动直接写入 glossary.json，悬浮窗与工作台即时同步</span>
+        <span id="shelf-hint" class="shelf-hint">改动直接写入 glossary.json，悬浮窗与工作台即时同步</span>
       </div>
 
       <div id="panel-glossary" role="tabpanel" aria-labelledby="tab-glossary" class="tab-panel">
@@ -228,10 +241,56 @@
 
       <div id="panel-history" role="tabpanel" aria-labelledby="tab-history" class="tab-panel" hidden>
         <div class="history-toolbar">
-          <span class="telemetry-text">与桌面悬浮窗共享最近 30 条记录，点击任意一条立即回填</span>
-          <button id="clear-history-btn" type="button" class="btn-ghost">清空记录</button>
+          <div class="history-filter-group">
+            <label for="history-search" class="sr-only">搜索历史记录</label>
+            <input
+              id="history-search"
+              type="search"
+              class="history-search-input"
+              placeholder="搜索原文或译文关键词…"
+              autocomplete="off"
+            >
+            <button id="filter-starred-btn" type="button" class="btn-ghost" aria-pressed="false">仅看收藏</button>
+          </div>
+          <div class="history-toolbar-right">
+            <span class="telemetry-text">SQLite 跨重启持久化，收藏项免于清理</span>
+            <button id="clear-history-btn" type="button" class="btn-ghost">清空未收藏</button>
+          </div>
         </div>
         <ul id="history-list" class="history-list" aria-label="最近翻译历史"></ul>
+      </div>
+
+      <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="tab-panel" hidden>
+        <form id="settings-form" class="settings-form">
+          <div class="settings-grid">
+            <div class="field-group">
+              <label for="set-hk-sel">划词即译热键</label>
+              <input id="set-hk-sel" name="hotkey_selection" type="text" value="Alt+Q" autocomplete="off">
+            </div>
+            <div class="field-group">
+              <label for="set-hk-inp">输入互译热键</label>
+              <input id="set-hk-inp" name="hotkey_input" type="text" value="Alt+Shift+Q" autocomplete="off">
+            </div>
+            <div class="field-group">
+              <label for="set-g1-model">1 档极速模型</label>
+              <input id="set-g1-model" name="gear1_model" type="text" value="gemini-4-hydrogen-low" autocomplete="off">
+            </div>
+            <div class="field-group">
+              <label for="set-g2-model">2 档精修模型</label>
+              <input id="set-g2-model" name="gear2_model" type="text" value="gemini-4-carbon-high" autocomplete="off">
+            </div>
+          </div>
+          <div class="settings-footer-row">
+            <label class="checkbox-row" for="set-auto-copy">
+              <input id="set-auto-copy" name="auto_copy_gear1" type="checkbox">
+              <span>1 档极速直译完成后自动写入系统剪贴板</span>
+            </label>
+            <div class="settings-submit-wrap">
+              <span class="telemetry-text">模型修改立即热切换；全局热键修改在重启托盘进程后生效</span>
+              <button id="save-settings-btn" type="submit" class="btn-primary">保存设置</button>
+            </div>
+          </div>
+        </form>
       </div>
     </section>
 

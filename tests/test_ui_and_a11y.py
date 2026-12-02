@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.request
 
+from translatecraft.__main__ import _translate_via_daemon
 from translatecraft.agy_engine import TranslationEngine
 from translatecraft.cache import TranslationResult
 from translatecraft.config import AppConfig
@@ -303,6 +304,118 @@ class UiAndAccessibilityTests(unittest.TestCase):
                 server.stop()
                 engine.close()
 
+    def test_v020_history_settings_bypass_and_daemon_cli(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tc_v020_") as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            gls_path = Path(tmp) / "glossary.json"
+            db_path = Path(tmp) / "tc.db"
+            gls_path.write_text(json.dumps({"terms": {}, "do_not_translate": []}), encoding="utf-8")
+            workers: list[_FakeWorker] = []
+
+            def _factory(g: int, m: str, e: str) -> _FakeWorker:
+                w = _FakeWorker(g, m, e)
+                workers.append(w)
+                return w
+
+            cfg = AppConfig(config_path=cfg_path, glossary_path=gls_path, db_path=db_path, web_port=0)
+            engine = TranslationEngine(cfg, worker_factory=_factory)
+            server = WorkbenchServer(cfg, engine, port=0, icon_path=Path(tmp) / "tc.ico")
+            url = server.start()
+            try:
+                # 1. Daemon-first CLI RPC reuses running server
+                d_res = _translate_via_daemon(server.port, "并发幂等锁", gear=1, direction="auto")
+                self.assertIsNotNone(d_res)
+                assert d_res is not None
+                self.assertEqual(d_res["translation"], "Concurrent idempotent lock")
+                self.assertFalse(d_res["cached"])
+                self.assertEqual(workers[0].user_turns, 1)
+
+                # 2. Second call hits cache (0 new worker turns), while bypass_cache=True forces worker turn
+                d_cached = _translate_via_daemon(server.port, "并发幂等锁", gear=1, direction="auto")
+                assert d_cached is not None
+                self.assertTrue(d_cached["cached"])
+                self.assertEqual(workers[0].user_turns, 1)
+
+                d_forced = _translate_via_daemon(
+                    server.port, "并发幂等锁", gear=1, direction="auto", bypass_cache=True
+                )
+                assert d_forced is not None
+                self.assertFalse(d_forced["cached"])
+                self.assertEqual(workers[0].user_turns, 2)
+
+                # Add a second distinct record for search/star/delete verification
+                _translate_via_daemon(server.port, "## 并发指南\n\n```python\nx = 1\n```", gear=1, direction="auto")
+
+                with urllib.request.urlopen(f"{url}/api/history?q=idempotent", timeout=2.0) as resp:
+                    q_items = json.loads(resp.read().decode("utf-8"))["items"]
+                self.assertEqual(len(q_items), 1)
+                star_id = q_items[0]["id"]
+
+                star_req = urllib.request.Request(
+                    f"{url}/api/history/star",
+                    data=json.dumps({"id": star_id, "starred": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(star_req, timeout=2.0) as resp:
+                    self.assertTrue(json.loads(resp.read().decode("utf-8"))["starred"])
+
+                with urllib.request.urlopen(f"{url}/api/history?starred=1", timeout=2.0) as resp:
+                    s_items = json.loads(resp.read().decode("utf-8"))["items"]
+                self.assertEqual(len(s_items), 1)
+
+                # DELETE /api/history preserves starred record
+                with urllib.request.urlopen(urllib.request.Request(f"{url}/api/history", method="DELETE"), timeout=2.0):
+                    pass
+                with urllib.request.urlopen(f"{url}/api/history", timeout=2.0) as resp:
+                    rem = json.loads(resp.read().decode("utf-8"))["items"]
+                self.assertEqual(len(rem), 1)
+                self.assertEqual(rem[0]["id"], star_id)
+
+                # DELETE /api/history?id=<id> deletes single record
+                del_one = urllib.request.Request(f"{url}/api/history?id={star_id}", method="DELETE")
+                with urllib.request.urlopen(del_one, timeout=2.0) as resp:
+                    self.assertTrue(json.loads(resp.read().decode("utf-8"))["deleted"])
+
+                # 3. GET/POST /api/settings validation & persistence
+                with urllib.request.urlopen(f"{url}/api/settings", timeout=2.0) as resp:
+                    cur_settings = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(cur_settings["hotkey_selection"], "Alt+Q")
+
+                bad_set = urllib.request.Request(
+                    f"{url}/api/settings",
+                    data=json.dumps({"hotkey_selection": "BadKey+?"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(bad_set, timeout=2.0)
+                self.assertEqual(ctx.exception.code, 400)
+
+                good_set = urllib.request.Request(
+                    f"{url}/api/settings",
+                    data=json.dumps(
+                        {
+                            "hotkey_selection": "Ctrl+Alt+Q",
+                            "hotkey_input": "Alt+Shift+Q",
+                            "gear1_model": "gemini-4-hydrogen-low",
+                            "gear2_model": "gemini-4-carbon-high",
+                            "auto_copy_gear1": True,
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(good_set, timeout=2.0) as resp:
+                    saved = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(saved["ok"])
+                self.assertTrue(cfg.auto_copy_gear1)
+                persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(persisted["hotkey_selection"], "Ctrl+Alt+Q")
+            finally:
+                server.stop()
+                engine.close()
+
     def test_markdown_js_renderer_and_xss_defense(self) -> None:
         md_js_path = (STATIC_DIR / "markdown.js").as_posix()
         script = f"""
@@ -438,14 +551,17 @@ console.log('MARKDOWN_JS_OK');
             )
 
             def _exercise() -> None:
+                engine.translate("并发幂等锁")
                 hud._render_result(g1)
                 hud._toggle_markdown_view()  # rendered -> raw
                 hud._toggle_markdown_view()  # raw -> rendered
                 hud._render_result(g2)
-                hud.post_quit()
+                hud._step_history(0)
+                hud._force_retranslate()
+                hud.root.after(140, hud.post_quit)
 
             hud.root.after(120, _exercise)
-            hud.run(auto_exit_ms=700)
+            hud.run(auto_exit_ms=900)
         finally:
             engine.close()
 

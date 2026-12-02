@@ -34,6 +34,8 @@
     lastResult: null,
     lastStreamRaw: "",
     glossary: { terms: {}, do_not_translate: [] },
+    historyQuery: "",
+    historyStarredOnly: false,
     abortController: null,
     models: { g1: "gemini-4-hydrogen-low", g2: "gemini-4-carbon-high" },
   };
@@ -59,6 +61,7 @@
     latencyBadge: document.getElementById("latency-badge"),
     viewRenderBtn: document.getElementById("view-render-btn"),
     viewRawBtn: document.getElementById("view-raw-btn"),
+    regenerateBtn: document.getElementById("regenerate-btn"),
     exportMdBtn: document.getElementById("export-md-btn"),
     copyPrimaryBtn: document.getElementById("copy-primary-btn"),
     copyPrimaryLabel: document.getElementById("copy-primary-label"),
@@ -77,8 +80,11 @@
     upgradeGear2Btn: document.getElementById("upgrade-gear2-btn"),
     tabGlossary: document.getElementById("tab-glossary"),
     tabHistory: document.getElementById("tab-history"),
+    tabSettings: document.getElementById("tab-settings"),
+    shelfHint: document.getElementById("shelf-hint"),
     panelGlossary: document.getElementById("panel-glossary"),
     panelHistory: document.getElementById("panel-history"),
+    panelSettings: document.getElementById("panel-settings"),
     glossaryCount: document.getElementById("glossary-count"),
     historyCount: document.getElementById("history-count"),
     glossaryForm: document.getElementById("glossary-form"),
@@ -88,21 +94,31 @@
     dntList: document.getElementById("dnt-list"),
     dntForm: document.getElementById("dnt-form"),
     dntInput: document.getElementById("dnt-input"),
+    historySearch: document.getElementById("history-search"),
+    filterStarredBtn: document.getElementById("filter-starred-btn"),
     historyList: document.getElementById("history-list"),
     clearHistoryBtn: document.getElementById("clear-history-btn"),
+    settingsForm: document.getElementById("settings-form"),
+    setHkSel: document.getElementById("set-hk-sel"),
+    setHkInp: document.getElementById("set-hk-inp"),
+    setG1Model: document.getElementById("set-g1-model"),
+    setG2Model: document.getElementById("set-g2-model"),
+    setAutoCopy: document.getElementById("set-auto-copy"),
     hotkeySummary: document.getElementById("hotkey-summary"),
     toast: document.getElementById("toast"),
   };
 
   let toastTimer = null;
+  let historySearchTimer = null;
 
-  function showToast(message) {
+  function showToast(message, isError = false) {
     els.toast.textContent = message;
+    els.toast.classList.toggle("is-error", Boolean(isError));
     els.toast.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       els.toast.hidden = true;
-    }, 2200);
+    }, 2400);
   }
 
   async function copyToClipboard(text, label = "译文") {
@@ -180,6 +196,9 @@
     const lines = trimmed ? trimmed.split(/\r?\n/).length : 0;
     const mdTag = trimmed && MD.isMarkdown(trimmed) ? " · Markdown" : "";
     els.charCounter.textContent = `${trimmed.length} 字 · ${lines} 行${mdTag}`;
+    if (els.regenerateBtn && els.outputLive.getAttribute("aria-busy") !== "true") {
+      els.regenerateBtn.disabled = !trimmed && !state.lastResult;
+    }
     updateDirectionUI();
     if (state.sourcePreview) {
       renderSourcePreview();
@@ -372,6 +391,7 @@
     els.emptyState.hidden = true;
     els.copyPrimaryBtn.disabled = false;
     els.exportMdBtn.disabled = false;
+    if (els.regenerateBtn) els.regenerateBtn.disabled = false;
     const mdBadge = res.is_markdown ? " · MD" : "";
     els.latencyBadge.textContent = res.cached
       ? `${res.gear}档${mdBadge} · 0ms 缓存命中`
@@ -409,7 +429,7 @@
     }
   }
 
-  async function runTranslate() {
+  async function runTranslate(bypassCache = false) {
     const text = els.sourceInput.value.trim();
     if (!text) {
       if (state.sourcePreview) setSourcePreview(false);
@@ -429,8 +449,9 @@
     els.emptyState.hidden = true;
     els.outputLive.setAttribute("aria-busy", "true");
     els.submitBtn.disabled = true;
+    if (els.regenerateBtn) els.regenerateBtn.disabled = true;
     els.submitLabel.textContent = state.gear === 1 ? "高速翻译中…" : "三版精修中…";
-    els.latencyBadge.textContent = `${state.gear}档 · 流式响应中`;
+    els.latencyBadge.textContent = bypassCache ? `${state.gear}档 · 强制重译中` : `${state.gear}档 · 流式响应中`;
     els.copyPrimaryBtn.disabled = true;
     els.exportMdBtn.disabled = true;
 
@@ -453,6 +474,7 @@
           text,
           gear: state.gear,
           direction: state.direction,
+          bypass_cache: Boolean(bypassCache),
         }),
         signal: state.abortController.signal,
       });
@@ -496,11 +518,14 @@
       if (err.name !== "AbortError") {
         els.errorBanner.textContent = `翻译失败：${err.message}`;
         els.errorBanner.hidden = false;
-        els.latencyBadge.textContent = "▲ 异常";
+        els.latencyBadge.textContent = "异常";
       }
     } finally {
       els.outputLive.setAttribute("aria-busy", "false");
       els.submitBtn.disabled = false;
+      if (els.regenerateBtn) {
+        els.regenerateBtn.disabled = !els.sourceInput.value.trim() && !state.lastResult;
+      }
       els.submitLabel.textContent = "开始互译";
     }
   }
@@ -638,7 +663,11 @@
 
   async function refreshHistory() {
     try {
-      const resp = await fetch("/api/history");
+      const params = new URLSearchParams();
+      if (state.historyQuery) params.set("q", state.historyQuery);
+      if (state.historyStarredOnly) params.set("starred", "1");
+      const qs = params.toString();
+      const resp = await fetch(qs ? `/api/history?${qs}` : "/api/history");
       if (!resp.ok) return;
       const data = await resp.json();
       const items = data.items || [];
@@ -648,13 +677,18 @@
       if (!items.length) {
         const li = document.createElement("li");
         li.className = "telemetry-text";
-        li.textContent = "暂无记录。每次悬浮窗或工作台互译后会自动沉淀在这里。";
+        li.textContent =
+          state.historyQuery || state.historyStarredOnly
+            ? "未找到匹配的互译记录。"
+            : "暂无记录。每次悬浮窗或工作台互译后会自动持久化到这里。";
         els.historyList.appendChild(li);
         return;
       }
 
       for (const item of items) {
         const li = document.createElement("li");
+        li.className = "history-row";
+
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "history-item-btn";
@@ -663,7 +697,8 @@
         meta.className = "history-meta";
         const dirText = item.direction === "zh2en" ? "中→英" : "英→中";
         const mdLabel = item.is_markdown ? " · MD" : "";
-        meta.textContent = `${item.gear}档${mdLabel} · ${dirText} · ${item.cached ? "缓存" : `${(item.duration_ms / 1000).toFixed(2)}s`}`;
+        const starLabel = item.starred ? " · 已收藏" : "";
+        meta.textContent = `${item.gear}档${mdLabel} · ${dirText} · ${item.cached ? "缓存" : `${(item.duration_ms / 1000).toFixed(2)}s`}${starLabel}`;
 
         const src = document.createElement("span");
         src.className = "history-src";
@@ -681,7 +716,51 @@
           renderResult(item);
           if (!state.sourcePreview) els.sourceInput.focus();
         });
-        li.appendChild(btn);
+
+        const actions = document.createElement("div");
+        actions.className = "history-actions";
+
+        const starBtn = document.createElement("button");
+        starBtn.type = "button";
+        starBtn.className = `history-icon-btn history-star-btn${item.starred ? " is-starred" : ""}`;
+        starBtn.setAttribute("aria-pressed", String(Boolean(item.starred)));
+        starBtn.setAttribute("aria-label", item.starred ? "取消收藏此记录" : "收藏此记录");
+        starBtn.title = item.starred ? "取消收藏" : "收藏此条";
+        starBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 16 16" fill="${item.starred ? "currentColor" : "none"}" aria-hidden="true" focusable="false"><path d="M8 1.8l1.9 3.85 4.25.62-3.08 3 .73 4.23L8 11.5l-3.8 2 .73-4.23-3.08-3 4.25-.62L8 1.8z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+        starBtn.addEventListener("click", async () => {
+          if (typeof item.id !== "number") return;
+          const nextStar = !item.starred;
+          const res = await fetch("/api/history/star", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: item.id, starred: nextStar }),
+          });
+          if (res.ok) {
+            refreshHistory();
+            showToast(nextStar ? "已加入收藏" : "已取消收藏");
+          }
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "history-icon-btn history-del-btn";
+        delBtn.setAttribute("aria-label", "删除此条记录");
+        delBtn.title = "删除此条记录";
+        delBtn.innerHTML =
+          '<svg width="13" height="13" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false"><path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+        delBtn.addEventListener("click", async () => {
+          if (typeof item.id !== "number") return;
+          const res = await fetch(`/api/history?id=${encodeURIComponent(item.id)}`, {
+            method: "DELETE",
+          });
+          if (res.ok) {
+            refreshHistory();
+            showToast("已删除该条记录");
+          }
+        });
+
+        actions.append(starBtn, delBtn);
+        li.append(btn, actions);
         els.historyList.appendChild(li);
       }
     } catch {
@@ -689,24 +768,50 @@
     }
   }
 
+  async function refreshSettings() {
+    try {
+      const resp = await fetch("/api/settings");
+      if (!resp.ok) return;
+      const cfg = await resp.json();
+      if (els.setHkSel) els.setHkSel.value = cfg.hotkey_selection || "Alt+Q";
+      if (els.setHkInp) els.setHkInp.value = cfg.hotkey_input || "Alt+Shift+Q";
+      if (els.setG1Model) els.setG1Model.value = cfg.gear1_model || state.models.g1;
+      if (els.setG2Model) els.setG2Model.value = cfg.gear2_model || state.models.g2;
+      if (els.setAutoCopy) els.setAutoCopy.checked = Boolean(cfg.auto_copy_gear1);
+    } catch {
+      /* ignore transient */
+    }
+  }
+
   function selectTab(tabName) {
-    const isGlossary = tabName === "glossary";
-    els.tabGlossary.classList.toggle("is-selected", isGlossary);
-    els.tabHistory.classList.toggle("is-selected", !isGlossary);
-    els.tabGlossary.setAttribute("aria-selected", String(isGlossary));
-    els.tabHistory.setAttribute("aria-selected", String(!isGlossary));
-    els.tabGlossary.tabIndex = isGlossary ? 0 : -1;
-    els.tabHistory.tabIndex = isGlossary ? -1 : 0;
-    els.panelGlossary.hidden = !isGlossary;
-    els.panelHistory.hidden = isGlossary;
-    if (!isGlossary) refreshHistory();
+    const tabs = [
+      { key: "glossary", tab: els.tabGlossary, panel: els.panelGlossary, hint: "改动直接写入 glossary.json，悬浮窗与工作台即时同步" },
+      { key: "history", tab: els.tabHistory, panel: els.panelHistory, hint: "支持关键词检索与星标收藏，点击任意记录一键回填" },
+      { key: "settings", tab: els.tabSettings, panel: els.panelSettings, hint: "直接持久化至 config.json，模型配置支持在线热切换" },
+    ];
+    for (const entry of tabs) {
+      if (!entry.tab || !entry.panel) continue;
+      const active = entry.key === tabName;
+      entry.tab.classList.toggle("is-selected", active);
+      entry.tab.setAttribute("aria-selected", String(active));
+      entry.tab.tabIndex = active ? 0 : -1;
+      entry.panel.hidden = !active;
+      if (active && els.shelfHint) {
+        els.shelfHint.textContent = entry.hint;
+      }
+    }
+    if (tabName === "history") refreshHistory();
+    if (tabName === "settings") refreshSettings();
   }
 
   // Event bindings
   els.gear1Btn.addEventListener("click", () => setGear(1, true));
   els.gear2Btn.addEventListener("click", () => setGear(2, true));
   els.upgradeGear2Btn.addEventListener("click", () => setGear(2, true));
-  els.submitBtn.addEventListener("click", () => runTranslate());
+  els.submitBtn.addEventListener("click", () => runTranslate(false));
+  if (els.regenerateBtn) {
+    els.regenerateBtn.addEventListener("click", () => runTranslate(true));
+  }
   els.sourceInput.addEventListener("input", updateCounter);
   els.sourcePreviewBtn.addEventListener("click", () => setSourcePreview(!state.sourcePreview));
   els.viewRenderBtn.addEventListener("click", () => setOutputView("render"));
@@ -752,14 +857,14 @@
     state.lockedForText = src;
     state.effectiveDirection = state.direction;
     updateDirectionUI();
-    if (src) runTranslate();
+    if (src) runTranslate(false);
   });
 
   els.copyPrimaryBtn.addEventListener("click", () => {
     if (!state.lastResult) return;
     const isMd = Boolean(state.lastResult.is_markdown);
     copyToClipboard(state.lastResult.translation, isMd ? " Markdown 源码" : "译文");
-    els.copyPrimaryLabel.textContent = "已复制 ✓";
+    els.copyPrimaryLabel.textContent = "已复制";
     setTimeout(() => {
       els.copyPrimaryLabel.textContent = isMd ? "复制 Markdown" : "复制译文";
     }, 1400);
@@ -776,23 +881,86 @@
       els.sourceInput.value = chip.dataset.sampleMd ? SAMPLE_MARKDOWN : chip.dataset.sample || "";
       state.direction = "auto";
       updateCounter();
-      runTranslate();
+      runTranslate(false);
     });
   });
 
   els.tabGlossary.addEventListener("click", () => selectTab("glossary"));
   els.tabHistory.addEventListener("click", () => selectTab("history"));
+  if (els.tabSettings) {
+    els.tabSettings.addEventListener("click", () => selectTab("settings"));
+  }
 
-  [els.tabGlossary, els.tabHistory].forEach((tab) => {
-    tab.addEventListener("keydown", (e) => {
+  const tabOrder = [
+    { key: "glossary", el: els.tabGlossary },
+    { key: "history", el: els.tabHistory },
+    { key: "settings", el: els.tabSettings },
+  ].filter((t) => Boolean(t.el));
+
+  tabOrder.forEach((item, idx) => {
+    item.el.addEventListener("keydown", (e) => {
       if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         e.preventDefault();
-        const next = tab === els.tabGlossary ? "history" : "glossary";
-        selectTab(next);
-        (next === "glossary" ? els.tabGlossary : els.tabHistory).focus();
+        const delta = e.key === "ArrowRight" ? 1 : -1;
+        const nextIdx = (idx + delta + tabOrder.length) % tabOrder.length;
+        const target = tabOrder[nextIdx];
+        selectTab(target.key);
+        target.el.focus();
       }
     });
   });
+
+  if (els.historySearch) {
+    els.historySearch.addEventListener("input", () => {
+      clearTimeout(historySearchTimer);
+      historySearchTimer = setTimeout(() => {
+        state.historyQuery = els.historySearch.value.trim();
+        refreshHistory();
+      }, 140);
+    });
+  }
+
+  if (els.filterStarredBtn) {
+    els.filterStarredBtn.addEventListener("click", () => {
+      state.historyStarredOnly = !state.historyStarredOnly;
+      els.filterStarredBtn.setAttribute("aria-pressed", String(state.historyStarredOnly));
+      refreshHistory();
+    });
+  }
+
+  if (els.settingsForm) {
+    els.settingsForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const payload = {
+        hotkey_selection: els.setHkSel.value.trim(),
+        hotkey_input: els.setHkInp.value.trim(),
+        gear1_model: els.setG1Model.value.trim(),
+        gear2_model: els.setG2Model.value.trim(),
+        auto_copy_gear1: Boolean(els.setAutoCopy.checked),
+      };
+      try {
+        const resp = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showToast(data.error || `保存失败 (HTTP ${resp.status})`, true);
+          return;
+        }
+        state.models.g1 = payload.gear1_model || state.models.g1;
+        state.models.g2 = payload.gear2_model || state.models.g2;
+        els.modelTelemetry.textContent =
+          state.gear === 1 ? `1档：${state.models.g1}` : `2档：${state.models.g2}`;
+        els.hotkeySummary.textContent = `桌面全局热键：${payload.hotkey_selection} 选中即译 · ${payload.hotkey_input} 输入互译`;
+        refreshStatus();
+        showToast("运行设置已保存并热生效");
+      } catch (err) {
+        showToast(`保存失败：${err.message}`, true);
+      }
+    });
+  }
 
   els.glossaryForm.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -818,13 +986,16 @@
   els.clearHistoryBtn.addEventListener("click", async () => {
     await fetch("/api/history", { method: "DELETE" });
     refreshHistory();
-    showToast("已清空历史记录");
+    showToast("已清空未收藏的历史记录");
   });
 
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
-      runTranslate();
+      runTranslate(false);
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R")) {
+      e.preventDefault();
+      runTranslate(true);
     } else if (e.altKey && (e.key === "d" || e.key === "D")) {
       e.preventDefault();
       els.directionBtn.click();
@@ -849,5 +1020,6 @@
   refreshStatus();
   refreshGlossary();
   refreshHistory();
+  refreshSettings();
   setInterval(refreshStatus, 4000);
 })();

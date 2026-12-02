@@ -11,6 +11,7 @@ import unittest
 
 from translatecraft.cache import TranslationCache, TranslationResult
 from translatecraft.config import HotReloadGlossary
+from translatecraft.storage import TranslationStore
 from translatecraft.prompts import (
     detect_direction,
     is_markdown_text,
@@ -207,6 +208,78 @@ class PromptsAndCacheTests(unittest.TestCase):
         self.assertEqual(len(parsed["variants"]), 3)
         self.assertIn("[2|Fake Header Inside Code]", parsed["variants"][0]["text"])
         self.assertEqual(parsed["variants"][1]["text"], "Second variant.")
+
+    def test_sqlite_translation_store_persistence_search_and_stars(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tc_db_") as tmp:
+            db_file = Path(tmp) / "translatecraft.db"
+            store = TranslationStore(db_file)
+            r1 = TranslationResult(
+                source_text="先把底座跑稳",
+                direction="zh2en",
+                gear=1,
+                model="gemini-4-hydrogen-low",
+                raw_output="Stabilize the platform foundation first.",
+                translation="Stabilize the platform foundation first.",
+                duration_ms=920,
+            )
+            r2 = TranslationResult(
+                source_text="并发幂等锁",
+                direction="zh2en",
+                gear=1,
+                model="gemini-4-hydrogen-low",
+                raw_output="Concurrent idempotent lock",
+                translation="Concurrent idempotent lock",
+                naming_suggestions=("idempotentLock", "idempotent_lock"),
+                duration_ms=640,
+            )
+            store.put_cached("fp_a", r1)
+            rec1_id = store.record(r1)
+            rec2_id = store.record(r2)
+            self.assertTrue(store.set_starred(rec1_id, True))
+            store.close()
+
+            # Reopen SQLite store to verify cross-restart cache hit and starred preservation
+            reopened = TranslationStore(db_file)
+            try:
+                hit = reopened.get_cached("先把底座跑稳", 1, "zh2en", "fp_a")
+                self.assertIsNotNone(hit)
+                assert hit is not None
+                self.assertTrue(hit.cached)
+                self.assertEqual(hit.duration_ms, 0)
+                self.assertIsNone(reopened.get_cached("先把底座跑稳", 1, "zh2en", "fp_b"))
+
+                # Re-recording an already starred item must preserve starred=True
+                updated_r1 = TranslationResult(
+                    source_text="先把底座跑稳",
+                    direction="zh2en",
+                    gear=1,
+                    model="gemini-4-hydrogen-low",
+                    raw_output="Solidify the platform foundation first.",
+                    translation="Solidify the platform foundation first.",
+                    duration_ms=810,
+                )
+                reopened.record(updated_r1)
+                starred_items = reopened.list_records(starred_only=True)
+                self.assertEqual(len(starred_items), 1)
+                self.assertEqual(starred_items[0]["translation"], "Solidify the platform foundation first.")
+
+                # Substring search across source_text and translation
+                found = reopened.list_records(query="idempotent")
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0]["id"], rec2_id)
+
+                # Clearing unstarred records must keep starred favorites intact
+                removed = reopened.clear_records(keep_starred=True)
+                self.assertEqual(removed, 1)
+                remaining = reopened.list_records()
+                self.assertEqual(len(remaining), 1)
+                self.assertEqual(remaining[0]["id"], rec1_id)
+
+                # Single record deletion works even on starred records
+                self.assertTrue(reopened.delete_record(rec1_id))
+                self.assertEqual(reopened.list_records(), [])
+            finally:
+                reopened.close()
 
 
 if __name__ == "__main__":

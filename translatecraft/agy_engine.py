@@ -11,6 +11,7 @@ import time
 
 from .cache import TranslationCache, TranslationResult
 from .config import AppConfig, HotReloadGlossary, resolve_agy_path
+from .storage import TranslationStore
 from .prompts import (
     build_gear1_turn_prompt,
     build_gear2_turn_prompt,
@@ -261,6 +262,11 @@ class TranslationEngine:
         self._on_status = on_status
         self.glossary = HotReloadGlossary(config.glossary_path)
         self.cache = TranslationCache(max_size=config.cache_size)
+        self.store: TranslationStore | None = (
+            TranslationStore(config.db_path, max_cache_entries=config.cache_size * 4)
+            if config.db_path is not None
+            else None
+        )
         self.sandbox_dir = Path.home() / ".translatecraft" / "agy-sandbox"
         self._agy_path: str | None = None
         self._worker_factory = worker_factory
@@ -274,7 +280,8 @@ class TranslationEngine:
         self._rotating = False
         self._status = ("idle", "未预热")
         self._history: list[dict] = []
-        self._history_max = 30
+        self._history_seq = 0
+        self._history_max = 50
 
     def _emit_status(self, state: str, detail: str) -> None:
         with self._state_lock:
@@ -433,6 +440,14 @@ class TranslationEngine:
             if cached is not None:
                 self._record_history(cached)
                 return cached
+            if self.store is not None:
+                disk_cached = self.store.get_cached(
+                    cleaned, gear, direction, glossary_snap.fingerprint
+                )
+                if disk_cached is not None:
+                    self.cache.put(glossary_snap.fingerprint, disk_cached)
+                    self._record_history(disk_cached)
+                    return disk_cached
 
         markdown_mode = is_markdown_text(cleaned)
         protected_text, code_blocks = protect_code_fences(cleaned) if markdown_mode else (cleaned, [])
@@ -522,47 +537,124 @@ class TranslationEngine:
             self._reset_gear2_idle_timer()
 
         self.cache.put(glossary_snap.fingerprint, result)
+        if self.store is not None:
+            self.store.put_cached(glossary_snap.fingerprint, result)
         self._record_history(result)
         return result
 
     def _record_history(self, result: TranslationResult) -> None:
-        entry = {
-            "source_text": result.source_text,
-            "direction": result.direction,
-            "gear": result.gear,
-            "model": result.model,
-            "translation": result.translation,
-            "naming_suggestions": list(result.naming_suggestions),
-            "variants": list(result.variants),
-            "note": result.note,
-            "duration_ms": result.duration_ms,
-            "cached": result.cached,
-            "is_markdown": result.is_markdown,
-            "timestamp": int(time.time()),
-        }
+        if self.store is not None:
+            self.store.record(result)
+            return
+
         with self._state_lock:
-            self._history = [
-                item
-                for item in self._history
-                if not (
-                    item["source_text"] == entry["source_text"]
-                    and item["gear"] == entry["gear"]
-                    and item["direction"] == entry["direction"]
-                )
+            existing_starred = False
+            existing_id = None
+            kept: list[dict] = []
+            for item in self._history:
+                if (
+                    item["source_text"] == result.source_text
+                    and item["gear"] == result.gear
+                    and item["direction"] == result.direction
+                ):
+                    existing_starred = bool(item.get("starred", False))
+                    existing_id = item.get("id")
+                else:
+                    kept.append(item)
+            if existing_id is None:
+                self._history_seq += 1
+                existing_id = self._history_seq
+            entry = {
+                "id": int(existing_id),
+                "source_text": result.source_text,
+                "direction": result.direction,
+                "gear": result.gear,
+                "model": result.model,
+                "raw_output": result.raw_output,
+                "translation": result.translation,
+                "naming_suggestions": list(result.naming_suggestions),
+                "variants": list(result.variants),
+                "note": result.note,
+                "duration_ms": result.duration_ms,
+                "cached": result.cached,
+                "is_markdown": result.is_markdown,
+                "starred": existing_starred,
+                "timestamp": int(time.time()),
+            }
+            self._history = [entry, *kept][: self._history_max]
+
+    def history(
+        self,
+        query: str = "",
+        starred_only: bool = False,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Return Translation Records newest-first with optional search and favorite filter."""
+        if self.store is not None:
+            return self.store.list_records(query=query, starred_only=starred_only, limit=limit)
+
+        q = query.strip().lower()
+        with self._state_lock:
+            items = [dict(item) for item in self._history]
+        if starred_only:
+            items = [x for x in items if x.get("starred")]
+        if q:
+            items = [
+                x
+                for x in items
+                if q in str(x.get("source_text", "")).lower()
+                or q in str(x.get("translation", "")).lower()
             ]
-            self._history.insert(0, entry)
-            if len(self._history) > self._history_max:
-                self._history = self._history[: self._history_max]
+        return items[: max(1, limit)]
 
-    def history(self) -> list[dict]:
-        """Return recent translations newest-first."""
+    def set_history_starred(self, record_id: int, starred: bool) -> bool:
+        """Star or unstar a Translation Record."""
+        if self.store is not None:
+            return self.store.set_starred(record_id, starred)
         with self._state_lock:
-            return [dict(item) for item in self._history]
+            for item in self._history:
+                if int(item.get("id", -1)) == int(record_id):
+                    item["starred"] = bool(starred)
+                    return True
+        return False
 
-    def clear_history(self) -> None:
-        """Clear in-memory translation history."""
+    def delete_history_item(self, record_id: int) -> bool:
+        """Delete a single Translation Record by ID."""
+        if self.store is not None:
+            return self.store.delete_record(record_id)
         with self._state_lock:
-            self._history.clear()
+            before = len(self._history)
+            self._history = [x for x in self._history if int(x.get("id", -1)) != int(record_id)]
+            return len(self._history) < before
+
+    def clear_history(self, keep_starred: bool = True) -> None:
+        """Clear Translation Records (retaining starred favorites by default)."""
+        if self.store is not None:
+            self.store.clear_records(keep_starred=keep_starred)
+            return
+        with self._state_lock:
+            if keep_starred:
+                self._history = [x for x in self._history if x.get("starred")]
+            else:
+                self._history.clear()
+
+    def apply_model_settings(self, gear1_model: str, gear2_model: str) -> None:
+        """Hot-swap worker pool when model slugs are updated in settings."""
+        with self._state_lock:
+            live_g1_model = self._gear1_worker.model if self._gear1_worker is not None else None
+            live_g2_model = self._gear2_worker.model if self._gear2_worker is not None else None
+        g1_changed = gear1_model != self.config.gear1_model or (
+            live_g1_model is not None and live_g1_model != gear1_model
+        )
+        g2_changed = gear2_model != self.config.gear2_model or (
+            live_g2_model is not None and live_g2_model != gear2_model
+        )
+        self.config.gear1_model = gear1_model
+        self.config.gear2_model = gear2_model
+        if g1_changed and live_g1_model is not None:
+            self.rotate_gear1_now()
+        if g2_changed and live_g2_model is not None:
+            self._reap_idle_gear2()
 
     def _run_with_recovery(
         self,
@@ -608,3 +700,5 @@ class TranslationEngine:
             self._gear2_worker = None
         for worker in workers:
             worker.close()
+        if self.store is not None:
+            self.store.close()

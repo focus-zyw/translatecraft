@@ -102,6 +102,7 @@ class GhostHudApp:
         self._markdown_rendered = True
         self._last_streaming_text = ""
         self._current_result: TranslationResult | None = None
+        self._history_cursor = -1
         self._pending_anchor: tuple[int, int] | None = None
         try:
             self._selection_vk = parse_hotkey(config.hotkey_selection)[1]
@@ -594,7 +595,7 @@ class GhostHudApp:
         self.footer.pack(fill="x", pady=(10, 0))
         self.footer_lbl = tk.Label(
             self.footer,
-            text="Enter 复制关闭  ·  Tab 换档  ·  Alt+M 视图  ·  Alt+D 换向  ·  Esc 收起",
+            text="Enter 复制关闭 · Tab 换档 · Ctrl+R 重译 · Alt+←/→ 历史 · Esc 收起",
             bg=BG_HOUSING,
             fg=INK_SUBTLE,
             font=self.font_small,
@@ -650,6 +651,10 @@ class GhostHudApp:
         self.root.bind("<Alt-D>", lambda _e: self._flip_direction())
         self.root.bind("<Alt-m>", lambda _e: self._toggle_markdown_view())
         self.root.bind("<Alt-M>", lambda _e: self._toggle_markdown_view())
+        self.root.bind("<Control-r>", lambda _e: self._force_retranslate())
+        self.root.bind("<Control-R>", lambda _e: self._force_retranslate())
+        self.root.bind("<Alt-Left>", lambda _e: self._step_history(1))
+        self.root.bind("<Alt-Right>", lambda _e: self._step_history(-1))
         for num in ("1", "2", "3"):
             self.root.bind(num, self._on_number_key)
 
@@ -919,6 +924,7 @@ class GhostHudApp:
         self._current_source = cleaned
         self._current_gear = gear
         self._current_result = None
+        self._history_cursor = -1
         self._effective_direction = detect_direction(cleaned, override=self._current_direction)
         self._update_direction_pill()
 
@@ -1271,6 +1277,51 @@ class GhostHudApp:
             return "break"
         self._current_direction = "en2zh" if self._effective_direction == "zh2en" else "zh2en"
         self._start_translation(self._current_source, gear=self._current_gear)
+        return "break"
+
+    def _force_retranslate(self) -> str:
+        text = (
+            self.source_text.get("1.0", "end").strip()
+            if self._source_expanded
+            else self._current_source
+        )
+        if not text:
+            return "break"
+        self._show_toast("正在跳过缓存强制重译...")
+        self._start_translation(text, gear=self._current_gear, bypass_cache=True)
+        return "break"
+
+    def _step_history(self, delta: int) -> str:
+        records = self.engine.history(limit=30)
+        if not records:
+            self._show_toast("暂无历史记录", color=STATUS_WARN)
+            return "break"
+        next_idx = max(0, min(len(records) - 1, self._history_cursor + delta))
+        self._history_cursor = next_idx
+        rec = records[next_idx]
+        self._current_source = str(rec["source_text"])
+        self._current_gear = int(rec["gear"])
+        self._effective_direction = str(rec["direction"])
+        self._current_direction = "auto"
+        self._update_direction_pill()
+        preview = self._current_source.replace("\n", " ↵ ")
+        self.source_preview_lbl.configure(text=preview[:117] + "..." if len(preview) > 120 else preview)
+        reconstructed = TranslationResult(
+            source_text=self._current_source,
+            direction=self._effective_direction,
+            gear=self._current_gear,
+            model=str(rec.get("model", "")),
+            raw_output=str(rec.get("raw_output", rec.get("translation", ""))),
+            translation=str(rec.get("translation", "")),
+            naming_suggestions=tuple(rec.get("naming_suggestions") or ()),
+            variants=tuple(rec.get("variants") or ()),
+            note=str(rec.get("note", "")),
+            duration_ms=int(rec.get("duration_ms", 0)),
+            cached=True,
+            is_markdown=bool(rec.get("is_markdown", False)),
+        )
+        self._render_result(reconstructed)
+        self._show_toast(f"历史记录 ({next_idx + 1}/{len(records)})")
         return "break"
 
     def _on_tab_key(self, _event: tk.Event) -> str:
