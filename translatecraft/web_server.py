@@ -101,6 +101,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
     def _verify_same_origin(self) -> bool:
         origin = self.headers.get("Origin")
         if origin and not self._is_allowed_origin(origin):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if 0 < length <= 65536:
+                    self.rfile.read(length)
+            except (ValueError, OSError):
+                pass
             self._send_json({"error": "Forbidden cross-origin request"}, status=HTTPStatus.FORBIDDEN)
             return False
         return True

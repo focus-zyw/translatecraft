@@ -436,6 +436,88 @@ console.log('LIVE_ALTA_E2E_SIM_OK');
         self.assertEqual(proc.returncode, 0, f"Alt+A sim failed: {proc.stderr}\n{proc.stdout}")
         self.assertIn("LIVE_ALTA_E2E_SIM_OK", proc.stdout)
 
+    def test_lol_wiki_leaf_div_and_center_block_discovery(self) -> None:
+        content_js = (project_root() / "extension" / "content.js").as_posix()
+        script = f"""
+const assert = require('assert');
+const ext = require({json.dumps(content_js)});
+
+function node(tag, text = '', children = [], parent = null) {{
+  const el = {{
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    parentElement: parent,
+    childNodes: text ? [{{ nodeType: 3, nodeValue: text }}, ...children] : [...children],
+    children: [...children],
+    closest() {{ return null; }},
+    getBoundingClientRect() {{ return {{ width: 300, height: 36 }}; }},
+    querySelector(sel) {{
+      const tags = new Set(sel.split(',').map(s => s.trim().toUpperCase()));
+      const walk = (n) => {{
+        for (const ch of (n.children || [])) {{
+          if (tags.has(ch.tagName)) return ch;
+          const found = walk(ch);
+          if (found) return found;
+        }}
+        return null;
+      }};
+      return walk(this);
+    }},
+    querySelectorAll(sel) {{
+      const tags = new Set(sel.split(',').map(s => s.trim().toUpperCase()));
+      const acc = [];
+      const walk = (n) => {{
+        for (const ch of (n.children || [])) {{
+          if (tags.has(ch.tagName)) acc.push(ch);
+          walk(ch);
+        }}
+      }};
+      walk(this);
+      return acc;
+    }},
+    get textContent() {{
+      return this.childNodes.map(c => c.nodeType === 3 ? c.nodeValue : c.textContent).join('');
+    }},
+  }};
+  for (const ch of el.children) ch.parentElement = el;
+  return el;
+}}
+
+// Mirror exact League of Legends Wiki homepage DOM patterns
+const h2Welcome = node('h2', 'Welcome to the League of Legends Wiki!');
+const pIntro = node('p', 'This is the official wiki for League of Legends, developed by Riot Games.');
+const tileA = node('a', 'Champions');
+const tileDiv = node('div', '', [tileA]);
+const newsHeader = node('div', 'Dev Update: Season 1 2027');
+const newsText = node('div', 'Pabro and Meddler talk about gameplay changes coming to Summoner\\'s Rift.');
+const eventCenter = node('center', '• New skins • New cosmetics • New event pass');
+const emptyIconLi = node('li', '', [node('a', '', [node('img')])]);
+const newsRow = node('div', '', [newsHeader, newsText]);
+const root = node('div', '', [h2Welcome, pIntro, tileDiv, newsRow, eventCenter, emptyIconLi]);
+
+const win = {{ getComputedStyle: () => ({{ display: 'block', visibility: 'visible', opacity: '1' }}) }};
+const blocks = ext.collectTranslatableBlocks(root, win);
+const texts = blocks.map(b => b.text);
+
+assert(texts.includes('Welcome to the League of Legends Wiki!'), 'h2 captured');
+assert(texts.includes('Champions'), 'leaf div>a category tile captured');
+assert(texts.includes('Dev Update: Season 1 2027'), 'news header div captured');
+assert(texts.some(t => t.includes('Pabro and Meddler')), 'news body div captured');
+assert(texts.some(t => t.includes('New skins')), 'center event bullets captured');
+assert(!blocks.some(b => b.el === newsRow), 'non-leaf wrapper div must NOT be duplicated');
+assert(!blocks.some(b => b.el === emptyIconLi), 'empty champion icon li must be skipped');
+console.log('LOL_WIKI_DOM_DISCOVERY_OK');
+"""
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"LoL Wiki DOM test failed: {proc.stderr}\n{proc.stdout}")
+        self.assertIn("LOL_WIKI_DOM_DISCOVERY_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

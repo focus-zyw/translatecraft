@@ -29,6 +29,22 @@ h6 > tc-bilingual-block.tc-tx-wrap {
   margin-top: 0.28em;
 }
 
+/* Compact styling for short wiki tiles / card labels & horizontal flex hosts */
+tc-bilingual-block.tc-tx-compact {
+  margin-top: 0.18em;
+  font-size: 0.86em;
+  line-height: 1.38;
+}
+
+.tc-host-flex-wrap {
+  flex-wrap: wrap !important;
+}
+
+tc-bilingual-block.tc-tx-flex-line {
+  flex: 0 0 100% !important;
+  width: 100%;
+}
+
 /* Style preset 1: Left accent bar (default Immersive Translate look) */
 tc-bilingual-block.tc-style-accent {
   padding: 0.14em 0 0.14em 0.72em;

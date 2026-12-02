@@ -47,11 +47,53 @@
     "dd",
     "figcaption",
     "summary",
+    "center",
+    "caption",
     '[role="heading"]',
     '[data-testid="tweetText"]',
     '[data-testid="post-title"]',
     ".commtext",
     ".titleline",
+  ].join(",");
+
+  const BLOCK_DESCENDANT_SELECTOR = [
+    "div",
+    "section",
+    "article",
+    "main",
+    "aside",
+    "nav",
+    "header",
+    "footer",
+    "p",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "ul",
+    "ol",
+    "li",
+    "dl",
+    "dt",
+    "dd",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "td",
+    "th",
+    "blockquote",
+    "pre",
+    "figure",
+    "figcaption",
+    "form",
+    "hr",
+    "center",
+    "details",
+    "summary",
+    "caption",
   ].join(",");
 
   const SKIP_ANCESTOR_SELECTOR = [
@@ -119,7 +161,7 @@
 
     // Pure numbers, version strings, single punctuation, or pure code
     if (cjk === 0 && latinWords === 0) return false;
-    if (cjk === 0 && latinWords === 1 && stripped.length < 4) return false;
+    if (cjk === 0 && latinWords === 1 && stripped.length < 3) return false;
 
     if (targetDirection === "en2zh") {
       // Only translate blocks that are predominantly English
@@ -190,11 +232,16 @@
     if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
       return false;
     }
-    if (typeof el.getBoundingClientRect === "function") {
+    if (style.display !== "contents" && typeof el.getBoundingClientRect === "function") {
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return false;
     }
     return true;
+  }
+
+  function isLeafInlineBlock(el) {
+    if (!el || typeof el.querySelector !== "function") return false;
+    return !el.querySelector(BLOCK_DESCENDANT_SELECTOR);
   }
 
   function hasTranslatableChildBlock(el) {
@@ -214,6 +261,8 @@
     // Only narrow to a container when it uniquely represents the main article/body
     // (avoids grabbing just the 1st <article> card on multi-post feeds like X/Reddit/blogs).
     const singleSelectors = [
+      "#mw-content-text",
+      ".mw-parser-output",
       "article",
       "main",
       '[role="main"]',
@@ -228,56 +277,58 @@
       if (matches.length !== 1) continue;
       const found = matches[0];
       const len = (found.textContent || "").trim().length;
-      if (len >= 120 && (bodyLen === 0 || len >= bodyLen * 0.28)) {
+      if (len >= 120 && (bodyLen === 0 || len >= bodyLen * 0.25)) {
         return found;
       }
     }
     return doc.body || doc.documentElement;
   }
 
-  function hasDirectTextContent(el) {
-    const children = el.childNodes || [];
-    let directChars = 0;
-    for (let i = 0; i < children.length; i += 1) {
-      if (children[i].nodeType === 3) {
-        directChars += (children[i].nodeValue || "").trim().length;
-      }
-    }
-    return directChars >= 12;
-  }
-
   function collectTranslatableBlocks(root, win) {
     if (!root || typeof root.querySelectorAll !== "function") return [];
-    const nodes = root.querySelectorAll(CANDIDATE_SELECTOR);
-    const out = [];
+    const raw = [];
     const seen = new Set();
-    for (let i = 0; i < nodes.length; i += 1) {
-      const el = nodes[i];
-      if (isElementForbidden(el)) continue;
+
+    // 1. Semantic readable blocks (p, h1-h6, li, td, center, blockquote, etc.)
+    const semanticNodes = root.querySelectorAll(CANDIDATE_SELECTOR);
+    for (let i = 0; i < semanticNodes.length; i += 1) {
+      const el = semanticNodes[i];
+      if (seen.has(el) || isElementForbidden(el)) continue;
       if (!isElementVisible(el, win)) continue;
-      if (hasTranslatableChildBlock(el)) continue;
       const text = extractBlockText(el);
-      if (text.length < 2) continue;
-      out.push({ el, text });
+      if (text.length < 2 || text.length > 2600) continue;
       seen.add(el);
+      raw.push({ el, text });
     }
 
-    // Fallback for SPA / div-heavy pages with few semantic <p>/<h*> blocks
-    if (out.length < 3) {
-      const divs = root.querySelectorAll("div, section");
-      for (let i = 0; i < divs.length; i += 1) {
-        const el = divs[i];
-        if (seen.has(el) || isElementForbidden(el)) continue;
-        if (!isElementVisible(el, win)) continue;
-        if (hasTranslatableChildBlock(el)) continue;
-        if (!hasDirectTextContent(el)) continue;
-        const text = extractBlockText(el);
-        if (text.length < 12 || text.length > 1800) continue;
-        out.push({ el, text });
-        seen.add(el);
+    // 2. Universal leaf inline-only <div>/<section> blocks (wikis, news cards, portals, SPAs)
+    const containerNodes = root.querySelectorAll("div, section");
+    for (let i = 0; i < containerNodes.length; i += 1) {
+      const el = containerNodes[i];
+      if (seen.has(el) || isElementForbidden(el)) continue;
+      if (!isElementVisible(el, win)) continue;
+      if (!isLeafInlineBlock(el)) continue;
+      const text = extractBlockText(el);
+      if (text.length < 2 || text.length > 2200) continue;
+      seen.add(el);
+      raw.push({ el, text });
+    }
+
+    if (raw.length <= 1) return raw;
+
+    // 3. O(N) innermost-leaf deduplication: drop any candidate that contains another candidate
+    const nonLeaf = new Set();
+    for (let i = 0; i < raw.length; i += 1) {
+      let cur = raw[i].el.parentElement;
+      while (cur && cur !== root) {
+        if (seen.has(cur)) {
+          nonLeaf.add(cur);
+        }
+        cur = cur.parentElement;
       }
     }
-    return out;
+
+    return raw.filter((item) => !nonLeaf.has(item.el));
   }
 
   function detectPageDirection(blockItems, configuredDirection) {
@@ -507,16 +558,26 @@
 
     id = String(state.nextId++);
     const cs = window.getComputedStyle(el);
+    let isRowFlex = false;
     if (cs) {
       el.style.setProperty("--tc-orig-font-size", cs.fontSize || "16px");
       el.style.setProperty(
         "--tc-orig-line-height",
         cs.lineHeight && cs.lineHeight !== "normal" ? cs.lineHeight : "1.65"
       );
+      isRowFlex =
+        (cs.display === "flex" || cs.display === "inline-flex") &&
+        (!cs.flexDirection || cs.flexDirection.startsWith("row"));
+      if (isRowFlex) {
+        el.classList.add("tc-host-flex-wrap");
+      }
     }
 
     const wrap = document.createElement("tc-bilingual-block");
-    wrap.className = `tc-tx-wrap tc-style-${state.settings.stylePreset || "accent"}`;
+    const isCompact = text.length <= 32;
+    wrap.className = `tc-tx-wrap tc-style-${state.settings.stylePreset || "accent"}${
+      isCompact ? " tc-tx-compact" : ""
+    }${isRowFlex ? " tc-tx-flex-line" : ""}`;
     wrap.setAttribute("translate", "no");
     wrap.dataset.tcId = id;
     el.appendChild(wrap);
@@ -882,7 +943,9 @@
             const tag = (node.tagName || "").toUpperCase();
             if (tag === "TC-BILINGUAL-BLOCK" || tag === "TC-FLOATING-PILL") continue;
             if (!isElementForbidden(node)) {
-              if (node.matches && node.matches(CANDIDATE_SELECTOR) && !hasTranslatableChildBlock(node)) {
+              const isSemantic = node.matches && node.matches(CANDIDATE_SELECTOR) && !hasTranslatableChildBlock(node);
+              const isLeafDiv = (tag === "DIV" || tag === "SECTION") && isLeafInlineBlock(node);
+              if (isSemantic || isLeafDiv) {
                 const txt = extractBlockText(node);
                 if (txt.length >= 2) observeElement(node, txt);
               }
@@ -973,12 +1036,26 @@
     return getStats();
   }
 
-  function translateSingleHoveredBlock(targetEl) {
-    if (!targetEl || typeof targetEl.closest !== "function") return;
-    const candidate = targetEl.closest(CANDIDATE_SELECTOR);
-    if (!candidate || isElementForbidden(candidate) || hasTranslatableChildBlock(candidate)) {
-      return;
+  function findHoverCandidate(targetEl) {
+    if (!targetEl || typeof targetEl.closest !== "function") return null;
+    const semantic = targetEl.closest(CANDIDATE_SELECTOR);
+    if (semantic && !isElementForbidden(semantic) && !hasTranslatableChildBlock(semantic)) {
+      return semantic;
     }
+    let cur = targetEl.nodeType === 1 ? targetEl : targetEl.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const tag = (cur.tagName || "").toUpperCase();
+      if ((tag === "DIV" || tag === "SECTION") && !isElementForbidden(cur) && isLeafInlineBlock(cur)) {
+        if (extractBlockText(cur).length >= 2) return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function translateSingleHoveredBlock(targetEl) {
+    const candidate = findHoverCandidate(targetEl);
+    if (!candidate) return;
     const existingId = state.idByElement.get(candidate);
     if (existingId && state.elementsById.has(existingId)) {
       const rec = state.elementsById.get(existingId);
