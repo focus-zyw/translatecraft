@@ -94,19 +94,51 @@ async function fetchDaemonStatus(portOverride) {
   }
 }
 
+async function ensureTabInjected(tabId) {
+  try {
+    await chrome.scripting.insertCSS({ target: { tabId }, files: ["content.css"] });
+  } catch {
+    /* ignore if already injected or restricted page */
+  }
+  await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+}
+
+async function sendToTabWithAutoInject(tabId, message) {
+  try {
+    const res = await chrome.tabs.sendMessage(tabId, message);
+    return { ok: true, result: res };
+  } catch {
+    try {
+      await ensureTabInjected(tabId);
+      const res = await chrome.tabs.sendMessage(tabId, message);
+      return { ok: true, result: res };
+    } catch (err) {
+      return {
+        ok: false,
+        error: "当前页面不支持脚本注入（如 edge://、chrome:// 或扩展商店页），请切换至普通网页后重试。",
+        detail: String(err && err.message ? err.message : err),
+      };
+    }
+  }
+}
+
 async function sendToActiveTab(message) {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   const tab = tabs && tabs[0];
   if (!tab || !tab.id) return { ok: false, error: "当前没有活动标签页" };
+  return sendToTabWithAutoInject(tab.id, message);
+}
+
+async function injectAllOpenWebTabs() {
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, message);
-    return { ok: true, result: res };
-  } catch (err) {
-    return {
-      ok: false,
-      error: "当前页面不支持脚本注入（如浏览器内置设置页或扩展商店页），请刷新普通网页后重试。",
-      detail: String(err && err.message ? err.message : err),
-    };
+    const tabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] });
+    for (const tab of tabs) {
+      if (tab.id) {
+        ensureTabInjected(tab.id).catch(() => {});
+      }
+    }
+  } catch {
+    /* ignore */
   }
 }
 
@@ -125,15 +157,18 @@ function registerContextMenus() {
   });
 }
 
-chrome.runtime.onInstalled.addListener(registerContextMenus);
+chrome.runtime.onInstalled.addListener(() => {
+  registerContextMenus();
+  injectAllOpenWebTabs();
+});
 chrome.runtime.onStartup.addListener(registerContextMenus);
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab || !tab.id) return;
   if (info.menuItemId === "tc-toggle-page") {
-    chrome.tabs.sendMessage(tab.id, { type: "TC_TOGGLE_PAGE" }).catch(() => {});
+    sendToTabWithAutoInject(tab.id, { type: "TC_TOGGLE_PAGE" });
   } else if (info.menuItemId === "tc-toggle-mode") {
-    chrome.tabs.sendMessage(tab.id, { type: "TC_TOGGLE_MODE" }).catch(() => {});
+    sendToTabWithAutoInject(tab.id, { type: "TC_TOGGLE_MODE" });
   }
 });
 
@@ -147,6 +182,11 @@ chrome.commands.onCommand.addListener((command) => {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg.type !== "string") return false;
+
+  if (msg.type === "TC_TAB_ACTION" && typeof msg.tabId === "number" && msg.payload) {
+    sendToTabWithAutoInject(msg.tabId, msg.payload).then(sendResponse);
+    return true;
+  }
 
   if (msg.type === "TC_GET_STATUS") {
     fetchDaemonStatus(msg.port).then(sendResponse);

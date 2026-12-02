@@ -128,9 +128,21 @@
   async function sendToTab(message) {
     if (!hasChromeRuntime || !state.tabId) return null;
     try {
-      return await chrome.tabs.sendMessage(state.tabId, message);
+      const resp = await chrome.runtime.sendMessage({
+        type: "TC_TAB_ACTION",
+        tabId: state.tabId,
+        payload: message,
+      });
+      if (resp && resp.ok) {
+        return resp.result;
+      }
+      showError(
+        (resp && resp.error) ||
+          "当前标签页不支持网页注入（如浏览器设置页/扩展商店），请切换至普通网页后再试。"
+      );
+      return null;
     } catch {
-      showError("当前标签页不支持网页注入（如浏览器设置页/扩展商店），请切换至普通网页或刷新后再试。");
+      showError("当前标签页不支持网页注入（如浏览器设置页/扩展商店），请切换至普通网页后再试。");
       return null;
     }
   }

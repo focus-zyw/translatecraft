@@ -303,6 +303,139 @@ console.log('EXTENSION_CONTENT_JS_OK');
         self.assertEqual(proc.returncode, 0, f"node failed: {proc.stderr}\n{proc.stdout}")
         self.assertIn("EXTENSION_CONTENT_JS_OK", proc.stdout)
 
+    def test_extension_alt_a_keydown_triggers_sync_batch_and_streaming_render(self) -> None:
+        content_js = (project_root() / "extension" / "content.js").as_posix()
+        script = f"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const keyListeners = [];
+let portPosted = null;
+let portMsgCb = null;
+
+function makeEl(tag, text, children = []) {{
+  const attrs = {{}};
+  const cls = new Set();
+  return {{
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    isConnected: true,
+    childNodes: text ? [{{ nodeType: 3, nodeValue: text }}, ...children] : [...children],
+    children: [...children],
+    dataset: {{}},
+    style: {{ setProperty() {{}} }},
+    classList: {{
+      add(...xs) {{ xs.forEach(x => cls.add(x)); }},
+      remove(...xs) {{ xs.forEach(x => cls.delete(x)); }},
+      contains(x) {{ return cls.has(x); }},
+    }},
+    set className(v) {{ cls.clear(); String(v).split(/\\s+/).filter(Boolean).forEach(x => cls.add(x)); }},
+    get className() {{ return Array.from(cls).join(' '); }},
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    getAttribute(k) {{ return attrs[k] ?? null; }},
+    removeAttribute(k) {{ delete attrs[k]; }},
+    closest() {{ return null; }},
+    getBoundingClientRect() {{ return {{ top: 80, bottom: 120, width: 600, height: 40 }}; }},
+    appendChild(c) {{ this.children.push(c); this.childNodes.push(c); c.parentNode = this; return c; }},
+    append(...cs) {{ cs.forEach(c => this.appendChild(c)); }},
+    addEventListener() {{}},
+    querySelector(sel) {{
+      if (sel === '.tc-pill-dot') return this.children[0];
+      if (sel === '.tc-pill-text') return this.children[1];
+      return null;
+    }},
+    querySelectorAll(sel) {{
+      if (sel === '.tc-pill-btn') return [this.children[2], this.children[3]];
+      return [];
+    }},
+    get textContent() {{
+      return this.childNodes.map(c => c.nodeType === 3 ? c.nodeValue : c.textContent).join('');
+    }},
+    set textContent(v) {{
+      this.childNodes = v ? [{{ nodeType: 3, nodeValue: String(v) }}] : [];
+      this.children = [];
+    }},
+  }};
+}}
+
+const p1 = makeEl('p', 'First technical paragraph about distributed systems.');
+const p2 = makeEl('p', 'Second paragraph explaining idempotent retries.');
+const body = makeEl('body', '');
+body.querySelectorAll = (sel) => {{
+  if (sel === 'article') return [makeEl('article', 'a'), makeEl('article', 'b')];
+  if (sel.includes('p,h1')) return [p1, p2];
+  return [];
+}};
+
+const ctx = {{
+  console, setTimeout, clearTimeout, Date, Math, Map, Set, WeakMap,
+  Array, String, Number, Boolean, Object, Promise,
+  IntersectionObserver: class {{ observe() {{}} unobserve() {{}} disconnect() {{}} }},
+  MutationObserver: class {{ observe() {{}} disconnect() {{}} }},
+  chrome: {{
+    runtime: {{
+      sendMessage: () => Promise.resolve({{ ok: true, settings: {{ port: 18765, direction: 'auto', displayMode: 'bilingual', stylePreset: 'accent', autoHosts: [] }} }}),
+      onMessage: {{ addListener() {{}} }},
+      connect() {{
+        return {{
+          onMessage: {{ addListener(cb) {{ portMsgCb = cb; }} }},
+          onDisconnect: {{ addListener() {{}} }},
+          postMessage(msg) {{ portPosted = msg; }},
+          disconnect() {{}},
+        }};
+      }},
+    }},
+  }},
+  document: {{
+    body,
+    documentElement: body,
+    activeElement: body,
+    createElement: (tag) => makeEl(tag, ''),
+    createTextNode: (t) => ({{ nodeType: 3, nodeValue: String(t) }}),
+    addEventListener() {{}},
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+  }},
+  window: null,
+}};
+ctx.window = {{
+  innerHeight: 900,
+  location: {{ hostname: 'example.com' }},
+  getComputedStyle: () => ({{ display: 'block', visibility: 'visible', opacity: '1', fontSize: '16px', lineHeight: '24px' }}),
+  addEventListener(ev, fn) {{ if (ev === 'keydown') keyListeners.push(fn); }},
+}};
+
+const code = fs.readFileSync({json.dumps(content_js)}, 'utf8');
+vm.runInNewContext(code, ctx);
+
+assert.strictEqual(keyListeners.length, 1, 'Alt+A keydown listener must attach on window');
+let prevented = false;
+keyListeners[0]({{
+  altKey: true, ctrlKey: false, metaKey: false, shiftKey: false,
+  code: 'KeyA', key: 'a', target: body,
+  preventDefault() {{ prevented = true; }},
+  stopPropagation() {{}},
+}});
+assert.strictEqual(prevented, true, 'Alt+A must preventDefault');
+assert(portPosted && portPosted.items.length === 2, 'Alt+A must synchronously dispatch both paragraphs');
+
+portMsgCb({{ type: 'partial', partial: {{ id: portPosted.items[0].id, text: '第一段分布式' }} }});
+assert(p1.children[0].textContent.includes('第一段分布式'), 'Partial stream must render immediately');
+portMsgCb({{ type: 'item', item: {{ id: portPosted.items[0].id, translation: '关于分布式系统的第一段技术说明。' }} }});
+assert.strictEqual(p1.getAttribute('data-tc-translated'), '1');
+assert.strictEqual(p1.children[0].textContent, '关于分布式系统的第一段技术说明。');
+console.log('LIVE_ALTA_E2E_SIM_OK');
+"""
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"Alt+A sim failed: {proc.stderr}\n{proc.stdout}")
+        self.assertIn("LIVE_ALTA_E2E_SIM_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

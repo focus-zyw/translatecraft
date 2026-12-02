@@ -47,8 +47,11 @@
     "dd",
     "figcaption",
     "summary",
+    '[role="heading"]',
     '[data-testid="tweetText"]',
     '[data-testid="post-title"]',
+    ".commtext",
+    ".titleline",
   ].join(",");
 
   const SKIP_ANCESTOR_SELECTOR = [
@@ -208,7 +211,9 @@
   }
 
   function pickContentRoot(doc) {
-    const preferred = [
+    // Only narrow to a container when it uniquely represents the main article/body
+    // (avoids grabbing just the 1st <article> card on multi-post feeds like X/Reddit/blogs).
+    const singleSelectors = [
       "article",
       "main",
       '[role="main"]',
@@ -217,19 +222,35 @@
       ".article-content",
       ".entry-content",
     ];
-    for (const sel of preferred) {
-      const found = doc.querySelector ? doc.querySelector(sel) : null;
-      if (found && (found.textContent || "").trim().length >= 120) {
+    const bodyLen = ((doc.body && doc.body.textContent) || "").trim().length;
+    for (const sel of singleSelectors) {
+      const matches = doc.querySelectorAll ? doc.querySelectorAll(sel) : [];
+      if (matches.length !== 1) continue;
+      const found = matches[0];
+      const len = (found.textContent || "").trim().length;
+      if (len >= 120 && (bodyLen === 0 || len >= bodyLen * 0.28)) {
         return found;
       }
     }
     return doc.body || doc.documentElement;
   }
 
+  function hasDirectTextContent(el) {
+    const children = el.childNodes || [];
+    let directChars = 0;
+    for (let i = 0; i < children.length; i += 1) {
+      if (children[i].nodeType === 3) {
+        directChars += (children[i].nodeValue || "").trim().length;
+      }
+    }
+    return directChars >= 12;
+  }
+
   function collectTranslatableBlocks(root, win) {
     if (!root || typeof root.querySelectorAll !== "function") return [];
     const nodes = root.querySelectorAll(CANDIDATE_SELECTOR);
     const out = [];
+    const seen = new Set();
     for (let i = 0; i < nodes.length; i += 1) {
       const el = nodes[i];
       if (isElementForbidden(el)) continue;
@@ -238,6 +259,23 @@
       const text = extractBlockText(el);
       if (text.length < 2) continue;
       out.push({ el, text });
+      seen.add(el);
+    }
+
+    // Fallback for SPA / div-heavy pages with few semantic <p>/<h*> blocks
+    if (out.length < 3) {
+      const divs = root.querySelectorAll("div, section");
+      for (let i = 0; i < divs.length; i += 1) {
+        const el = divs[i];
+        if (seen.has(el) || isElementForbidden(el)) continue;
+        if (!isElementVisible(el, win)) continue;
+        if (hasTranslatableChildBlock(el)) continue;
+        if (!hasDirectTextContent(el)) continue;
+        const text = extractBlockText(el);
+        if (text.length < 12 || text.length > 1800) continue;
+        out.push({ el, text });
+        seen.add(el);
+      }
     }
     return out;
   }
@@ -283,9 +321,21 @@
     return;
   }
 
-  // Guard against double injection in the browser
+  // Guard against double injection in the same extension world
   if (window.__translateCraftExtensionLoaded) return;
   window.__translateCraftExtensionLoaded = true;
+
+  function safeSendMessage(payload) {
+    try {
+      const res = chrome.runtime.sendMessage(payload);
+      if (res && typeof res.catch === "function") {
+        return res.catch(() => null);
+      }
+      return Promise.resolve(res || null);
+    } catch {
+      return Promise.resolve(null);
+    }
+  }
 
   const MAX_CONCURRENT_PORTS = 2;
   const MAX_WAVE_ITEMS = 24;
@@ -407,6 +457,9 @@
     } else if (stats.loading > 0) {
       dot.className = "tc-pill-dot";
       text.textContent = `双语翻译中 ${stats.done}/${stats.total}`;
+    } else if (stats.total === 0) {
+      dot.className = "tc-pill-dot is-done";
+      text.textContent = "未发现需译段落（可在弹窗切方向）";
     } else {
       dot.className = "tc-pill-dot is-done";
       text.textContent =
@@ -794,7 +847,7 @@
     state.active = true;
     state.pillDismissed = false;
     state.lastError = "";
-    chrome.runtime.sendMessage({ type: "TC_PREWARM_POOL" }).catch(() => {});
+    safeSendMessage({ type: "TC_PREWARM_POOL" });
 
     if (!state.intersectionObserver) {
       state.intersectionObserver = new IntersectionObserver(
@@ -886,7 +939,15 @@
     updateFloatingPill();
   }
 
+  let lastTogglePageAt = 0;
+  let lastToggleModeAt = 0;
+
   function togglePageTranslation() {
+    const now = Date.now();
+    if (now - lastTogglePageAt < 280) {
+      return getStats();
+    }
+    lastTogglePageAt = now;
     if (state.active) {
       stopPageTranslation();
     } else {
@@ -896,9 +957,14 @@
   }
 
   function toggleDisplayMode() {
+    const now = Date.now();
+    if (now - lastToggleModeAt < 280) {
+      return getStats();
+    }
+    lastToggleModeAt = now;
     const next = state.settings.displayMode === "bilingual" ? "target-only" : "bilingual";
     state.settings.displayMode = next;
-    chrome.runtime.sendMessage({ type: "TC_SAVE_SETTINGS", patch: { displayMode: next } }).catch(() => {});
+    safeSendMessage({ type: "TC_SAVE_SETTINGS", patch: { displayMode: next } });
     if (!state.active) {
       startPageTranslation();
     } else {
@@ -958,16 +1024,41 @@
     { passive: true }
   );
 
-  document.addEventListener("keydown", (e) => {
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "t" || e.key === "T")) {
-      const activeTag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
-      if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;
-      if (state.hoverEl) {
+  function isEditableTarget(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = (el.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+  }
+
+  // Direct capture-phase page shortcuts (works even if browser commands table has conflicts!)
+  // Alt+A: toggle full page bilingual translation
+  // Alt+S: toggle bilingual / target-only mode
+  // Alt+T: translate single hovered paragraph
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+      const code = e.code || "";
+      const key = (e.key || "").toLowerCase();
+      if (code === "KeyA" || key === "a") {
         e.preventDefault();
-        translateSingleHoveredBlock(state.hoverEl);
+        e.stopPropagation();
+        togglePageTranslation();
+      } else if (code === "KeyS" || key === "s") {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleDisplayMode();
+      } else if (code === "KeyT" || key === "t") {
+        if (state.hoverEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          translateSingleHoveredBlock(state.hoverEl);
+        }
       }
-    }
-  });
+    },
+    true
+  );
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg.type !== "string") return false;
@@ -1018,15 +1109,12 @@
   });
 
   // Boot: load user settings & check domain auto-translate whitelist
-  chrome.runtime
-    .sendMessage({ type: "TC_GET_SETTINGS" })
-    .then((resp) => {
-      if (!resp || !resp.ok || !resp.settings) return;
-      state.settings = { ...state.settings, ...resp.settings };
-      const host = window.location.hostname.toLowerCase();
-      if (host && Array.isArray(state.settings.autoHosts) && state.settings.autoHosts.includes(host)) {
-        startPageTranslation();
-      }
-    })
-    .catch(() => {});
+  safeSendMessage({ type: "TC_GET_SETTINGS" }).then((resp) => {
+    if (!resp || !resp.ok || !resp.settings) return;
+    state.settings = { ...state.settings, ...resp.settings };
+    const host = window.location.hostname.toLowerCase();
+    if (host && Array.isArray(state.settings.autoHosts) && state.settings.autoHosts.includes(host)) {
+      startPageTranslation();
+    }
+  });
 })();
