@@ -29,6 +29,8 @@ class AppConfig:
     gear2_effort: str = ""
     max_turns_before_rotate: int = 16
     gear2_idle_seconds: int = 600
+    batch_concurrency: int = 2
+    batch_idle_seconds: int = 300
     cache_size: int = 256
     auto_copy_gear1: bool = False
     web_port: int = 18765
@@ -75,6 +77,8 @@ class AppConfig:
             gear2_effort=str(raw.get("gear2_effort", "")),
             max_turns_before_rotate=max(1, int(raw.get("max_turns_before_rotate", 16))),
             gear2_idle_seconds=max(30, int(raw.get("gear2_idle_seconds", 600))),
+            batch_concurrency=max(1, min(4, int(raw.get("batch_concurrency", 2)))),
+            batch_idle_seconds=max(30, int(raw.get("batch_idle_seconds", 300))),
             cache_size=max(16, int(raw.get("cache_size", 256))),
             auto_copy_gear1=bool(raw.get("auto_copy_gear1", False)),
             web_port=max(1024, min(65535, int(raw.get("web_port", 18765)))),

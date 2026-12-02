@@ -382,6 +382,7 @@ def parse_gear2_output(raw: str) -> dict:
     }
 
 
+_BATCH_PREFIX_RE = re.compile(r"(?:^|\n)[ \t]*@@(\d+)@@[ \t]*")
 _BATCH_COMPLETE_ITEM_RE = re.compile(
     r"<<<TC_ITEM_(\d+)>>>[ \t]*\r?\n?([\s\S]*?)\r?\n?[ \t]*<<<TC_END_\1>>>"
 )
@@ -393,53 +394,77 @@ def build_batch_turn_prompt(
     direction: str,
     glossary_hint: str = "",
 ) -> str:
-    """Build a multi-paragraph Gear 1 batch prompt with strict sentinel tags for streaming."""
+    """Build an ultra-compact multi-paragraph Gear 1 batch prompt using ``@@N@@`` prefix markers."""
     target = (
         "natural, accurate technical English"
         if direction == "zh2en"
         else "natural, idiomatic Simplified Chinese"
     )
     lines = [
-        f"Translate EVERY numbered web paragraph inside <source_text> into {target}.",
+        f"Translate EVERY numbered web segment inside <source_text> into {target}.",
         "Preserve inline `code`, technical identifiers, product names, numbers, and URLs verbatim.",
-        "Maintain a concise, natural reading rhythm suitable for side-by-side bilingual webpage reading.",
     ]
     if glossary_hint.strip():
         lines.append(glossary_hint.strip())
     lines.append(
-        "Output ONLY the translated segments wrapped in the EXACT markers below, in order, with NO extra commentary:\n"
-        "<<<TC_ITEM_0>>>\n"
-        "<translated segment 0>\n"
-        "<<<TC_END_0>>>"
+        "Output ONLY the translated segments prefixed with their exact @@N@@ tag in order (no extra text):\n"
+        "@@0@@ <translation 0>\n"
+        "@@1@@ <translation 1>"
     )
-    body_parts = [f"<<<TC_ITEM_{idx}>>>\n{text}\n<<<TC_END_{idx}>>>" for idx, text in items]
-    lines.append("<source_text>\n" + "\n\n".join(body_parts) + "\n</source_text>")
+    body_parts = [f"@@{idx}@@ {text}" for idx, text in items]
+    lines.append("<source_text>\n" + "\n".join(body_parts) + "\n</source_text>")
     return "\n\n".join(lines)
 
 
-def parse_batch_output(raw: str, *, include_incomplete: bool = False) -> dict[int, str]:
-    """Parse completed (or trailing incomplete) ``<<<TC_ITEM_N>>>...<<<TC_END_N>>>`` segments."""
-    if not raw or not raw.strip():
-        return {}
+def parse_batch_streaming(raw: str) -> tuple[dict[int, str], tuple[int, str] | None]:
+    """Return ``(completed_items, active_streaming_item)`` from partial or full batch output.
 
-    parsed: dict[int, str] = {}
+    Under the ``@@N@@`` prefix protocol, segment ``k`` is guaranteed complete as soon as
+    any subsequent ``@@m@@`` prefix appears in the stream, while the final ``@@last@@``
+    segment is returned as ``active_streaming_item`` for live intra-paragraph rendering.
+    """
+    if not raw or not raw.strip():
+        return {}, None
+
+    prefix_matches = list(_BATCH_PREFIX_RE.finditer(raw))
+    if prefix_matches:
+        completed: dict[int, str] = {}
+        for pos in range(len(prefix_matches) - 1):
+            idx = int(prefix_matches[pos].group(1))
+            seg = raw[prefix_matches[pos].end() : prefix_matches[pos + 1].start()].strip()
+            if seg:
+                completed[idx] = seg
+
+        last_m = prefix_matches[-1]
+        last_idx = int(last_m.group(1))
+        last_seg = raw[last_m.end() :].strip()
+        active = (last_idx, last_seg) if last_seg else None
+        return completed, active
+
+    # Legacy sentinel fallback (<<<TC_ITEM_N>>> ... <<<TC_END_N>>>)
+    completed_legacy: dict[int, str] = {}
     for match in _BATCH_COMPLETE_ITEM_RE.finditer(raw):
         idx = int(match.group(1))
         text = match.group(2).strip()
         if text:
-            parsed[idx] = text
+            completed_legacy[idx] = text
 
-    if include_incomplete:
-        starts = list(_BATCH_START_ITEM_RE.finditer(raw))
-        for pos, match in enumerate(starts):
-            idx = int(match.group(1))
-            if idx in parsed:
-                continue
-            seg_start = match.end()
-            seg_end = starts[pos + 1].start() if pos + 1 < len(starts) else len(raw)
-            chunk = raw[seg_start:seg_end]
-            chunk = re.sub(rf"<<<TC_END_{idx}>>>[\s\S]*$", "", chunk).strip()
+    active_legacy: tuple[int, str] | None = None
+    starts = list(_BATCH_START_ITEM_RE.finditer(raw))
+    if starts:
+        last_s = starts[-1]
+        last_i = int(last_s.group(1))
+        if last_i not in completed_legacy:
+            chunk = re.sub(rf"<<<TC_END_{last_i}>>>[\s\S]*$", "", raw[last_s.end() :]).strip()
             if chunk:
-                parsed[idx] = chunk
+                active_legacy = (last_i, chunk)
+    return completed_legacy, active_legacy
 
-    return parsed
+
+def parse_batch_output(raw: str, *, include_incomplete: bool = False) -> dict[int, str]:
+    """Parse completed (and optionally trailing active) batch segments."""
+    completed, active = parse_batch_streaming(raw)
+    if include_incomplete and active is not None and active[0] not in completed:
+        completed = dict(completed)
+        completed[active[0]] = active[1]
+    return completed

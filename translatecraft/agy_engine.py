@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -21,6 +22,7 @@ from .prompts import (
     is_markdown_text,
     is_short_concept,
     parse_batch_output,
+    parse_batch_streaming,
     parse_gear1_output,
     parse_gear2_output,
     protect_code_fences,
@@ -164,6 +166,27 @@ class AgyStreamWorker:
                 count_as_user_turn=True,
             )
 
+    def try_send_turn(
+        self,
+        prompt: str,
+        on_delta: DeltaCallback | None = None,
+        is_cancelled: CancelCheck | None = None,
+    ) -> tuple[str, dict] | None:
+        """Non-blocking ``send_turn`` that returns ``None`` immediately if this worker is busy."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            if not self.is_alive():
+                raise WorkerStreamError("AGY worker process is not running")
+            return self._execute_turn_locked(
+                prompt,
+                on_delta=on_delta,
+                is_cancelled=is_cancelled,
+                count_as_user_turn=True,
+            )
+        finally:
+            self.lock.release()
+
     def _execute_turn_locked(
         self,
         prompt: str,
@@ -276,6 +299,10 @@ class TranslationEngine:
         self._state_lock = threading.Lock()
         self._gear1_worker: AgyStreamWorker | None = None
         self._gear1_boot_lock = threading.Lock()
+        self._aux_workers: list[AgyStreamWorker | None] = [None] * 5
+        self._aux_boot_locks: list[threading.Lock] = [threading.Lock() for _ in range(5)]
+        self._aux_idle_timer: threading.Timer | None = None
+        self._pool_rr = 0
         self._gear2_worker: AgyStreamWorker | None = None
         self._gear2_boot_lock = threading.Lock()
         self._gear2_idle_timer: threading.Timer | None = None
@@ -304,22 +331,27 @@ class TranslationEngine:
             self._agy_path = resolve_agy_path(self.config.agy_path)
         return self._agy_path
 
-    def _create_worker(self, gear: int) -> AgyStreamWorker:
+    def _create_worker(self, gear: int, slot: int = 0) -> AgyStreamWorker:
         model = self.config.gear1_model if gear == 1 else self.config.gear2_model
         effort = self.config.gear1_effort if gear == 1 else self.config.gear2_effort
         if self._worker_factory is not None:
             return self._worker_factory(gear, model, effort)
+        worker_sandbox = (
+            self.sandbox_dir / f"g{gear}-slot{slot}"
+            if slot > 0 or gear == 2
+            else self.sandbox_dir
+        )
         return AgyStreamWorker(
             agy_path=self._get_agy_path(),
             model=model,
             effort=effort,
             gear=gear,
-            sandbox_dir=self.sandbox_dir,
+            sandbox_dir=worker_sandbox,
         )
 
-    def _spawn_warmed_worker(self, gear: int) -> AgyStreamWorker:
+    def _spawn_warmed_worker(self, gear: int, slot: int = 0) -> AgyStreamWorker:
         snap = self.glossary.snapshot()
-        worker = self._create_worker(gear)
+        worker = self._create_worker(gear, slot=slot)
         try:
             worker.warmup(snap.format_summary())
         except Exception:
@@ -419,6 +451,142 @@ class TranslationEngine:
             self._gear2_idle_timer = None
         if worker is not None:
             self._retire_worker(worker)
+
+    def _reset_aux_idle_timer(self) -> None:
+        with self._state_lock:
+            if self._aux_idle_timer is not None:
+                self._aux_idle_timer.cancel()
+            timer = threading.Timer(self.config.batch_idle_seconds, self._reap_idle_aux_workers)
+            timer.daemon = True
+            timer.start()
+            self._aux_idle_timer = timer
+
+    def _reap_idle_aux_workers(self) -> None:
+        with self._state_lock:
+            stale = [w for w in self._aux_workers if w is not None]
+            for idx in range(len(self._aux_workers)):
+                self._aux_workers[idx] = None
+            self._aux_idle_timer = None
+        for worker in stale:
+            self._retire_worker(worker)
+
+    def _ensure_pool_slot(self, slot: int, force_new: bool = False) -> AgyStreamWorker:
+        if slot <= 0:
+            return self._ensure_worker(gear=1, force_new=force_new)
+        aux_idx = slot - 1
+        boot_lock = self._aux_boot_locks[aux_idx]
+        with boot_lock:
+            with self._state_lock:
+                current = self._aux_workers[aux_idx]
+            if not force_new and current is not None and current.is_alive() and current.warmed:
+                return current
+            old_worker = current
+            new_worker = self._spawn_warmed_worker(gear=1, slot=slot)
+            with self._state_lock:
+                self._aux_workers[aux_idx] = new_worker
+            if old_worker is not None and old_worker is not new_worker:
+                threading.Thread(
+                    target=self._retire_worker,
+                    args=(old_worker,),
+                    name=f"tc-retire-aux{slot}",
+                    daemon=True,
+                ).start()
+            return new_worker
+
+    def prewarm_batch_pool(self, count: int | None = None) -> None:
+        """Warm up to ``batch_concurrency`` Gear 1 workers in parallel background threads."""
+        target = max(1, min(6, count or self.config.batch_concurrency))
+        self._reset_aux_idle_timer()
+        for slot in range(target):
+            threading.Thread(
+                target=self._prewarm_slot_safe,
+                args=(slot,),
+                name=f"tc-prewarm-slot{slot}",
+                daemon=True,
+            ).start()
+
+    def _prewarm_slot_safe(self, slot: int) -> None:
+        try:
+            self._ensure_pool_slot(slot, force_new=False)
+            if slot == 0:
+                self._emit_status("ready", "1档热备")
+        except Exception as exc:
+            if slot == 0:
+                self._emit_status("error", str(exc))
+
+    def _run_pool_turn_with_recovery(
+        self,
+        preferred_slot: int,
+        prompt: str,
+        on_delta: DeltaCallback | None,
+        is_cancelled: CancelCheck | None,
+    ) -> tuple[str, dict]:
+        """Run a Gear 1 batch turn, preferring any immediately idle warm worker first."""
+        concurrency = max(1, min(6, self.config.batch_concurrency))
+        last_error: Exception | None = None
+
+        for attempt in range(2):
+            force_new = attempt > 0
+            try:
+                if not force_new:
+                    # Fast path: grab any already-warm idle worker in 0ms without blocking!
+                    with self._state_lock:
+                        candidates: list[tuple[int, AgyStreamWorker]] = []
+                        if self._gear1_worker is not None and self._gear1_worker.is_alive() and self._gear1_worker.warmed:
+                            candidates.append((0, self._gear1_worker))
+                        for idx in range(concurrency - 1):
+                            w = self._aux_workers[idx]
+                            if w is not None and w.is_alive() and w.warmed:
+                                candidates.append((idx + 1, w))
+
+                    for slot_id, warm_w in candidates:
+                        res_pair: tuple[str, dict] | None = None
+                        if hasattr(warm_w, "try_send_turn"):
+                            res_pair = warm_w.try_send_turn(
+                                prompt,
+                                on_delta=on_delta,
+                                is_cancelled=is_cancelled,
+                            )
+                        elif not warm_w.lock.locked():
+                            res_pair = warm_w.send_turn(
+                                prompt,
+                                on_delta=on_delta,
+                                is_cancelled=is_cancelled,
+                            )
+                        if res_pair is not None:
+                            raw_out, usage = res_pair
+                            if slot_id == 0:
+                                self._maybe_schedule_rotation(warm_w)
+                            elif warm_w.user_turns >= self.config.max_turns_before_rotate:
+                                threading.Thread(
+                                    target=self._ensure_pool_slot,
+                                    args=(slot_id, True),
+                                    daemon=True,
+                                ).start()
+                            return raw_out, usage
+
+                slot = preferred_slot % concurrency
+                worker = self._ensure_pool_slot(slot, force_new=force_new)
+                raw_output, usage = worker.send_turn(
+                    prompt,
+                    on_delta=on_delta,
+                    is_cancelled=is_cancelled,
+                )
+                if slot == 0:
+                    self._maybe_schedule_rotation(worker)
+                elif worker.user_turns >= self.config.max_turns_before_rotate:
+                    threading.Thread(
+                        target=self._ensure_pool_slot,
+                        args=(slot, True),
+                        daemon=True,
+                    ).start()
+                return raw_output, usage
+            except WorkerStreamError as exc:
+                last_error = exc
+                if attempt == 0:
+                    continue
+                raise
+        raise WorkerStreamError(str(last_error or "Unknown pool worker error"))
 
     def translate(
         self,
@@ -553,13 +721,14 @@ class TranslationEngine:
         items: list[dict],
         direction_override: str = "auto",
         on_item: Callable[[dict], None] | None = None,
+        on_partial: Callable[[dict], None] | None = None,
         is_cancelled: CancelCheck | None = None,
         bypass_cache: bool = False,
         record_history: bool = False,
-        max_batch_items: int = 8,
-        max_batch_chars: int = 2800,
+        max_batch_items: int = 15,
+        max_batch_chars: int = 3800,
     ) -> list[dict]:
-        """Translate multiple webpage segments in Gear 1 with L1/L2 cache hits and streaming emit."""
+        """Translate multiple webpage segments in parallel across the Gear 1 Warm Worker Pool."""
         glossary_snap = self.glossary.snapshot()
         normalized: list[dict] = []
         for idx, raw_item in enumerate(items):
@@ -576,13 +745,26 @@ class TranslationEngine:
         if not normalized:
             return []
 
+        results_lock = threading.Lock()
         results_by_pos: dict[int, dict] = {}
-        pending_by_dir: dict[str, list[dict]] = {"en2zh": [], "zh2en": []}
+        # Deduplicate identical (direction, text) pairs within the same batch
+        dedup_groups: dict[tuple[str, str], list[dict]] = {}
 
-        def _emit(pos: int, payload: dict) -> None:
-            results_by_pos[pos] = payload
-            if on_item is not None:
-                on_item(payload)
+        def _emit_group(group: list[dict], translation: str, direction: str, model: str, cached: bool, duration_ms: int) -> None:
+            for entry in group:
+                payload = {
+                    "id": entry["id"],
+                    "source_text": entry["text"],
+                    "translation": translation,
+                    "direction": direction,
+                    "model": model,
+                    "cached": cached,
+                    "duration_ms": duration_ms,
+                }
+                with results_lock:
+                    results_by_pos[entry["pos"]] = payload
+                if on_item is not None:
+                    on_item(payload)
 
         # 1. Serve L1 RAM & L2 SQLite cache hits immediately (0ms)
         for entry in normalized:
@@ -600,157 +782,211 @@ class TranslationEngine:
             if cached is not None:
                 if record_history:
                     self._record_history(cached)
-                _emit(
-                    entry["pos"],
-                    {
-                        "id": entry["id"],
-                        "source_text": entry["text"],
-                        "translation": cached.translation,
-                        "direction": cached.direction,
-                        "model": cached.model,
-                        "cached": True,
-                        "duration_ms": 0,
-                    },
+                _emit_group(
+                    [entry],
+                    translation=cached.translation,
+                    direction=cached.direction,
+                    model=cached.model,
+                    cached=True,
+                    duration_ms=0,
                 )
             else:
-                pending_by_dir[entry["direction"]].append(entry)
+                dedup_groups.setdefault((entry["direction"], entry["text"]), []).append(entry)
 
-        # 2. Chunk uncached items by direction and translate in streaming batches
-        for direction, entries in pending_by_dir.items():
-            if not entries:
+        if not dedup_groups:
+            return [results_by_pos[i] for i in range(len(normalized)) if i in results_by_pos]
+
+        self._reset_aux_idle_timer()
+        concurrency = max(1, min(4, self.config.batch_concurrency))
+
+        # 2. Pack up to max_batch_items (15) per turn so per-turn initiation cost (~1.7s) is amortized,
+        # while streaming @@0@@, @@1@@, ... out immediately in reading order; fan out to Slot 1 only when > 1 batch!
+        tasks: list[tuple[int, str, list[tuple[str, list[dict]]]]] = []
+        slot_cursor = 0
+
+        for direction in ("en2zh", "zh2en"):
+            unique_items = [
+                (txt, grp) for (d, txt), grp in dedup_groups.items() if d == direction
+            ]
+            if not unique_items:
                 continue
-            chunks: list[list[dict]] = []
-            cur_chunk: list[dict] = []
+
+            cur_shard: list[tuple[str, list[dict]]] = []
             cur_chars = 0
-            for entry in entries:
-                seg_len = len(entry["text"])
-                if cur_chunk and (
-                    len(cur_chunk) >= max_batch_items or cur_chars + seg_len > max_batch_chars
+            for txt, grp in unique_items:
+                if cur_shard and (
+                    len(cur_shard) >= max_batch_items or cur_chars + len(txt) > max_batch_chars
                 ):
-                    chunks.append(cur_chunk)
-                    cur_chunk = []
+                    tasks.append((slot_cursor % concurrency, direction, cur_shard))
+                    slot_cursor += 1
+                    cur_shard = []
                     cur_chars = 0
-                cur_chunk.append(entry)
-                cur_chars += seg_len
-            if cur_chunk:
-                chunks.append(cur_chunk)
+                cur_shard.append((txt, grp))
+                cur_chars += len(txt)
+            if cur_shard:
+                tasks.append((slot_cursor % concurrency, direction, cur_shard))
+                slot_cursor += 1
 
-            for chunk in chunks:
-                if is_cancelled is not None and is_cancelled():
-                    break
-                if len(chunk) == 1:
-                    entry = chunk[0]
-                    res = self.translate(
-                        entry["text"],
-                        gear=1,
-                        direction_override=direction,
-                        is_cancelled=is_cancelled,
-                        bypass_cache=bypass_cache,
-                        record_history=record_history,
-                    )
-                    _emit(
-                        entry["pos"],
-                        {
-                            "id": entry["id"],
-                            "source_text": entry["text"],
-                            "translation": res.translation,
-                            "direction": res.direction,
-                            "model": res.model,
-                            "cached": res.cached,
-                            "duration_ms": res.duration_ms,
-                        },
-                    )
-                    continue
+        def _execute_shard(slot_id: int, direction: str, shard: list[tuple[str, list[dict]]]) -> None:
+            if is_cancelled is not None and is_cancelled():
+                return
 
-                combined_text = "\n".join(e["text"] for e in chunk)
-                hint = glossary_snap.format_hint_for_text(combined_text)
-                prompt = build_batch_turn_prompt(
-                    [(idx, e["text"]) for idx, e in enumerate(chunk)],
-                    direction=direction,
-                    glossary_hint=hint,
-                )
-
-                emitted_indices: set[int] = set()
+            if len(shard) == 1:
+                txt, grp = shard[0]
                 t0 = time.perf_counter()
+                last_p = [0.0]
 
-                def _store_and_emit(local_idx: int, translated_text: str) -> None:
-                    if local_idx in emitted_indices or not (0 <= local_idx < len(chunk)):
+                def _single_delta(partial_raw: str) -> None:
+                    if on_partial is None:
                         return
-                    emitted_indices.add(local_idx)
-                    entry = chunk[local_idx]
-                    elapsed = int((time.perf_counter() - t0) * 1000)
-                    tr = TranslationResult(
-                        source_text=entry["text"],
-                        direction=direction,
-                        gear=1,
-                        model=self.config.gear1_model,
-                        raw_output=translated_text,
-                        translation=translated_text,
-                        duration_ms=elapsed,
-                        cached=False,
-                        is_markdown=False,
-                    )
-                    self.cache.put(glossary_snap.fingerprint, tr)
-                    if self.store is not None:
-                        self.store.put_cached(glossary_snap.fingerprint, tr)
-                    if record_history:
-                        self._record_history(tr)
-                    _emit(
-                        entry["pos"],
-                        {
-                            "id": entry["id"],
-                            "source_text": entry["text"],
-                            "translation": translated_text,
-                            "direction": direction,
-                            "model": self.config.gear1_model,
-                            "cached": False,
-                            "duration_ms": elapsed,
-                        },
-                    )
+                    now = time.perf_counter()
+                    if now - last_p[0] < 0.06:
+                        return
+                    last_p[0] = now
+                    preview = partial_raw.split("NAMING:")[0].strip()
+                    if preview:
+                        for entry in grp:
+                            on_partial({"id": entry["id"], "text": preview})
 
-                def _on_batch_delta(partial: str) -> None:
-                    completed = parse_batch_output(partial, include_incomplete=False)
-                    for local_idx, txt in sorted(completed.items()):
-                        _store_and_emit(local_idx, txt)
-
-                raw_output, _usage = self._run_with_recovery(
-                    gear=1,
+                hint = glossary_snap.format_hint_for_text(txt)
+                prompt = build_gear1_turn_prompt(txt, direction, False, hint, markdown_mode=False)
+                raw_out, _ = self._run_pool_turn_with_recovery(
+                    preferred_slot=slot_id,
                     prompt=prompt,
-                    on_delta=_on_batch_delta,
+                    on_delta=_single_delta,
                     is_cancelled=is_cancelled,
                 )
-                self._emit_status("ready", "1档热备")
+                elapsed = int((time.perf_counter() - t0) * 1000)
+                cleaned_out, _ = parse_gear1_output(raw_out)
+                tr = TranslationResult(
+                    source_text=txt,
+                    direction=direction,
+                    gear=1,
+                    model=self.config.gear1_model,
+                    raw_output=cleaned_out,
+                    translation=cleaned_out,
+                    duration_ms=elapsed,
+                    cached=False,
+                    is_markdown=False,
+                )
+                self.cache.put(glossary_snap.fingerprint, tr)
+                if self.store is not None:
+                    self.store.put_cached(glossary_snap.fingerprint, tr)
+                if record_history:
+                    self._record_history(tr)
+                _emit_group(
+                    grp,
+                    translation=cleaned_out,
+                    direction=direction,
+                    model=self.config.gear1_model,
+                    cached=False,
+                    duration_ms=elapsed,
+                )
+                return
 
-                final_map = parse_batch_output(raw_output, include_incomplete=True)
-                for local_idx, txt in sorted(final_map.items()):
-                    _store_and_emit(local_idx, txt)
+            combined_text = "\n".join(txt for txt, _ in shard)
+            hint = glossary_snap.format_hint_for_text(combined_text)
+            prompt = build_batch_turn_prompt(
+                [(idx, txt) for idx, (txt, _) in enumerate(shard)],
+                direction=direction,
+                glossary_hint=hint,
+            )
 
-                # Safety net: recover any paragraph whose sentinel was omitted by the model
-                for local_idx, entry in enumerate(chunk):
-                    if local_idx in emitted_indices:
-                        continue
-                    if is_cancelled is not None and is_cancelled():
-                        break
-                    fallback = self.translate(
-                        entry["text"],
-                        gear=1,
-                        direction_override=direction,
-                        is_cancelled=is_cancelled,
-                        bypass_cache=True,
-                        record_history=record_history,
-                    )
-                    _emit(
-                        entry["pos"],
-                        {
-                            "id": entry["id"],
-                            "source_text": entry["text"],
-                            "translation": fallback.translation,
-                            "direction": fallback.direction,
-                            "model": fallback.model,
-                            "cached": False,
-                            "duration_ms": fallback.duration_ms,
-                        },
-                    )
+            emitted_indices: set[int] = set()
+            last_partial_ts = [0.0]
+            t0 = time.perf_counter()
+
+            def _store_and_emit(local_idx: int, translated_text: str) -> None:
+                if local_idx in emitted_indices or not (0 <= local_idx < len(shard)):
+                    return
+                emitted_indices.add(local_idx)
+                src_txt, grp = shard[local_idx]
+                elapsed = int((time.perf_counter() - t0) * 1000)
+                tr = TranslationResult(
+                    source_text=src_txt,
+                    direction=direction,
+                    gear=1,
+                    model=self.config.gear1_model,
+                    raw_output=translated_text,
+                    translation=translated_text,
+                    duration_ms=elapsed,
+                    cached=False,
+                    is_markdown=False,
+                )
+                self.cache.put(glossary_snap.fingerprint, tr)
+                if self.store is not None:
+                    self.store.put_cached(glossary_snap.fingerprint, tr)
+                if record_history:
+                    self._record_history(tr)
+                _emit_group(
+                    grp,
+                    translation=translated_text,
+                    direction=direction,
+                    model=self.config.gear1_model,
+                    cached=False,
+                    duration_ms=elapsed,
+                )
+
+            def _on_batch_delta(partial: str) -> None:
+                completed, active = parse_batch_streaming(partial)
+                for local_idx, out_txt in sorted(completed.items()):
+                    _store_and_emit(local_idx, out_txt)
+                if (
+                    on_partial is not None
+                    and active is not None
+                    and active[0] not in emitted_indices
+                    and 0 <= active[0] < len(shard)
+                ):
+                    now = time.perf_counter()
+                    if now - last_partial_ts[0] >= 0.06:
+                        last_partial_ts[0] = now
+                        _, grp = shard[active[0]]
+                        for entry in grp:
+                            on_partial({"id": entry["id"], "text": active[1]})
+
+            raw_output, _usage = self._run_pool_turn_with_recovery(
+                preferred_slot=slot_id,
+                prompt=prompt,
+                on_delta=_on_batch_delta,
+                is_cancelled=is_cancelled,
+            )
+            self._emit_status("ready", "1档热备")
+
+            final_map = parse_batch_output(raw_output, include_incomplete=True)
+            for local_idx, out_txt in sorted(final_map.items()):
+                _store_and_emit(local_idx, out_txt)
+
+            # Safety net: recover any paragraph whose prefix was omitted by the model
+            for local_idx, (src_txt, grp) in enumerate(shard):
+                if local_idx in emitted_indices:
+                    continue
+                if is_cancelled is not None and is_cancelled():
+                    break
+                fallback = self.translate(
+                    src_txt,
+                    gear=1,
+                    direction_override=direction,
+                    is_cancelled=is_cancelled,
+                    bypass_cache=True,
+                    record_history=record_history,
+                )
+                _emit_group(
+                    grp,
+                    translation=fallback.translation,
+                    direction=fallback.direction,
+                    model=fallback.model,
+                    cached=False,
+                    duration_ms=fallback.duration_ms,
+                )
+
+        if len(tasks) == 1:
+            slot_id, d, sh = tasks[0]
+            _execute_shard(slot_id, d, sh)
+        else:
+            with ThreadPoolExecutor(max_workers=min(len(tasks), concurrency), thread_name_prefix="tc-batch") as pool:
+                futures = [pool.submit(_execute_shard, slot_id, d, sh) for slot_id, d, sh in tasks]
+                for fut in futures:
+                    fut.result()
 
         return [results_by_pos[i] for i in range(len(normalized)) if i in results_by_pos]
 
@@ -863,8 +1099,10 @@ class TranslationEngine:
         )
         self.config.gear1_model = gear1_model
         self.config.gear2_model = gear2_model
-        if g1_changed and live_g1_model is not None:
-            self.rotate_gear1_now()
+        if g1_changed:
+            self._reap_idle_aux_workers()
+            if live_g1_model is not None:
+                self.rotate_gear1_now()
         if g2_changed and live_g2_model is not None:
             self._reap_idle_gear2()
 
@@ -907,9 +1145,18 @@ class TranslationEngine:
             if self._gear2_idle_timer is not None:
                 self._gear2_idle_timer.cancel()
                 self._gear2_idle_timer = None
-            workers = [w for w in (self._gear1_worker, self._gear2_worker) if w is not None]
+            if self._aux_idle_timer is not None:
+                self._aux_idle_timer.cancel()
+                self._aux_idle_timer = None
+            workers = [
+                w
+                for w in (self._gear1_worker, self._gear2_worker, *self._aux_workers)
+                if w is not None
+            ]
             self._gear1_worker = None
             self._gear2_worker = None
+            for idx in range(len(self._aux_workers)):
+                self._aux_workers[idx] = None
         for worker in workers:
             worker.close()
         if self.store is not None:

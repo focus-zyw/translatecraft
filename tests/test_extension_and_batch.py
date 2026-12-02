@@ -14,7 +14,7 @@ import urllib.request
 
 from translatecraft.agy_engine import TranslationEngine
 from translatecraft.config import AppConfig, project_root
-from translatecraft.prompts import build_batch_turn_prompt, parse_batch_output
+from translatecraft.prompts import build_batch_turn_prompt, parse_batch_output, parse_batch_streaming
 from translatecraft.web_server import WorkbenchServer
 
 
@@ -38,29 +38,28 @@ class _FakeBatchWorker:
         self.warmed = True
 
     def send_turn(self, prompt: str, on_delta=None, is_cancelled=None) -> tuple[str, dict]:
-        self.user_turns += 1
-        src_m = re.search(r"<source_text>\n([\s\S]*?)\n</source_text>", prompt)
-        src_text = src_m.group(1).strip() if src_m else "fallback"
-        matches = list(re.finditer(r"<<<TC_ITEM_(\d+)>>>\n([\s\S]*?)\n<<<TC_END_\1>>>", src_text))
-        if matches:
-            chunks: list[str] = []
-            acc = ""
-            for m in matches:
-                idx = int(m.group(1))
-                src = m.group(2).strip()
-                if self.drop_index is not None and idx == self.drop_index:
-                    continue
-                seg = f"<<<TC_ITEM_{idx}>>>\n[ZH] {src}\n<<<TC_END_{idx}>>>"
-                chunks.append(seg)
-                acc = "\n\n".join(chunks)
-                if on_delta is not None:
-                    on_delta(acc)
-            return "\n\n".join(chunks), {"total_tokens": 80}
+        with self.lock:
+            self.user_turns += 1
+            src_m = re.search(r"<source_text>\n([\s\S]*?)\n</source_text>", prompt)
+            src_text = src_m.group(1).strip() if src_m else "fallback"
+            prefix_matches = list(re.finditer(r"(?:^|\n)@@(\d+)@@[ \t]*([^\n]+)", src_text))
+            if prefix_matches:
+                chunks: list[str] = []
+                for m in prefix_matches:
+                    idx = int(m.group(1))
+                    src = m.group(2).strip()
+                    if self.drop_index is not None and idx == self.drop_index:
+                        continue
+                    chunks.append(f"@@{idx}@@ [ZH] {src}")
+                    acc = "\n".join(chunks)
+                    if on_delta is not None:
+                        on_delta(acc)
+                return "\n".join(chunks), {"total_tokens": 60}
 
-        reply = f"[SINGLE] {src_text}"
-        if on_delta is not None:
-            on_delta(reply)
-        return reply, {"total_tokens": 20}
+            reply = f"[SINGLE] {src_text}"
+            if on_delta is not None:
+                on_delta(reply)
+            return reply, {"total_tokens": 20}
 
     def close(self) -> None:
         self.closed = True
@@ -73,15 +72,16 @@ class ExtensionAndBatchTests(unittest.TestCase):
             direction="en2zh",
             glossary_hint="Mandatory glossary: foundation -> 底座",
         )
-        self.assertIn("<<<TC_ITEM_0>>>", prompt)
-        self.assertIn("<<<TC_END_1>>>", prompt)
+        self.assertIn("@@0@@ First paragraph", prompt)
+        self.assertIn("@@1@@ Second paragraph.", prompt)
         self.assertIn("Mandatory glossary: foundation -> 底座", prompt)
 
-        # Partial streaming chunk: item 0 is complete, item 1 is still streaming
-        partial = (
-            "<<<TC_ITEM_0>>>\n第一段包含 `sessionToken`。\n<<<TC_END_0>>>\n\n"
-            "<<<TC_ITEM_1>>>\n第二段正在生"
-        )
+        # Partial streaming chunk: item 0 is guaranteed closed because @@1@@ started; item 1 is active
+        partial = "@@0@@ 第一段包含 `sessionToken`。\n@@1@@ 第二段正在生"
+        completed, active = parse_batch_streaming(partial)
+        self.assertEqual(completed, {0: "第一段包含 `sessionToken`。"})
+        self.assertEqual(active, (1, "第二段正在生"))
+
         only_closed = parse_batch_output(partial, include_incomplete=False)
         self.assertEqual(only_closed, {0: "第一段包含 `sessionToken`。"})
 
@@ -113,9 +113,11 @@ class ExtensionAndBatchTests(unittest.TestCase):
                 self.assertEqual(workers[0].user_turns, 1)
 
                 streamed: list[dict] = []
+                partials: list[dict] = []
                 batch_items = [
                     {"id": "p0", "text": "Cached intro paragraph."},
                     {"id": "p1", "text": "Fresh paragraph one."},
+                    {"id": "p1_dup", "text": "Fresh paragraph one."},
                     {"id": "p2", "text": "Fresh paragraph two."},
                     {"id": "p3", "text": "Fresh paragraph three."},
                 ]
@@ -123,19 +125,21 @@ class ExtensionAndBatchTests(unittest.TestCase):
                     batch_items,
                     direction_override="en2zh",
                     on_item=streamed.append,
+                    on_partial=partials.append,
                     record_history=False,
                 )
 
-                self.assertEqual(len(results), 4)
-                self.assertEqual(len(streamed), 4)
+                self.assertEqual(len(results), 5)
+                self.assertEqual(len(streamed), 5)
                 # Cached item must stream first at 0ms
                 self.assertEqual(streamed[0]["id"], "p0")
                 self.assertTrue(streamed[0]["cached"])
                 self.assertEqual(streamed[0]["duration_ms"], 0)
 
-                # Index 1 of the uncached batch ("p2") was dropped by mock -> recovered via fallback!
+                # All 3 unique uncached items pack into 1 batch; index 1 ("p2") was dropped -> recovered via fallback!
                 by_id = {r["id"]: r for r in results}
                 self.assertEqual(by_id["p1"]["translation"], "[ZH] Fresh paragraph one.")
+                self.assertEqual(by_id["p1_dup"]["translation"], "[ZH] Fresh paragraph one.")
                 self.assertEqual(by_id["p2"]["translation"], "[SINGLE] Fresh paragraph two.")
                 self.assertEqual(by_id["p3"]["translation"], "[ZH] Fresh paragraph three.")
 
@@ -152,7 +156,7 @@ class ExtensionAndBatchTests(unittest.TestCase):
             )
             try:
                 res2 = engine2.translate_batch(batch_items, direction_override="en2zh")
-                self.assertEqual(len(res2), 4)
+                self.assertEqual(len(res2), 5)
                 self.assertTrue(all(r["cached"] and r["duration_ms"] == 0 for r in res2))
                 self.assertEqual(len(workers2), 0)
             finally:

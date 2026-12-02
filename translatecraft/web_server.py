@@ -243,10 +243,17 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not self._verify_same_origin():
             return
-        path = self.path.split("?", 1)[0]
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
+        qs = parse_qs(parsed_url.query)
         if path == "/api/warmup":
-            self.server.engine.rotate_gear1_now()
-            self._send_json({"ok": True})
+            body = self._read_json_body()
+            warm_pool = (qs.get("pool") or ["0"])[0] in ("1", "true") or bool(body.get("pool"))
+            if warm_pool:
+                self.server.engine.prewarm_batch_pool()
+            else:
+                self.server.engine.rotate_gear1_now()
+            self._send_json({"ok": True, "pool": warm_pool})
             return
         if path == "/api/history/star":
             body = self._read_json_body()
@@ -379,8 +386,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if not isinstance(raw_items, list) or not raw_items:
             self._send_json({"error": "items 必须为非空数组"}, status=HTTPStatus.BAD_REQUEST)
             return
-        if len(raw_items) > 40:
-            self._send_json({"error": "单次批量翻译最多支持 40 个段落"}, status=HTTPStatus.BAD_REQUEST)
+        if len(raw_items) > 60:
+            self._send_json({"error": "单次批量翻译最多支持 60 个段落"}, status=HTTPStatus.BAD_REQUEST)
             return
 
         direction = str(body.get("direction", "auto"))
@@ -419,6 +426,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 items,
                 direction_override=direction,
                 on_item=lambda item_res: _write_event({"type": "item", "item": item_res}),
+                on_partial=lambda part_res: _write_event({"type": "partial", "partial": part_res}),
                 is_cancelled=client_disconnected.is_set,
                 bypass_cache=bypass_cache,
                 record_history=False,

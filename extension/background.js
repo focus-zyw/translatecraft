@@ -8,38 +8,64 @@ const DEFAULT_SETTINGS = {
   autoHosts: [],
 };
 
-async function getSettings() {
-  const stored = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
-  const port = Number(stored.port);
+let cachedSettings = null;
+
+function normalizeSettings(stored) {
+  const raw = stored || {};
+  const port = Number(raw.port);
   return {
     port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_SETTINGS.port,
-    direction: ["auto", "en2zh", "zh2en"].includes(stored.direction)
-      ? stored.direction
+    direction: ["auto", "en2zh", "zh2en"].includes(raw.direction)
+      ? raw.direction
       : DEFAULT_SETTINGS.direction,
-    displayMode: ["bilingual", "target-only"].includes(stored.displayMode)
-      ? stored.displayMode
+    displayMode: ["bilingual", "target-only"].includes(raw.displayMode)
+      ? raw.displayMode
       : DEFAULT_SETTINGS.displayMode,
-    stylePreset: ["accent", "underline", "subtle", "plain"].includes(stored.stylePreset)
-      ? stored.stylePreset
+    stylePreset: ["accent", "underline", "subtle", "plain"].includes(raw.stylePreset)
+      ? raw.stylePreset
       : DEFAULT_SETTINGS.stylePreset,
-    autoHosts: Array.isArray(stored.autoHosts)
-      ? stored.autoHosts.filter((h) => typeof h === "string" && h.trim())
+    autoHosts: Array.isArray(raw.autoHosts)
+      ? Array.from(
+          new Set(raw.autoHosts.map((h) => String(h || "").trim().toLowerCase()).filter(Boolean))
+        )
       : [],
   };
 }
 
+async function getSettings() {
+  if (cachedSettings) return cachedSettings;
+  const stored = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
+  cachedSettings = normalizeSettings(stored);
+  return cachedSettings;
+}
+
+chrome.storage.onChanged.addListener((_changes, area) => {
+  if (area === "local") {
+    cachedSettings = null;
+  }
+});
+
 async function saveSettings(patch) {
   const current = await getSettings();
-  const next = { ...current, ...(patch || {}) };
-  const port = Number(next.port);
-  next.port = Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_SETTINGS.port;
-  if (!["auto", "en2zh", "zh2en"].includes(next.direction)) next.direction = "auto";
-  if (!["bilingual", "target-only"].includes(next.displayMode)) next.displayMode = "bilingual";
-  if (!["accent", "underline", "subtle", "plain"].includes(next.stylePreset)) next.stylePreset = "accent";
-  if (!Array.isArray(next.autoHosts)) next.autoHosts = [];
-  next.autoHosts = Array.from(new Set(next.autoHosts.map((h) => String(h).trim().toLowerCase()).filter(Boolean)));
+  const next = normalizeSettings({ ...current, ...(patch || {}) });
+  cachedSettings = next;
   await chrome.storage.local.set(next);
   return next;
+}
+
+async function prewarmDaemonPool(portOverride) {
+  const settings = await getSettings();
+  const port = portOverride || settings.port;
+  try {
+    await fetch(`http://127.0.0.1:${port}/api/warmup?pool=1`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pool: true }),
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
 }
 
 async function fetchDaemonStatus(portOverride) {
@@ -127,6 +153,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "TC_PREWARM_POOL") {
+    prewarmDaemonPool(msg.port).then(sendResponse);
+    return true;
+  }
+
   if (msg.type === "TC_GET_SETTINGS") {
     getSettings().then((settings) => sendResponse({ ok: true, settings }));
     return true;
@@ -176,7 +207,7 @@ chrome.runtime.onConnect.addListener((port) => {
       return;
     }
 
-    const settings = await getSettings();
+    const settings = cachedSettings || (await getSettings());
     const apiPort = settings.port;
     activeController = new AbortController();
 

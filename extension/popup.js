@@ -212,6 +212,7 @@
     }
 
     renderSettingsUI();
+    chrome.runtime.sendMessage({ type: "TC_PREWARM_POOL" }).catch(() => {});
     await refreshDaemonStatus();
 
     if (state.host && state.tabId) {

@@ -74,6 +74,20 @@ tc-bilingual-block.tc-is-loading {
   font-style: italic;
 }
 
+tc-bilingual-block.tc-is-streaming {
+  opacity: 0.88;
+}
+
+tc-bilingual-block.tc-is-streaming::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 0.95em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  background: #4cc2ff;
+}
+
 tc-bilingual-block.tc-is-error {
   font-size: 0.84em;
   color: #f87171;

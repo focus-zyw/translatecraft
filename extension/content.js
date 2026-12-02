@@ -287,6 +287,10 @@
   if (window.__translateCraftExtensionLoaded) return;
   window.__translateCraftExtensionLoaded = true;
 
+  const MAX_CONCURRENT_PORTS = 2;
+  const MAX_WAVE_ITEMS = 24;
+  const MAX_WAVE_CHARS = 7200;
+
   const state = {
     active: false, // whether bilingual page translation is currently turned on
     settings: {
@@ -298,12 +302,14 @@
     },
     resolvedDirection: "en2zh",
     nextId: 1,
-    elementsById: new Map(), // id -> { id, el, text, wrap, status }
+    elementsById: new Map(), // id -> { id, el, text, wrap, status, direction }
     idByElement: new WeakMap(),
+    pageMemCache: new Map(), // `${dir}::${text}` -> translated string
     queuedIds: new Set(),
     inFlightIds: new Set(),
-    activePort: null,
+    activePorts: new Set(),
     flushTimer: null,
+    scrollPruneTimer: null,
     intersectionObserver: null,
     mutationObserver: null,
     hoverEl: null,
@@ -477,47 +483,105 @@
     return rec;
   }
 
-  function enqueueRecord(rec, priority = false) {
+  function completeRecord(rec, translation) {
+    if (!rec || !rec.el.isConnected) return;
+    rec.status = "done";
+    rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming", "tc-is-error");
+    renderInlineCodeSafe(rec.wrap, translation, document);
+    rec.el.setAttribute("data-tc-translated", "1");
+    applyElementPresentation(rec);
+    state.pageMemCache.set(`${rec.direction || state.resolvedDirection}::${rec.text}`, translation);
+  }
+
+  function enqueueRecord(rec, immediate = false) {
     if (!rec || rec.status === "done" || rec.status === "loading" || rec.status === "queued") {
       return;
     }
+    const memKey = `${rec.direction || state.resolvedDirection}::${rec.text}`;
+    if (state.pageMemCache.has(memKey)) {
+      completeRecord(rec, state.pageMemCache.get(memKey));
+      updateFloatingPill();
+      return;
+    }
     rec.status = "queued";
-    rec.wrap.classList.remove("tc-is-error");
+    rec.wrap.classList.remove("tc-is-error", "tc-is-streaming");
     rec.wrap.classList.add("tc-is-loading");
     rec.wrap.textContent = "翻译中…";
     state.queuedIds.add(rec.id);
     updateFloatingPill();
-    scheduleFlush(priority ? 20 : 120);
+    if (immediate) {
+      scheduleFlush(0);
+    } else {
+      scheduleFlush(35);
+    }
   }
 
-  function scheduleFlush(delayMs = 120) {
-    if (state.activePort) return;
-    if (state.flushTimer) clearTimeout(state.flushTimer);
+  function scheduleFlush(delayMs = 35) {
+    if (state.activePorts.size >= MAX_CONCURRENT_PORTS) return;
+    if (delayMs <= 0) {
+      if (state.flushTimer) {
+        clearTimeout(state.flushTimer);
+        state.flushTimer = null;
+      }
+      flushNextBatch();
+      return;
+    }
+    if (state.flushTimer) return;
     state.flushTimer = setTimeout(() => {
       state.flushTimer = null;
       flushNextBatch();
     }, delayMs);
   }
 
-  function distanceToViewportCenter(el) {
+  function viewportPriorityScore(el) {
     if (!el || typeof el.getBoundingClientRect !== "function") return 1e9;
     const rect = el.getBoundingClientRect();
     const vh = window.innerHeight || 800;
+    const onScreen = rect.bottom >= 0 && rect.top <= vh;
+    if (onScreen) {
+      // Strictly top-to-bottom reading order for currently visible elements!
+      return Math.max(0, rect.top);
+    }
     const center = vh / 2;
-    return Math.abs((rect.top + rect.bottom) / 2 - center);
+    return 100000 + Math.abs((rect.top + rect.bottom) / 2 - center);
+  }
+
+  function pruneFarQueuedOnScroll() {
+    if (!state.active || state.queuedIds.size === 0) return;
+    const vh = window.innerHeight || 800;
+    state.queuedIds.forEach((id) => {
+      const rec = state.elementsById.get(id);
+      if (!rec || rec.singlePinned || !rec.el.isConnected) return;
+      const rect = rec.el.getBoundingClientRect();
+      if (rect.bottom < -1600 || rect.top > vh + 1800) {
+        state.queuedIds.delete(id);
+        rec.status = "idle";
+        rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
+        rec.wrap.textContent = "";
+        if (state.intersectionObserver) {
+          state.intersectionObserver.observe(rec.el);
+        }
+      }
+    });
   }
 
   function flushNextBatch() {
-    if (state.activePort || state.queuedIds.size === 0) return;
+    if (state.activePorts.size >= MAX_CONCURRENT_PORTS || state.queuedIds.size === 0) return;
 
     const candidates = [];
     state.queuedIds.forEach((id) => {
       const rec = state.elementsById.get(id);
-      if (rec && rec.el.isConnected && (state.active || rec.singlePinned)) {
-        candidates.push(rec);
-      } else {
+      if (!rec || !rec.el.isConnected || (!state.active && !rec.singlePinned)) {
         state.queuedIds.delete(id);
+        return;
       }
+      const memKey = `${rec.direction || state.resolvedDirection}::${rec.text}`;
+      if (state.pageMemCache.has(memKey)) {
+        state.queuedIds.delete(id);
+        completeRecord(rec, state.pageMemCache.get(memKey));
+        return;
+      }
+      candidates.push(rec);
     });
 
     if (!candidates.length) {
@@ -525,67 +589,105 @@
       return;
     }
 
-    // Prioritize blocks closest to the user's current viewport center
-    candidates.sort((a, b) => distanceToViewportCenter(a.el) - distanceToViewportCenter(b.el));
+    // Prioritize visible reading order top-to-bottom, then nearest prefetch blocks
+    candidates.sort((a, b) => viewportPriorityScore(a.el) - viewportPriorityScore(b.el));
 
-    const batch = [];
+    // Group identical (direction, text) within this wave so duplicates translate once and fan out
+    const waveGroups = new Map(); // `${dir}::${text}` -> { leadRec, members: [rec, ...] }
+    const allWaveRecs = [];
     let charBudget = 0;
+
     for (const rec of candidates) {
-      if (batch.length >= 8 || (batch.length > 0 && charBudget + rec.text.length > 2600)) {
+      const dir = rec.direction || state.resolvedDirection;
+      const key = `${dir}::${rec.text}`;
+      if (waveGroups.has(key)) {
+        waveGroups.get(key).members.push(rec);
+        allWaveRecs.push(rec);
+        state.queuedIds.delete(rec.id);
+        state.inFlightIds.add(rec.id);
+        rec.status = "loading";
+        continue;
+      }
+      if (
+        waveGroups.size >= MAX_WAVE_ITEMS ||
+        (waveGroups.size > 0 && charBudget + rec.text.length > MAX_WAVE_CHARS)
+      ) {
         break;
       }
-      batch.push(rec);
+      waveGroups.set(key, { leadRec: rec, dir, text: rec.text, members: [rec] });
+      allWaveRecs.push(rec);
       charBudget += rec.text.length;
       state.queuedIds.delete(rec.id);
       state.inFlightIds.add(rec.id);
       rec.status = "loading";
     }
 
-    if (!batch.length) return;
+    if (!waveGroups.size) return;
+
+    const membersByLeadId = new Map();
+    const requestItems = [];
+    waveGroups.forEach((grp) => {
+      membersByLeadId.set(String(grp.leadRec.id), grp.members);
+      requestItems.push({
+        id: grp.leadRec.id,
+        text: grp.text,
+        direction: grp.dir,
+      });
+    });
 
     let port;
     try {
       port = chrome.runtime.connect({ name: "tc-batch-stream" });
-    } catch (err) {
-      markBatchError(batch, "扩展上下文已刷新，请重新加载当前网页。");
+    } catch {
+      markBatchError(allWaveRecs, "扩展上下文已刷新，请重新加载当前网页。");
       return;
     }
 
-    state.activePort = port;
+    state.activePorts.add(port);
     state.lastError = "";
     updateFloatingPill();
 
+    let closed = false;
     const finishPort = () => {
-      if (state.activePort === port) {
-        state.activePort = null;
-      }
-      batch.forEach((rec) => {
+      if (closed) return;
+      closed = true;
+      state.activePorts.delete(port);
+      allWaveRecs.forEach((rec) => {
         state.inFlightIds.delete(rec.id);
         if (rec.status === "loading") {
           rec.status = "idle";
+          rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
+          rec.wrap.textContent = "";
+          if (state.active && state.intersectionObserver && rec.el.isConnected) {
+            state.intersectionObserver.observe(rec.el);
+          }
         }
       });
       updateFloatingPill();
       if (state.queuedIds.size > 0) {
-        scheduleFlush(40);
+        scheduleFlush(10);
       }
     };
 
     port.onMessage.addListener((ev) => {
       if (!ev || typeof ev.type !== "string") return;
-      if (ev.type === "item" && ev.item) {
-        const rec = state.elementsById.get(String(ev.item.id));
-        if (rec && rec.el.isConnected) {
-          rec.status = "done";
+      if (ev.type === "partial" && ev.partial) {
+        const members = membersByLeadId.get(String(ev.partial.id)) || [];
+        for (const rec of members) {
+          if (rec.status === "done" || !rec.el.isConnected) continue;
           rec.wrap.classList.remove("tc-is-loading", "tc-is-error");
-          renderInlineCodeSafe(rec.wrap, ev.item.translation, document);
-          rec.el.setAttribute("data-tc-translated", "1");
-          applyElementPresentation(rec);
+          rec.wrap.classList.add("tc-is-streaming");
+          renderInlineCodeSafe(rec.wrap, ev.partial.text, document);
         }
-        state.inFlightIds.delete(String(ev.item.id));
+      } else if (ev.type === "item" && ev.item) {
+        const members = membersByLeadId.get(String(ev.item.id)) || [];
+        for (const rec of members) {
+          completeRecord(rec, ev.item.translation);
+          state.inFlightIds.delete(rec.id);
+        }
         updateFloatingPill();
       } else if (ev.type === "error") {
-        markBatchError(batch, ev.error || "翻译请求失败");
+        markBatchError(allWaveRecs, ev.error || "翻译请求失败");
         try {
           port.disconnect();
         } catch {
@@ -607,14 +709,15 @@
     });
 
     port.postMessage({
-      items: batch.map((rec) => ({
-        id: rec.id,
-        text: rec.text,
-        direction: rec.direction || state.resolvedDirection,
-      })),
+      items: requestItems,
       direction: state.resolvedDirection,
       bypassCache: false,
     });
+
+    // If more items are already queued and a second concurrent port slot is free, dispatch immediately
+    if (state.queuedIds.size > 0 && state.activePorts.size < MAX_CONCURRENT_PORTS) {
+      scheduleFlush(15);
+    }
   }
 
   function markBatchError(batch, message) {
@@ -622,7 +725,7 @@
     batch.forEach((rec) => {
       if (rec.status === "done") return;
       rec.status = "error";
-      rec.wrap.classList.remove("tc-is-loading");
+      rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
       rec.wrap.classList.add("tc-is-error");
       rec.wrap.textContent = "翻译失败（点击重试）";
       rec.wrap.title = message;
@@ -637,25 +740,52 @@
   }
 
   function observeElement(el, text) {
-    if (!shouldTranslateText(text, state.resolvedDirection)) return;
+    if (!shouldTranslateText(text, state.resolvedDirection)) return null;
     const rec = ensureRecord(el, text, false);
     rec.direction = state.resolvedDirection;
     applyElementPresentation(rec);
-    if (rec.status === "done") return;
+    if (rec.status === "done") return rec;
+    const memKey = `${rec.direction}::${rec.text}`;
+    if (state.pageMemCache.has(memKey)) {
+      completeRecord(rec, state.pageMemCache.get(memKey));
+      return rec;
+    }
     if (state.intersectionObserver) {
       state.intersectionObserver.observe(el);
     } else {
       enqueueRecord(rec, false);
     }
+    return rec;
   }
 
-  function scanAndObserve(root) {
+  function scanAndObserve(root, syncFlushViewport = false) {
     const blocks = collectTranslatableBlocks(root, window);
     if (root === pickContentRoot(document) || root === document.body) {
       state.resolvedDirection = detectPageDirection(blocks, state.settings.direction);
     }
+    const vh = window.innerHeight || 800;
+    let queuedImmediate = 0;
+
     for (const item of blocks) {
-      observeElement(item.el, item.text);
+      const rec = observeElement(item.el, item.text);
+      if (syncFlushViewport && rec && rec.status === "idle") {
+        const rect = item.el.getBoundingClientRect();
+        if (rect.bottom >= -120 && rect.top <= vh + 420) {
+          if (state.intersectionObserver) {
+            state.intersectionObserver.unobserve(item.el);
+          }
+          rec.status = "queued";
+          rec.wrap.classList.remove("tc-is-error", "tc-is-streaming");
+          rec.wrap.classList.add("tc-is-loading");
+          rec.wrap.textContent = "翻译中…";
+          state.queuedIds.add(rec.id);
+          queuedImmediate += 1;
+        }
+      }
+    }
+
+    if (syncFlushViewport && queuedImmediate > 0) {
+      flushNextBatch();
     }
     updateFloatingPill();
   }
@@ -664,6 +794,7 @@
     state.active = true;
     state.pillDismissed = false;
     state.lastError = "";
+    chrome.runtime.sendMessage({ type: "TC_PREWARM_POOL" }).catch(() => {});
 
     if (!state.intersectionObserver) {
       state.intersectionObserver = new IntersectionObserver(
@@ -681,12 +812,13 @@
             }
           }
         },
-        { rootMargin: "450px 0px 750px 0px", threshold: 0.01 }
+        { rootMargin: "350px 0px 850px 0px", threshold: 0.01 }
       );
     }
 
     const root = pickContentRoot(document);
-    scanAndObserve(root);
+    // Synchronously enqueue & flush visible first-screen paragraphs in 0ms!
+    scanAndObserve(root, true);
 
     if (!state.mutationObserver) {
       state.mutationObserver = new MutationObserver((mutations) => {
@@ -701,7 +833,7 @@
                 const txt = extractBlockText(node);
                 if (txt.length >= 2) observeElement(node, txt);
               }
-              scanAndObserve(node);
+              scanAndObserve(node, false);
             }
           }
         }
@@ -723,14 +855,14 @@
       clearTimeout(state.flushTimer);
       state.flushTimer = null;
     }
-    if (state.activePort) {
+    state.activePorts.forEach((p) => {
       try {
-        state.activePort.disconnect();
+        p.disconnect();
       } catch {
         /* ignore */
       }
-      state.activePort = null;
-    }
+    });
+    state.activePorts.clear();
     if (state.intersectionObserver) {
       state.intersectionObserver.disconnect();
       state.intersectionObserver = null;
@@ -744,7 +876,7 @@
       rec.singlePinned = false;
       if (rec.status === "queued" || rec.status === "loading") {
         rec.status = "idle";
-        rec.wrap.classList.remove("tc-is-loading");
+        rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
         rec.wrap.textContent = "";
       }
       if (rec.el.isConnected) {
@@ -805,7 +937,19 @@
     enqueueRecord(rec, true);
   }
 
-  // Hover single-paragraph shortcut: Alt+T
+  // Hover single-paragraph shortcut: Alt+T & rapid-scroll offscreen pruning
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (!state.active || state.scrollPruneTimer) return;
+      state.scrollPruneTimer = setTimeout(() => {
+        state.scrollPruneTimer = null;
+        pruneFarQueuedOnScroll();
+      }, 160);
+    },
+    { passive: true }
+  );
+
   document.addEventListener(
     "mousemove",
     (e) => {
@@ -861,6 +1005,7 @@
           rec.el.removeAttribute("data-tc-mode");
         });
         state.elementsById.clear();
+        state.pageMemCache.clear();
         state.idByElement = new WeakMap();
         startPageTranslation();
       } else {
