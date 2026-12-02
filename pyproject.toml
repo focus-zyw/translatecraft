@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "translatecraft"
+version = "0.3.1"
+description = "Fast bidirectional ZH<->EN desktop Ghost HUD, Web Workbench, and immersive bilingual webpage extension backed by Antigravity CLI"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "Pillow>=10.0.0",
+]
+
+[project.scripts]
+translatecraft = "translatecraft.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["translatecraft*"]
+
+[tool.setuptools.package-data]
+translatecraft = ["static/*"]

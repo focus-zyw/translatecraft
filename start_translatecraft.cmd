@@ -1,7 +1,21 @@
 @echo off
+chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
-if exist "C:\Users\focus\AppData\Local\Programs\Python\Python313\pythonw.exe" (
-    start "" "C:\Users\focus\AppData\Local\Programs\Python\Python313\pythonw.exe" -m translatecraft
-) else (
-    start "" pythonw.exe -m translatecraft
+if exist "%~dp0.venv\Scripts\pythonw.exe" (
+    start "" "%~dp0.venv\Scripts\pythonw.exe" -m translatecraft
+    exit /b 0
 )
+where pyw >nul 2>&1
+if %ERRORLEVEL%==0 (
+    start "" pyw -3 -m translatecraft
+    exit /b 0
+)
+where pythonw >nul 2>&1
+if %ERRORLEVEL%==0 (
+    start "" pythonw -m translatecraft
+    exit /b 0
+)
+echo [TranslateCraft] 未检测到 Python，请先安装 Python 3.10+ 并运行 setup.cmd。
+pause
+exit /b 1

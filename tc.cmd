@@ -1,12 +1,19 @@
 @echo off
 setlocal
 set "APP_DIR=%~dp0"
-pushd "%APP_DIR%"
-if exist "C:\Users\focus\AppData\Local\Programs\Python\Python313\python.exe" (
-    "C:\Users\focus\AppData\Local\Programs\Python\Python313\python.exe" -m translatecraft %*
+if "%PYTHONPATH%"=="" (
+    set "PYTHONPATH=%APP_DIR%"
 ) else (
-    python -m translatecraft %*
+    set "PYTHONPATH=%APP_DIR%;%PYTHONPATH%"
 )
-set "EXIT_CODE=%ERRORLEVEL%"
-popd
-exit /b %EXIT_CODE%
+if exist "%APP_DIR%.venv\Scripts\python.exe" (
+    "%APP_DIR%.venv\Scripts\python.exe" -m translatecraft %*
+    exit /b %ERRORLEVEL%
+)
+where py >nul 2>&1
+if %ERRORLEVEL%==0 (
+    py -3 -m translatecraft %*
+    exit /b %ERRORLEVEL%
+)
+python -m translatecraft %*
+exit /b %ERRORLEVEL%
