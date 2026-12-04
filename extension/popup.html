@@ -78,21 +78,28 @@
     </section>
 
     <section class="footer-card" aria-label="本机守护进程与工作台">
-      <div class="port-row">
-        <label for="port-input" class="control-label">本地端口</label>
-        <div class="port-controls">
-          <input id="port-input" type="number" min="1024" max="65535" value="18765" class="port-input">
-          <button id="save-port-btn" type="button" class="btn-subtle">保存</button>
-        </div>
-      </div>
-
       <div class="footer-actions">
         <button id="open-workbench-btn" type="button" class="btn-subtle btn-full">
           打开 TranslateCraft 桌面工作台
         </button>
       </div>
+
+      <details id="port-details" class="port-details">
+        <summary class="port-summary">
+          <span>本地服务端口</span>
+          <span id="port-badge" class="port-badge">127.0.0.1:18765</span>
+        </summary>
+        <div class="port-row">
+          <label for="port-input" class="control-label">端口号</label>
+          <div class="port-controls">
+            <input id="port-input" type="number" min="1024" max="65535" value="18765" class="port-input">
+            <button id="save-port-btn" type="button" class="btn-subtle">保存</button>
+          </div>
+        </div>
+      </details>
+
       <p class="hint-line">
-        桌面划词精修仍按 <kbd>Alt+Q</kbd> · 共用术语锁与 SQLite 本地缓存
+        桌面划词精修按 <kbd>Alt+Q</kbd> · 共用术语锁与本地缓存
       </p>
     </section>
   </main>

@@ -198,11 +198,80 @@ def render_icon(
         draw.line([p(0.22, 0.78), p(0.72, 0.28)], fill=rgba, width=lw + scale)
         draw.line([p(0.64, 0.20), p(0.80, 0.36)], fill=rgba, width=lw)
         draw.line([p(0.18, 0.82), p(0.34, 0.82)], fill=rgba, width=lw)
+    elif name == "refresh":
+        draw.arc([p(0.18, 0.18), p(0.82, 0.82)], start=35, end=330, fill=rgba, width=lw)
+        draw.line([p(0.64, 0.16), p(0.84, 0.18), p(0.82, 0.38)], fill=rgba, width=lw, joint="curve")
 
     downsampled = img.resize((size, size), Image.Resampling.LANCZOS)
     photo = ImageTk.PhotoImage(downsampled, master=widget.winfo_toplevel())
     cache[key] = photo
     return photo
+
+
+class HudTooltip:
+    """Lightweight delayed hover tooltip for frameless dark Tk HUD controls."""
+
+    def __init__(self, widget: tk.Misc, text: str, delay_ms: int = 420) -> None:
+        self._widget = widget
+        self._text = text
+        self._delay_ms = delay_ms
+        self._after_id: str | None = None
+        self._win: tk.Toplevel | None = None
+
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+        widget.bind("<FocusOut>", self.hide, add="+")
+        widget.bind("<Destroy>", self.hide, add="+")
+
+    def _schedule(self, _event: tk.Event | None = None) -> None:
+        self.hide()
+        if not self._text:
+            return
+        try:
+            self._after_id = self._widget.after(self._delay_ms, self._show)
+        except tk.TclError:
+            self._after_id = None
+
+    def _show(self) -> None:
+        self._after_id = None
+        try:
+            if not self._widget.winfo_exists() or not self._widget.winfo_viewable():
+                return
+            x = self._widget.winfo_rootx()
+            y = self._widget.winfo_rooty() + self._widget.winfo_height() + 6
+            win = tk.Toplevel(self._widget)
+            win.overrideredirect(True)
+            win.attributes("-topmost", True)
+            win.configure(bg=BORDER_CONTROL)
+            lbl = tk.Label(
+                win,
+                text=self._text,
+                bg=BG_ELEVATED,
+                fg=INK_PRIMARY,
+                font=("Microsoft YaHei UI", 8),
+                padx=8,
+                pady=4,
+            )
+            lbl.pack(padx=1, pady=1)
+            win.geometry(f"+{x}+{y}")
+            self._win = win
+        except tk.TclError:
+            self._win = None
+
+    def hide(self, _event: tk.Event | None = None) -> None:
+        if self._after_id is not None:
+            try:
+                self._widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        if self._win is not None:
+            try:
+                self._win.destroy()
+            except tk.TclError:
+                pass
+            self._win = None
 
 
 class HudPillButton(tk.Canvas):
@@ -229,6 +298,7 @@ class HudPillButton(tk.Canvas):
         pad_x: int = 10,
         min_height: int = 28,
         min_width: int = 28,
+        tooltip: str = "",
     ) -> None:
         self._text = text
         self._command = command
@@ -271,6 +341,7 @@ class HudPillButton(tk.Canvas):
         self.bind("<FocusOut>", self._on_focus_out)
         self.bind("<Return>", self._on_key_activate)
         self.bind("<space>", self._on_key_activate)
+        self._tooltip = HudTooltip(self, tooltip) if tooltip else None
 
     def _measure_size(self) -> tuple[int, int]:
         tk_font = self._font if isinstance(self._font, tkfont.Font) else tkfont.Font(font=self._font)
@@ -407,6 +478,7 @@ class HudIconButton(HudPillButton):
         active: bool = False,
         active_fill: str = BG_ELEVATED,
         active_fg: str = SIGNAL_G1,
+        tooltip: str = "",
     ) -> None:
         super().__init__(
             master,
@@ -426,4 +498,5 @@ class HudIconButton(HudPillButton):
             pad_x=6,
             min_height=28,
             min_width=28,
+            tooltip=tooltip,
         )

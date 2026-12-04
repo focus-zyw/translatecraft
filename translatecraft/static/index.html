@@ -16,11 +16,11 @@
         <span class="brand-mark" aria-hidden="true">TC</span>
         <div class="brand-titles">
           <h1>TranslateCraft</h1>
-          <p class="brand-sub">双语研发互译台 · Antigravity CLI</p>
+          <p class="brand-sub">双语研发互译台 · Codex CLI</p>
         </div>
       </div>
 
-      <div class="gear-shifter" role="group" aria-label="翻译档位切换">
+      <div class="gear-shifter" role="group" aria-label="翻译档位切换（Alt+G）" title="在 1 档极速直译与 2 档三版精修之间切换 (Alt+G)">
         <button id="gear1-btn" type="button" class="gear-btn is-active" aria-pressed="true" data-gear="1">
           <span class="gear-index" aria-hidden="true">1</span>
           <span>极速直译</span>
@@ -28,8 +28,8 @@
         <button id="gear2-btn" type="button" class="gear-btn" aria-pressed="false" data-gear="2">
           <span class="gear-index" aria-hidden="true">2</span>
           <span>三版精修</span>
-          <kbd>Alt+G</kbd>
         </button>
+        <kbd class="shifter-kbd" aria-hidden="true">Alt+G</kbd>
       </div>
 
       <div class="daemon-cluster">
@@ -91,9 +91,13 @@
         <div class="sheet-footer">
           <span id="char-counter" class="telemetry-text" aria-live="off">0 字 · 0 行</span>
           <div class="submit-group">
+            <button id="cancel-btn" type="button" class="btn-subtle btn-cancel" hidden aria-label="中止当前互译请求 (Esc)">
+              <span>停止</span>
+              <kbd>Esc</kbd>
+            </button>
             <button id="submit-btn" type="button" class="btn-primary">
               <span id="submit-label">开始互译</span>
-              <kbd class="kbd-on-accent">Ctrl+↵</kbd>
+              <kbd class="kbd-on-accent">Ctrl+Enter</kbd>
             </button>
           </div>
         </div>
@@ -110,6 +114,7 @@
               <button id="view-raw-btn" type="button" class="view-btn" aria-pressed="false" title="切换 Markdown 源码 (Alt+M)">源码</button>
             </div>
             <button id="regenerate-btn" type="button" class="btn-ghost" disabled aria-label="跳过缓存强制重新翻译" title="跳过缓存重译 (Ctrl+Shift+R)">重译</button>
+            <button id="swap-io-btn" type="button" class="btn-ghost" disabled aria-label="将译文回填到原文框并反转方向" title="将译文回填为原文并反向互译 (Ctrl+Shift+S)">回填互译</button>
             <button id="export-md-btn" type="button" class="btn-ghost" disabled aria-label="导出译文为 Markdown 文件">导出 .md</button>
             <button id="copy-primary-btn" type="button" class="btn-subtle" disabled>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
@@ -128,11 +133,12 @@
           <div id="empty-state" class="empty-state">
             <p class="empty-lead">输入文本或 Markdown 文档后按 <kbd>Ctrl+Enter</kbd>，也可拖入本地 <code>.md</code> 文件直接双语对照渲染。</p>
             <ul class="shortcut-matrix">
-              <li><kbd>Alt+G</kbd><span>在 1 档极速直译与 2 档三版精修之间换挡</span></li>
-              <li><kbd>Alt+M</kbd><span>在 Markdown 渲染视图与原始源码之间一键切换</span></li>
-              <li><kbd>Alt+D</kbd><span>一键反转中英方向并立即重译</span></li>
-              <li><kbd>Ctrl+Shift+R</kbd><span>跳过本地缓存强制重新翻译当前原文</span></li>
-              <li><kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd><span>在 2 档模式下直接复制对应语气版本的 Markdown</span></li>
+              <li><span class="shortcut-keys"><kbd>Alt+G</kbd></span><span>在 1 档极速直译与 2 档三版精修之间换挡</span></li>
+              <li><span class="shortcut-keys"><kbd>Alt+M</kbd></span><span>在 Markdown 渲染视图与原始源码之间一键切换</span></li>
+              <li><span class="shortcut-keys"><kbd>Alt+D</kbd></span><span>一键反转中英方向并立即重译</span></li>
+              <li><span class="shortcut-keys"><kbd>Ctrl+Shift+R</kbd></span><span>跳过本地缓存强制重新翻译当前原文</span></li>
+              <li><span class="shortcut-keys"><kbd>Ctrl+Shift+S</kbd></span><span>将译文回填到原文框并反向回译验证</span></li>
+              <li><span class="shortcut-keys"><kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd></span><span>在 2 档模式下直接复制对应语气版本的 Markdown</span></li>
             </ul>
           </div>
 
@@ -156,7 +162,7 @@
         </div>
 
         <div class="sheet-footer">
-          <span id="model-telemetry" class="telemetry-text">1档：gemini-4-hydrogen-low</span>
+          <span id="model-telemetry" class="telemetry-text">1档：gpt-6.2-sol</span>
           <button id="upgrade-gear2-btn" type="button" class="btn-brass" hidden>
             <span>升 2 档三版精修</span>
             <kbd class="kbd-on-brass">Alt+G</kbd>
@@ -204,9 +210,15 @@
             运行设置
           </button>
         </div>
-        <span id="shelf-hint" class="shelf-hint">改动直接写入 glossary.json，悬浮窗与工作台即时同步</span>
+        <div class="shelf-head-right">
+          <span id="shelf-hint" class="shelf-hint">改动直接写入 glossary.json，悬浮窗与工作台即时同步</span>
+          <button id="toggle-shelf-btn" type="button" class="btn-ghost shelf-toggle-btn" aria-expanded="true" aria-controls="shelf-body">
+            收起面板
+          </button>
+        </div>
       </div>
 
+      <div id="shelf-body" class="shelf-body">
       <div id="panel-glossary" role="tabpanel" aria-labelledby="tab-glossary" class="tab-panel">
         <form id="glossary-form" class="glossary-form">
           <div class="field-group">
@@ -232,7 +244,7 @@
               <form id="dnt-form" class="dnt-form">
                 <label for="dnt-input" class="sr-only">新增免译专有名词</label>
                 <input id="dnt-input" type="text" placeholder="新增免译词，回车保存" autocomplete="off">
-                <button type="submit" class="btn-ghost">加入</button>
+                <button type="submit" class="btn-subtle btn-form-add">加入</button>
               </form>
             </div>
           </div>
@@ -273,11 +285,11 @@
             </div>
             <div class="field-group">
               <label for="set-g1-model">1 档极速模型</label>
-              <input id="set-g1-model" name="gear1_model" type="text" value="gemini-4-hydrogen-low" autocomplete="off">
+              <input id="set-g1-model" name="gear1_model" type="text" value="gpt-6.2-sol" autocomplete="off">
             </div>
             <div class="field-group">
               <label for="set-g2-model">2 档精修模型</label>
-              <input id="set-g2-model" name="gear2_model" type="text" value="gemini-4-carbon-high" autocomplete="off">
+              <input id="set-g2-model" name="gear2_model" type="text" value="gpt-6.2-sol" autocomplete="off">
             </div>
           </div>
           <div class="settings-footer-row">
@@ -292,16 +304,18 @@
               </label>
             </div>
             <div class="settings-submit-wrap">
+              <span id="settings-dirty-badge" class="dirty-badge" hidden>有未保存更改</span>
               <span class="telemetry-text">模型修改立即热切换；全局热键修改在重启托盘进程后生效</span>
               <button id="save-settings-btn" type="submit" class="btn-primary">保存设置</button>
             </div>
           </div>
         </form>
       </div>
+      </div>
     </section>
 
     <footer class="app-footer">
-      <span>本机环回服务（127.0.0.1），零第三方 API Key · 支持 Markdown 无损翻译与安全渲染</span>
+      <span>本机环回服务（127.0.0.1），沿用本机 Codex 登录 · 支持 Markdown 无损翻译与安全渲染</span>
       <span id="hotkey-summary">桌面全局热键：Alt+Q 选中即译 · Alt+Shift+Q 输入互译</span>
     </footer>
   </div>

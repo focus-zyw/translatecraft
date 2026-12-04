@@ -43,6 +43,15 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
+::selection {
+  background: rgba(76, 194, 255, 0.28);
+  color: var(--ink-primary);
+}
+
 html {
   background-color: var(--bg-housing);
   color: var(--ink-primary);
@@ -50,6 +59,7 @@ html {
   font-size: 16px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  scrollbar-color: var(--border-control) var(--bg-housing);
 }
 
 body {
@@ -100,6 +110,7 @@ input,
 textarea {
   font-family: inherit;
   color: inherit;
+  caret-color: var(--signal-g1);
 }
 
 button {
@@ -127,8 +138,8 @@ kbd {
   color: var(--ink-secondary);
   background: var(--bg-housing);
   border: 1px solid var(--border-control);
-  border-bottom-width: 2px;
   border-radius: 5px;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .kbd-on-accent {
@@ -187,9 +198,9 @@ kbd {
 
 .brand-titles h1 {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: 1.25rem;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   line-height: 1.2;
 }
 
@@ -202,12 +213,17 @@ kbd {
 /* Tactile Gear Shifter (Hero Instrument) */
 .gear-shifter {
   display: inline-flex;
+  align-items: center;
   padding: 4px;
   gap: 4px;
   background: var(--bg-sheet);
   border: 1px solid var(--border-control);
   border-radius: 10px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.shifter-kbd {
+  margin: 0 5px 0 3px;
 }
 
 .gear-btn {
@@ -356,6 +372,28 @@ kbd {
   background: var(--bg-hover);
 }
 
+.submit-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-cancel {
+  border-color: var(--status-err);
+  color: var(--status-err);
+}
+
+.btn-cancel:hover:not(:disabled) {
+  background: #2b151a;
+}
+
+.btn-ghost.is-danger-confirm {
+  background: #2b151a;
+  border-color: var(--status-err);
+  color: var(--status-err);
+  font-weight: 600;
+}
+
 .btn-direction {
   display: inline-flex;
   align-items: center;
@@ -432,9 +470,26 @@ kbd {
 }
 
 .composer-wrap {
+  position: relative;
   padding: 14px 16px 8px;
   flex: 1;
   display: flex;
+}
+
+.sheet.is-dragover .composer-wrap::after {
+  content: "释放鼠标以导入 .md / .txt 文档";
+  position: absolute;
+  inset: 14px 16px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(13, 16, 23, 0.88);
+  border: 1.5px dashed var(--signal-g1);
+  border-radius: var(--radius-control);
+  color: var(--signal-g1);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  pointer-events: none;
 }
 
 .source-textarea {
@@ -553,11 +608,62 @@ kbd {
 
 .shortcut-matrix li {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 10px;
   font-size: 0.875rem;
   color: var(--ink-subtle);
+}
+
+.shortcut-keys {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 1px;
+}
+
+.shortcut-matrix li > span:last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.5;
+}
+
+/* Loading Skeleton (Operate mode: skeleton instead of spinner) */
+.skeleton-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.skeleton-line {
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--bg-elevated) 0%, var(--bg-hover) 50%, var(--bg-elevated) 100%);
+  background-size: 200% 100%;
+  animation: tc-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+.skeleton-line:nth-child(1) {
+  width: 88%;
+}
+
+.skeleton-line:nth-child(2) {
+  width: 72%;
+}
+
+.skeleton-line:nth-child(3) {
+  width: 54%;
+}
+
+@keyframes tc-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 
 .editorial-prose {
@@ -959,18 +1065,17 @@ kbd {
 .variant-card {
   position: relative;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--signal-g1);
+  border: 1px solid color-mix(in srgb, var(--signal-g1) 42%, var(--border-subtle));
   border-radius: var(--radius-control);
   padding: 12px 14px;
 }
 
 .variant-card[data-index="2"] {
-  border-left-color: var(--status-ok);
+  border-color: color-mix(in srgb, var(--status-ok) 42%, var(--border-subtle));
 }
 
 .variant-card[data-index="3"] {
-  border-left-color: var(--signal-g2);
+  border-color: color-mix(in srgb, var(--signal-g2) 45%, var(--border-subtle));
 }
 
 .variant-head {
@@ -1005,8 +1110,7 @@ kbd {
 
 .editorial-note {
   background: #111621;
-  border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--border-control);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-control);
   padding: 11px 14px;
 }
@@ -1036,9 +1140,38 @@ kbd {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.shelf.is-collapsed {
+  padding-bottom: 12px;
+}
+
+.shelf.is-collapsed .shelf-head {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.shelf.is-collapsed .shelf-hint {
+  display: none;
+}
+
+.shelf-head-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.shelf-toggle-btn {
+  white-space: nowrap;
+}
+
 .tablist {
   display: flex;
+  flex-wrap: nowrap;
   gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .tab-btn {
@@ -1050,6 +1183,8 @@ kbd {
   font-weight: 600;
   color: var(--ink-secondary);
   border: 1px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tab-btn:hover {
@@ -1173,8 +1308,9 @@ kbd {
 
 .dnt-form {
   display: flex;
+  align-items: center;
   gap: 8px;
-  max-width: 320px;
+  max-width: 360px;
 }
 
 .dnt-form input {
@@ -1249,9 +1385,10 @@ kbd {
 
 .history-actions {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  flex-direction: row;
+  align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .history-icon-btn {
@@ -1357,6 +1494,18 @@ kbd {
   gap: 12px;
 }
 
+.dirty-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: rgba(247, 185, 85, 0.14);
+  border: 1px solid var(--signal-g2);
+  color: var(--signal-g2);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
 .toast.is-error {
   border-color: var(--status-err);
   color: var(--status-err);
@@ -1400,6 +1549,20 @@ kbd {
 
   .sheet {
     min-height: 280px;
+  }
+
+  .shelf-head-right {
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+
+  .history-row {
+    flex-direction: column;
+  }
+
+  .history-actions {
+    justify-content: flex-end;
   }
 }
 

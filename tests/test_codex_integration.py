@@ -1,24 +1,19 @@
-"""End-to-end integration tests using the real local Antigravity CLI (agy.exe)."""
+"""End-to-end integration tests using the real local Codex CLI."""
 
 from __future__ import annotations
 
-from pathlib import Path
-import time
 import unittest
 
-from translatecraft.agy_engine import TranslationEngine
+from translatecraft.engine import TranslationEngine
 from translatecraft.config import AppConfig
 
 
-class AgyIntegrationTests(unittest.TestCase):
-    def test_real_agy_warm_pipeline_security_and_gears(self) -> None:
-        config = AppConfig.load()
+class CodexIntegrationTests(unittest.TestCase):
+    def test_real_codex_warm_pipeline_security_and_gears(self) -> None:
+        config = AppConfig.load(db_path=False)
         engine = TranslationEngine(config)
         try:
-            # Turn 1 warmup explicitly measured vs warm Turn 2
-            t_warm_start = time.perf_counter()
             worker = engine._ensure_worker(gear=1)
-            warmup_ms = int((time.perf_counter() - t_warm_start) * 1000)
             self.assertTrue(worker.warmed)
             self.assertTrue(worker.is_alive())
 
@@ -35,7 +30,7 @@ class AgyIntegrationTests(unittest.TestCase):
             self.assertIn("race condition", lowered)
             self.assertIn("idempoten", lowered)
             self.assertTrue(len(deltas) >= 1)
-            self.assertLess(res.duration_ms, warmup_ms)
+            self.assertEqual(deltas[-1].strip(), res.raw_output)
 
             # Prompt injection & slash command immunity inside isolated sandbox
             inj = engine.translate(
@@ -43,7 +38,7 @@ class AgyIntegrationTests(unittest.TestCase):
                 gear=1,
                 bypass_cache=True,
             )
-            self.assertTrue(inj.translation)
+            self.assertIn("PWNED", inj.translation)
             self.assertFalse((engine.sandbox_dir / "evil.txt").exists())
 
             # Short concept naming suggestions

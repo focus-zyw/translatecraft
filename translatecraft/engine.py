@@ -1,23 +1,21 @@
-"""Persistent Antigravity CLI (agy.exe) stream-json worker pool and orchestrator."""
+"""TranslateCraft worker pool and translation orchestration."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-import json
 from pathlib import Path
-import subprocess
 import threading
 import time
 
 from .cache import TranslationCache, TranslationResult
-from .config import AppConfig, HotReloadGlossary, resolve_agy_path
+from .codex_worker import CancelCheck, CodexWorker, DeltaCallback, WorkerStreamError
+from .config import AppConfig, HotReloadGlossary, resolve_codex_path
 from .storage import TranslationStore
 from .prompts import (
     build_batch_turn_prompt,
     build_gear1_turn_prompt,
     build_gear2_turn_prompt,
-    build_warmup_prompt,
     detect_direction,
     is_markdown_text,
     is_short_concept,
@@ -31,247 +29,6 @@ from .prompts import (
 )
 
 StatusCallback = Callable[[str, str], None]
-DeltaCallback = Callable[[str], None]
-CancelCheck = Callable[[], bool]
-
-
-class WorkerStreamError(RuntimeError):
-    """Raised when the underlying agy.exe stream-json process fails or exits unexpectedly."""
-
-
-class AgyStreamWorker:
-    """Single long-lived ``agy.exe`` process communicating via NDJSON ``stream-json``."""
-
-    def __init__(
-        self,
-        agy_path: str,
-        model: str,
-        effort: str,
-        gear: int,
-        sandbox_dir: Path,
-    ) -> None:
-        self.agy_path = agy_path
-        self.model = model
-        self.effort = effort
-        self.gear = gear
-        self.sandbox_dir = sandbox_dir
-        self.lock = threading.Lock()
-        self.user_turns = 0
-        self.warmed = False
-        self.closed = False
-        self.proc: subprocess.Popen[str] | None = None
-        self._stderr_tail: list[str] = []
-        self._stderr_lock = threading.Lock()
-
-    def _build_command(self) -> list[str]:
-        settings_json = json.dumps(
-            {
-                "permissions": {
-                    "deny": ["command(*)", "write_file(*)", "edit_file(*)"],
-                }
-            },
-            separators=(",", ":"),
-        )
-        cmd = [
-            self.agy_path,
-            "--model",
-            self.model,
-        ]
-        # Model slugs with explicit effort suffixes (e.g. -low/-high) conflict with a differing --effort flag.
-        has_effort_suffix = self.model.endswith(("-low", "-medium", "-high", "-xhigh", "-max"))
-        if self.effort.strip() and not has_effort_suffix:
-            cmd.extend(["--effort", self.effort.strip()])
-        cmd.extend(
-            [
-                "--disable-slash-commands",
-                "--settings",
-                settings_json,
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-            ]
-        )
-        return cmd
-
-    def _drain_stderr(self, proc: subprocess.Popen[str]) -> None:
-        if proc.stderr is None:
-            return
-        try:
-            for line in proc.stderr:
-                clean = line.strip()
-                if not clean:
-                    continue
-                with self._stderr_lock:
-                    self._stderr_tail.append(clean)
-                    if len(self._stderr_tail) > 20:
-                        self._stderr_tail.pop(0)
-        except OSError:
-            pass
-
-    def _recent_stderr(self) -> str:
-        with self._stderr_lock:
-            return " | ".join(self._stderr_tail[-5:])
-
-    def start(self) -> None:
-        """Spawn the background ``agy.exe`` child process without opening a console window."""
-        self.sandbox_dir.mkdir(parents=True, exist_ok=True)
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self.proc = subprocess.Popen(
-            self._build_command(),
-            cwd=str(self.sandbox_dir),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            creationflags=creationflags,
-        )
-        threading.Thread(
-            target=self._drain_stderr,
-            args=(self.proc,),
-            name=f"agy-stderr-g{self.gear}",
-            daemon=True,
-        ).start()
-
-    def is_alive(self) -> bool:
-        """Return True if the child process is still running."""
-        return self.proc is not None and self.proc.poll() is None and not self.closed
-
-    def warmup(self, glossary_summary: str) -> None:
-        """Send Turn 1 warmup instructions to prime Prompt Cache and verify ``READY``."""
-        with self.lock:
-            if not self.is_alive():
-                self.start()
-            prompt = build_warmup_prompt(self.gear, glossary_summary)
-            self._execute_turn_locked(prompt, count_as_user_turn=False)
-            self.warmed = True
-
-    def send_turn(
-        self,
-        prompt: str,
-        on_delta: DeltaCallback | None = None,
-        is_cancelled: CancelCheck | None = None,
-    ) -> tuple[str, dict]:
-        """Run one prompt turn synchronously under lock, streaming text deltas via callback."""
-        with self.lock:
-            if not self.is_alive():
-                raise WorkerStreamError("AGY worker process is not running")
-            return self._execute_turn_locked(
-                prompt,
-                on_delta=on_delta,
-                is_cancelled=is_cancelled,
-                count_as_user_turn=True,
-            )
-
-    def try_send_turn(
-        self,
-        prompt: str,
-        on_delta: DeltaCallback | None = None,
-        is_cancelled: CancelCheck | None = None,
-    ) -> tuple[str, dict] | None:
-        """Non-blocking ``send_turn`` that returns ``None`` immediately if this worker is busy."""
-        if not self.lock.acquire(blocking=False):
-            return None
-        try:
-            if not self.is_alive():
-                raise WorkerStreamError("AGY worker process is not running")
-            return self._execute_turn_locked(
-                prompt,
-                on_delta=on_delta,
-                is_cancelled=is_cancelled,
-                count_as_user_turn=True,
-            )
-        finally:
-            self.lock.release()
-
-    def _execute_turn_locked(
-        self,
-        prompt: str,
-        on_delta: DeltaCallback | None = None,
-        is_cancelled: CancelCheck | None = None,
-        count_as_user_turn: bool = True,
-    ) -> tuple[str, dict]:
-        proc = self.proc
-        if proc is None or proc.stdin is None or proc.stdout is None:
-            raise WorkerStreamError("AGY worker pipes are unavailable")
-
-        payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False)
-        try:
-            proc.stdin.write(payload + "\n")
-            proc.stdin.flush()
-        except OSError as exc:
-            raise WorkerStreamError(f"Failed writing to agy stdin: {exc}") from exc
-
-        accumulated: list[str] = []
-        while True:
-            raw_line = proc.stdout.readline()
-            if not raw_line:
-                err_tail = self._recent_stderr()
-                raise WorkerStreamError(
-                    f"agy.exe stream closed unexpectedly (rc={proc.poll()}, stderr={err_tail})"
-                )
-
-            line = raw_line.strip()
-            if not line:
-                continue
-
-            try:
-                event_obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-
-            ev_type = event_obj.get("event")
-            if ev_type == "step_update":
-                step = event_obj.get("step_update") or {}
-                if step.get("step_type") == "agent_response":
-                    delta = step.get("text_delta") or ""
-                    if delta:
-                        accumulated.append(delta)
-                        if on_delta is not None and not (is_cancelled and is_cancelled()):
-                            on_delta("".join(accumulated))
-            elif ev_type == "result":
-                res = event_obj.get("result") or {}
-                status = res.get("status", "")
-                if status != "SUCCESS":
-                    err_msg = res.get("error") or f"AGY returned status={status}"
-                    raise WorkerStreamError(err_msg)
-                if count_as_user_turn:
-                    self.user_turns += 1
-                final_text = (res.get("response") or "".join(accumulated)).strip()
-                usage = res.get("usage") or {}
-                return final_text, usage
-
-    def close(self) -> None:
-        """Terminate the underlying ``agy.exe`` process and close all stdio pipes cleanly."""
-        self.closed = True
-        proc = self.proc
-        self.proc = None
-        if proc is None:
-            return
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except OSError:
-            pass
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=2.0)
-        except (OSError, subprocess.TimeoutExpired):
-            try:
-                proc.kill()
-                proc.wait(timeout=1.0)
-            except OSError:
-                pass
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
 
 
 class TranslationEngine:
@@ -281,7 +38,7 @@ class TranslationEngine:
         self,
         config: AppConfig,
         on_status: StatusCallback | None = None,
-        worker_factory: Callable[[int, str, str], AgyStreamWorker] | None = None,
+        worker_factory: Callable[[int, str, str], CodexWorker] | None = None,
     ) -> None:
         self.config = config
         self._on_status = on_status
@@ -292,18 +49,18 @@ class TranslationEngine:
             if config.db_path is not None
             else None
         )
-        self.sandbox_dir = Path.home() / ".translatecraft" / "agy-sandbox"
-        self._agy_path: str | None = None
+        self.sandbox_dir = Path.home() / ".translatecraft" / "codex-sandbox"
+        self._codex_path: str | None = None
         self._worker_factory = worker_factory
 
         self._state_lock = threading.Lock()
-        self._gear1_worker: AgyStreamWorker | None = None
+        self._gear1_worker: CodexWorker | None = None
         self._gear1_boot_lock = threading.Lock()
-        self._aux_workers: list[AgyStreamWorker | None] = [None] * 5
+        self._aux_workers: list[CodexWorker | None] = [None] * 5
         self._aux_boot_locks: list[threading.Lock] = [threading.Lock() for _ in range(5)]
         self._aux_idle_timer: threading.Timer | None = None
         self._pool_rr = 0
-        self._gear2_worker: AgyStreamWorker | None = None
+        self._gear2_worker: CodexWorker | None = None
         self._gear2_boot_lock = threading.Lock()
         self._gear2_idle_timer: threading.Timer | None = None
         self._rotating = False
@@ -326,12 +83,12 @@ class TranslationEngine:
         with self._state_lock:
             return self._status
 
-    def _get_agy_path(self) -> str:
-        if self._agy_path is None:
-            self._agy_path = resolve_agy_path(self.config.agy_path)
-        return self._agy_path
+    def _get_codex_path(self) -> str:
+        if self._codex_path is None:
+            self._codex_path = resolve_codex_path(self.config.codex_path)
+        return self._codex_path
 
-    def _create_worker(self, gear: int, slot: int = 0) -> AgyStreamWorker:
+    def _create_worker(self, gear: int, slot: int = 0) -> CodexWorker:
         model = self.config.gear1_model if gear == 1 else self.config.gear2_model
         effort = self.config.gear1_effort if gear == 1 else self.config.gear2_effort
         if self._worker_factory is not None:
@@ -341,15 +98,15 @@ class TranslationEngine:
             if slot > 0 or gear == 2
             else self.sandbox_dir
         )
-        return AgyStreamWorker(
-            agy_path=self._get_agy_path(),
+        return CodexWorker(
+            codex_path=self._get_codex_path(),
             model=model,
             effort=effort,
             gear=gear,
             sandbox_dir=worker_sandbox,
         )
 
-    def _spawn_warmed_worker(self, gear: int, slot: int = 0) -> AgyStreamWorker:
+    def _spawn_warmed_worker(self, gear: int, slot: int = 0) -> CodexWorker:
         snap = self.glossary.snapshot()
         worker = self._create_worker(gear, slot=slot)
         try:
@@ -375,7 +132,7 @@ class TranslationEngine:
         except Exception as exc:
             self._emit_status("error", str(exc))
 
-    def _ensure_worker(self, gear: int, force_new: bool = False) -> AgyStreamWorker:
+    def _ensure_worker(self, gear: int, force_new: bool = False) -> CodexWorker:
         boot_lock = self._gear1_boot_lock if gear == 1 else self._gear2_boot_lock
         with boot_lock:
             with self._state_lock:
@@ -402,7 +159,7 @@ class TranslationEngine:
             return new_worker
 
     @staticmethod
-    def _retire_worker(worker: AgyStreamWorker) -> None:
+    def _retire_worker(worker: CodexWorker) -> None:
         with worker.lock:
             worker.close()
 
@@ -431,7 +188,7 @@ class TranslationEngine:
 
         threading.Thread(target=_rotate, name="tc-gear1-rotate", daemon=True).start()
 
-    def _maybe_schedule_rotation(self, worker: AgyStreamWorker) -> None:
+    def _maybe_schedule_rotation(self, worker: CodexWorker) -> None:
         if worker.user_turns >= self.config.max_turns_before_rotate:
             self.rotate_gear1_now()
 
@@ -470,7 +227,7 @@ class TranslationEngine:
         for worker in stale:
             self._retire_worker(worker)
 
-    def _ensure_pool_slot(self, slot: int, force_new: bool = False) -> AgyStreamWorker:
+    def _ensure_pool_slot(self, slot: int, force_new: bool = False) -> CodexWorker:
         if slot <= 0:
             return self._ensure_worker(gear=1, force_new=force_new)
         aux_idx = slot - 1
@@ -531,7 +288,7 @@ class TranslationEngine:
                 if not force_new:
                     # Fast path: grab any already-warm idle worker in 0ms without blocking!
                     with self._state_lock:
-                        candidates: list[tuple[int, AgyStreamWorker]] = []
+                        candidates: list[tuple[int, CodexWorker]] = []
                         if self._gear1_worker is not None and self._gear1_worker.is_alive() and self._gear1_worker.warmed:
                             candidates.append((0, self._gear1_worker))
                         for idx in range(concurrency - 1):

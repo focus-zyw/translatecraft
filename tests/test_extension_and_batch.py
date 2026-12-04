@@ -12,7 +12,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from translatecraft.agy_engine import TranslationEngine
+from translatecraft.engine import TranslationEngine
 from translatecraft.config import AppConfig, project_root
 from translatecraft.prompts import build_batch_turn_prompt, parse_batch_output, parse_batch_streaming
 from translatecraft.web_server import WorkbenchServer

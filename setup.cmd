@@ -57,12 +57,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [4/4] 正在校验运行环境与 Antigravity CLI ...
+echo [4/4] 正在校验运行环境与 Codex CLI ...
 ".venv\Scripts\python.exe" -c "import PIL, tkinter, translatecraft; print('   Python + Pillow + Tkinter OK (TranslateCraft v' + translatecraft.__version__ + ')')"
-".venv\Scripts\python.exe" -c "from translatecraft.config import resolve_agy_path; print('   Antigravity CLI OK:', resolve_agy_path())" 2>nul
+".venv\Scripts\python.exe" -c "from translatecraft.config import AppConfig, resolve_codex_path; print('   Codex CLI OK:', resolve_codex_path(AppConfig.load(db_path=False).codex_path))" 2>nul
 if errorlevel 1 (
-    echo    [提示] 暂未自动检测到 agy.exe。
-    echo    请先安装并登录 Antigravity CLI，或在 config.json 的 agy_path 字段中填写 agy.exe 的绝对路径。
+    echo    [提示] 暂未自动检测到 codex.exe。
+    echo    请先安装并登录 Codex CLI，或在 config.json 的 codex_path 字段中填写 codex.exe 的绝对路径。
 )
 
 echo.

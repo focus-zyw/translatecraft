@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.request
 
-from .agy_engine import TranslationEngine
+from .engine import TranslationEngine
 from .config import AppConfig
 from .hud_ui import GhostHudApp
 from .ui_kit import (
@@ -252,7 +252,7 @@ def _run_self_test() -> int:
             engine.close()
         print("   GUI + Tray + Hotkey + Web smoke test OK")
 
-        print("4/4 Running real agy.exe Gear 1, Gear 2 & SQLite persistence verification...")
+        print("4/4 Running real Codex CLI Gear 1, Gear 2 & SQLite persistence verification...")
         config2 = AppConfig.load(db_path=selftest_db)
         engine2 = TranslationEngine(config2)
         try:
@@ -374,7 +374,7 @@ def _run_desktop_hud() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="translatecraft",
-        description="TranslateCraft: 极速中英互译桌面悬浮小窗与 Web 工作台 (Powered by Antigravity CLI)",
+        description="TranslateCraft: 极速中英互译桌面悬浮小窗与 Web 工作台 (Powered by Codex CLI)",
     )
     parser.add_argument("text", nargs="*", help="直接传入要翻译的文本（优先复用本机运行中的常驻守护进程）")
     parser.add_argument("--once", metavar="TEXT", help="使用 1 档极速翻译单段文本或 Markdown 并退出")
@@ -389,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         help="指定翻译方向（默认自动识别）",
     )
     parser.add_argument("--web", action="store_true", help="打开独立窗口模式的本地 Web 翻译工作台")
-    parser.add_argument("--self-test", action="store_true", help="运行完整自检（Win32/WCAG/GUI/Web/SQLite/真实 agy 联调）")
+    parser.add_argument("--self-test", action="store_true", help="运行完整自检（Win32/WCAG/GUI/Web/SQLite/真实 Codex CLI 联调）")
 
     args = parser.parse_args(argv)
     out_path = Path(args.output) if args.output else None

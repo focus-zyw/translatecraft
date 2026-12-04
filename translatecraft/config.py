@@ -1,4 +1,4 @@
-"""Configuration, Antigravity CLI path discovery, and hot-reloading glossary."""
+"""Configuration, Codex CLI path discovery, and hot-reloading glossary."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import threading
 
 
@@ -16,17 +17,22 @@ def project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+_DEFAULT_MODEL = "gpt-6.2-sol"
+_DEFAULT_GEAR1_EFFORT = "low"
+_DEFAULT_GEAR2_EFFORT = "medium"
+
+
 @dataclass(slots=True)
 class AppConfig:
     """Runtime configuration loaded from ``config.json``."""
 
-    agy_path: str = ""
+    codex_path: str = ""
     hotkey_selection: str = "Alt+Q"
     hotkey_input: str = "Alt+Shift+Q"
-    gear1_model: str = "gemini-4-hydrogen-low"
-    gear1_effort: str = ""
-    gear2_model: str = "gemini-4-carbon-high"
-    gear2_effort: str = ""
+    gear1_model: str = _DEFAULT_MODEL
+    gear1_effort: str = _DEFAULT_GEAR1_EFFORT
+    gear2_model: str = _DEFAULT_MODEL
+    gear2_effort: str = _DEFAULT_GEAR2_EFFORT
     max_turns_before_rotate: int = 16
     gear2_idle_seconds: int = 600
     batch_concurrency: int = 2
@@ -67,14 +73,20 @@ class AppConfig:
         else:
             resolved_db = Path(db_path)
 
+        legacy_backend = "agy_path" in raw and "codex_path" not in raw
+        gear1_model = str(raw.get("gear1_model") or _DEFAULT_MODEL)
+        gear2_model = str(raw.get("gear2_model") or _DEFAULT_MODEL)
+        migrate_gear1 = legacy_backend or gear1_model.startswith("gemini-")
+        migrate_gear2 = legacy_backend or gear2_model.startswith("gemini-")
+
         return cls(
-            agy_path=str(raw.get("agy_path", "")),
+            codex_path=str(raw.get("codex_path", "")),
             hotkey_selection=str(raw.get("hotkey_selection", "Alt+Q")),
             hotkey_input=str(raw.get("hotkey_input", "Alt+Shift+Q")),
-            gear1_model=str(raw.get("gear1_model", "gemini-4-hydrogen-low")),
-            gear1_effort=str(raw.get("gear1_effort", "")),
-            gear2_model=str(raw.get("gear2_model", "gemini-4-carbon-high")),
-            gear2_effort=str(raw.get("gear2_effort", "")),
+            gear1_model=_DEFAULT_MODEL if migrate_gear1 else gear1_model,
+            gear1_effort=_DEFAULT_GEAR1_EFFORT if migrate_gear1 else str(raw.get("gear1_effort", _DEFAULT_GEAR1_EFFORT)),
+            gear2_model=_DEFAULT_MODEL if migrate_gear2 else gear2_model,
+            gear2_effort=_DEFAULT_GEAR2_EFFORT if migrate_gear2 else str(raw.get("gear2_effort", _DEFAULT_GEAR2_EFFORT)),
             max_turns_before_rotate=max(1, int(raw.get("max_turns_before_rotate", 16))),
             gear2_idle_seconds=max(30, int(raw.get("gear2_idle_seconds", 600))),
             batch_concurrency=max(1, min(4, int(raw.get("batch_concurrency", 2)))),
@@ -115,9 +127,10 @@ class AppConfig:
             except (OSError, json.JSONDecodeError):
                 existing = {}
 
+        existing.pop("agy_path", None)
         existing.update(
             {
-                "agy_path": self.agy_path,
+                "codex_path": self.codex_path,
                 "hotkey_selection": self.hotkey_selection,
                 "hotkey_input": self.hotkey_input,
                 "gear1_model": self.gear1_model,
@@ -138,27 +151,40 @@ class AppConfig:
         return existing
 
 
-def resolve_agy_path(configured_path: str = "") -> str:
-    """Resolve the Antigravity CLI executable path or raise a descriptive error."""
-    candidates: list[Path] = []
-    if configured_path and configured_path.strip():
-        candidates.append(Path(os.path.expandvars(configured_path.strip())).expanduser())
+def resolve_codex_path(configured_path: str = "") -> str:
+    """Find Codex on PATH or in the Windows desktop installation."""
+    if configured_path.strip():
+        path = Path(os.path.expandvars(configured_path.strip())).expanduser()
+        if path.is_file():
+            return str(path.resolve())
+        raise FileNotFoundError(f"config.json 中的 codex_path 无效：{path}")
 
-    for cmd in ("agy", "agy.exe"):
-        found = shutil.which(cmd)
-        if found:
-            candidates.append(Path(found))
+    found = shutil.which("codex.exe") or shutil.which("codex")
+    if found:
+        return str(Path(found).absolute())
 
-    candidates.append(Path.home() / ".gemini" / "bin" / "agy.exe")
+    if os.name == "nt":
+        try:
+            packages = subprocess.run(
+                [
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "Get-AppxPackage -Name OpenAI.Codex | Select-Object -ExpandProperty InstallLocation",
+                ],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=5,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            packages = None
+        if packages is not None and packages.returncode == 0:
+            for location in packages.stdout.splitlines():
+                path = Path(location.strip()) / "app" / "resources" / "codex.exe"
+                if path.is_file():
+                    return str(path)
 
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-
-    raise FileNotFoundError(
-        "未找到 Antigravity CLI (agy.exe)。请确认已安装 agy 或在 config.json 的 agy_path 中指定路径，"
-        f"默认探测路径：{Path.home() / '.gemini' / 'bin' / 'agy.exe'}"
-    )
+    raise FileNotFoundError("未找到 Codex CLI。请安装 Codex，或在 config.json 的 codex_path 中指定路径。")
 
 
 @dataclass(frozen=True, slots=True)

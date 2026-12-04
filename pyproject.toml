@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "translatecraft"
 version = "0.3.1"
-description = "Fast bidirectional ZH<->EN desktop Ghost HUD, Web Workbench, and immersive bilingual webpage extension backed by Antigravity CLI"
+description = "Fast bidirectional ZH<->EN desktop Ghost HUD, Web Workbench, and immersive bilingual webpage extension backed by Codex CLI"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

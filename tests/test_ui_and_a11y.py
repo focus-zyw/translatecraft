@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 
 from translatecraft.__main__ import _translate_via_daemon
-from translatecraft.agy_engine import TranslationEngine
+from translatecraft.engine import TranslationEngine
 from translatecraft.cache import TranslationResult
 from translatecraft.config import AppConfig
 from translatecraft.hud_ui import GhostHudApp
@@ -38,6 +38,7 @@ from translatecraft.ui_kit import (
     STATUS_OK,
     STATUS_WARN,
     contrast_ratio,
+    render_icon,
 )
 from translatecraft.web_server import STATIC_DIR, WorkbenchServer
 
@@ -214,6 +215,11 @@ class UiAndAccessibilityTests(unittest.TestCase):
         for ctrl in inspector.tab_controls:
             self.assertIn(ctrl, inspector.panel_ids)
 
+        self.assertIn("[hidden]", css_text)
+        self.assertIn("display: none !important;", css_text)
+        self.assertIn('id="cancel-btn"', html_text)
+        self.assertIn('id="swap-io-btn"', html_text)
+        self.assertIn('id="toggle-shelf-btn"', html_text)
         self.assertIn(":focus-visible", css_text)
         self.assertIn("prefers-reduced-motion: reduce", css_text)
         self.assertIn("forced-colors: active", css_text)
@@ -553,7 +559,11 @@ console.log('MARKDOWN_JS_OK');
 
             def _exercise() -> None:
                 engine.translate("并发幂等锁")
+                self.assertIsNotNone(render_icon(hud.root, "refresh"))
                 hud._render_result(g1)
+                hud._toggle_pin()
+                self.assertIn("取消固定", str(hud.footer_lbl.cget("text")))
+                hud._toggle_pin()
                 hud._toggle_markdown_view()  # rendered -> raw
                 hud._toggle_markdown_view()  # raw -> rendered
                 hud._render_result(g2)

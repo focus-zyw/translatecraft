@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 import webbrowser
 
 from . import __version__
-from .agy_engine import TranslationEngine
+from .engine import TranslationEngine
 from .config import AppConfig
 from .win32_integration import (
     generate_tray_icon_file,

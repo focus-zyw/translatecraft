@@ -83,11 +83,22 @@ tc-bilingual-block .tc-inline-code {
   border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
 }
 
-/* Loading shimmer state */
+/* Loading state */
 tc-bilingual-block.tc-is-loading {
   font-size: 0.85em;
-  opacity: 0.68;
-  font-style: italic;
+  opacity: 0.72;
+  font-style: normal;
+  animation: tc-loading-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes tc-loading-pulse {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 
 tc-bilingual-block.tc-is-streaming {
@@ -142,6 +153,7 @@ tc-floating-pill.tc-pill {
   gap: 8px;
   padding: 6px 10px 6px 12px;
   border-radius: 999px;
+  overflow: hidden;
   background: #151a24;
   color: #f1f5f9;
   border: 1px solid #647494;
@@ -150,6 +162,17 @@ tc-floating-pill.tc-pill {
   font-size: 12px;
   line-height: 1.3;
   user-select: none;
+}
+
+tc-floating-pill.tc-pill.is-busy::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: var(--tc-progress, 0%);
+  background: #4cc2ff;
+  transition: width 180ms ease;
 }
 
 tc-floating-pill.tc-pill[hidden] {
@@ -196,13 +219,19 @@ tc-floating-pill .tc-pill-btn:hover {
   border-color: #4cc2ff;
 }
 
+tc-floating-pill .tc-pill-btn:focus-visible,
+tc-floating-pill .tc-pill-close:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
+
 tc-floating-pill .tc-pill-close {
   appearance: none;
   border: none;
   background: transparent;
   color: #b0bdd0;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
@@ -217,7 +246,12 @@ tc-floating-pill .tc-pill-close:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  tc-bilingual-block.tc-tx-wrap {
+  tc-bilingual-block.tc-tx-wrap,
+  tc-floating-pill.tc-pill.is-busy::after {
     transition: none;
+  }
+
+  tc-bilingual-block.tc-is-loading {
+    animation: none;
   }
 }

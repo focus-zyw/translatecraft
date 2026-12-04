@@ -502,6 +502,16 @@
     const toggleBtn = pill.querySelectorAll(".tc-pill-btn")[1];
 
     pill.hidden = false;
+    const isBusy = stats.loading > 0 && !state.lastError;
+    if (isBusy) {
+      pill.classList.add("is-busy");
+    } else {
+      pill.classList.remove("is-busy");
+    }
+    if (pill.style && typeof pill.style.setProperty === "function") {
+      const pct = stats.total > 0 ? Math.min(100, Math.round((stats.done / stats.total) * 100)) : 0;
+      pill.style.setProperty("--tc-progress", `${pct}%`);
+    }
     if (state.lastError) {
       dot.className = "tc-pill-dot is-error";
       text.textContent = "守护进程未连接";

@@ -3,7 +3,7 @@
   "name": "TranslateCraft — 沉浸式双语网页翻译",
   "short_name": "TranslateCraft",
   "version": "0.3.1",
-  "description": "由本机 TranslateCraft 守护进程（Antigravity CLI）驱动的沉浸式双语网页翻译：视口懒加载、保护代码块、共享个人术语锁与 SQLite 本地缓存。",
+  "description": "由本机 TranslateCraft 守护进程（Codex CLI）驱动的沉浸式双语网页翻译：视口懒加载、保护代码块、共享个人术语锁与 SQLite 本地缓存。",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

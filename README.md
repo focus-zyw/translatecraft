@@ -1,6 +1,6 @@
 # TranslateCraft (v0.3.1)
 
-基于本机 **Antigravity CLI (`agy.exe`)** 常驻 `stream-json` 热通道的极客中英互译三端工具：**沉浸式双语网页浏览器扩展（Edge / Chrome MV3）** + **Ghost HUD 桌面悬浮小窗** + **本地 Web 翻译工作台 & 守护进程直连 CLI (`tc.cmd`)**，完整支持 **Markdown / GFM 无损翻译与安全渲染**。
+基于本机 **Codex CLI (`codex.exe`)** 常驻 App Server 的极客中英互译三端工具：**沉浸式双语网页浏览器扩展（Edge / Chrome MV3）** + **Ghost HUD 桌面悬浮小窗** + **本地 Web 翻译工作台 & 守护进程直连 CLI (`tc.cmd`)**，完整支持 **Markdown / GFM 无损翻译与安全渲染**。
 
 ## 场景分工（三端共用同一本机引擎、术语锁与 SQLite 缓存）
 - **浏览器网页阅读（Edge / Chrome 扩展 `extension/`）**：
@@ -19,7 +19,10 @@
 ## 环境要求
 - **操作系统**：Windows 10 / 11（桌面悬浮窗与全局划词依赖 Win32 API）
 - **Python**：Python 3.10+（Windows 官方安装包自带 `tkinter`），唯一第三方依赖为 `Pillow`
-- **翻译引擎**：本机已安装并登录 **Antigravity CLI (`agy.exe`)**（默认自动探测 `PATH` 与 `%USERPROFILE%\.gemini\bin\agy.exe`，也可在 `config.json` 的 `agy_path` 手动指定）
+- **翻译引擎**：本机已安装并登录 **Codex CLI (`codex.exe`)**（可用 `codex login status` 查看登录状态。自动探测 `PATH` 和 Windows 桌面版，也可在 `config.json` 中设置 `codex_path`）
+
+两档默认使用 GPT‑6.2 Sol，推理强度分别为 Low 和 Medium。可在工作台更改模型，或在 `config.json` 更改推理强度。
+翻译复用本机 Codex CLI 的登录状态，需要联网。
 
 ---
 
@@ -27,7 +30,7 @@
 
 ### 方式一：一键初始化脚本（推荐）
 1. 下载或克隆本仓库到本地任意目录。
-2. 双击运行 [setup.cmd](setup.cmd)（自动创建独立 `.venv` 虚拟环境、以 editable 方式安装 TranslateCraft 与 `Pillow`、生成无黑框入口 `translatecraft-gui.exe`，并在项目根目录生成 **`TranslateCraft.lnk`** 快捷方式，同时校验 `agy.exe`）。
+2. 双击运行 [setup.cmd](setup.cmd)（自动创建独立 `.venv` 虚拟环境、以 editable 方式安装 TranslateCraft 与 `Pillow`、生成无黑框入口 `translatecraft-gui.exe`，并在项目根目录生成 **`TranslateCraft.lnk`** 快捷方式，同时校验 `codex.exe`）。
 3. 双击项目根目录生成的 **`TranslateCraft.lnk`**（无黑框驻留系统托盘，同时启动桌面悬浮窗、Web 工作台与浏览器扩展本地服务）。如需开机自动运行，右键右下角托盘图标勾选 **「开机自启」**（或在 Web 工作台「运行设置」中勾选）即可。
 
 ### 方式二：使用已有 Python 环境（`pyproject.toml` GUI 入口）
@@ -63,7 +66,7 @@ python -m translatecraft --self-test
 ## 领域文档与架构决策
 - 领域统一语言词典：[GLOSSARY.md](GLOSSARY.md)
 - 架构决策记录（ADR）：
-  - [0001-persistent-stream-json-workers.md](docs/adr/0001-persistent-stream-json-workers.md)
+  - [0001-persistent-stream-json-workers.md](docs/adr/0001-persistent-stream-json-workers.md)（原 Antigravity 后端的历史设计）
   - [0002-hookless-three-tier-selection-capture.md](docs/adr/0002-hookless-three-tier-selection-capture.md)
 
 ## License

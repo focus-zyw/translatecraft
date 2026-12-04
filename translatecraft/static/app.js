@@ -37,7 +37,9 @@
     historyQuery: "",
     historyStarredOnly: false,
     abortController: null,
-    models: { g1: "gemini-4-hydrogen-low", g2: "gemini-4-carbon-high" },
+    userAborted: false,
+    savedSettings: null,
+    models: { g1: "gpt-6.2-sol", g2: "gpt-6.2-sol" },
   };
 
   const els = {
@@ -56,12 +58,14 @@
     sourceInput: document.getElementById("source-input"),
     sourcePreview: document.getElementById("source-preview"),
     charCounter: document.getElementById("char-counter"),
+    cancelBtn: document.getElementById("cancel-btn"),
     submitBtn: document.getElementById("submit-btn"),
     submitLabel: document.getElementById("submit-label"),
     latencyBadge: document.getElementById("latency-badge"),
     viewRenderBtn: document.getElementById("view-render-btn"),
     viewRawBtn: document.getElementById("view-raw-btn"),
     regenerateBtn: document.getElementById("regenerate-btn"),
+    swapIoBtn: document.getElementById("swap-io-btn"),
     exportMdBtn: document.getElementById("export-md-btn"),
     copyPrimaryBtn: document.getElementById("copy-primary-btn"),
     copyPrimaryLabel: document.getElementById("copy-primary-label"),
@@ -78,6 +82,9 @@
     gear2NoteText: document.getElementById("gear2-note-text"),
     modelTelemetry: document.getElementById("model-telemetry"),
     upgradeGear2Btn: document.getElementById("upgrade-gear2-btn"),
+    shelf: document.querySelector(".shelf"),
+    shelfBody: document.getElementById("shelf-body"),
+    toggleShelfBtn: document.getElementById("toggle-shelf-btn"),
     tabGlossary: document.getElementById("tab-glossary"),
     tabHistory: document.getElementById("tab-history"),
     tabSettings: document.getElementById("tab-settings"),
@@ -105,12 +112,15 @@
     setG2Model: document.getElementById("set-g2-model"),
     setAutoCopy: document.getElementById("set-auto-copy"),
     setLaunchStartup: document.getElementById("set-launch-startup"),
+    settingsDirtyBadge: document.getElementById("settings-dirty-badge"),
     hotkeySummary: document.getElementById("hotkey-summary"),
     toast: document.getElementById("toast"),
   };
 
   let toastTimer = null;
   let historySearchTimer = null;
+  let clearConfirmTimer = null;
+  let clearConfirmPending = false;
 
   function showToast(message, isError = false) {
     els.toast.textContent = message;
@@ -264,7 +274,24 @@
     }
   }
 
+  function renderSkeleton(container) {
+    container.textContent = "";
+    const wrap = document.createElement("div");
+    wrap.className = "skeleton-lines";
+    wrap.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 3; i += 1) {
+      const bar = document.createElement("div");
+      bar.className = "skeleton-line";
+      wrap.appendChild(bar);
+    }
+    container.appendChild(wrap);
+  }
+
   function renderContentBlock(container, text, streaming = false) {
+    if (streaming && !text) {
+      renderSkeleton(container);
+      return;
+    }
     if (state.outputView === "raw") {
       container.textContent = "";
       const pre = document.createElement("pre");
@@ -393,6 +420,7 @@
     els.copyPrimaryBtn.disabled = false;
     els.exportMdBtn.disabled = false;
     if (els.regenerateBtn) els.regenerateBtn.disabled = false;
+    if (els.swapIoBtn) els.swapIoBtn.disabled = false;
     const mdBadge = res.is_markdown ? " · MD" : "";
     els.latencyBadge.textContent = res.cached
       ? `${res.gear}档${mdBadge} · 0ms 缓存命中`
@@ -443,6 +471,7 @@
       state.abortController.abort();
     }
     state.abortController = new AbortController();
+    state.userAborted = false;
     state.lastResult = null;
     state.lastStreamRaw = "";
 
@@ -450,7 +479,10 @@
     els.emptyState.hidden = true;
     els.outputLive.setAttribute("aria-busy", "true");
     els.submitBtn.disabled = true;
+    if (els.cancelBtn) els.cancelBtn.hidden = false;
     if (els.regenerateBtn) els.regenerateBtn.disabled = true;
+    if (els.swapIoBtn) els.swapIoBtn.disabled = true;
+    els.upgradeGear2Btn.hidden = true;
     els.submitLabel.textContent = state.gear === 1 ? "高速翻译中…" : "三版精修中…";
     els.latencyBadge.textContent = bypassCache ? `${state.gear}档 · 强制重译中` : `${state.gear}档 · 流式响应中`;
     els.copyPrimaryBtn.disabled = true;
@@ -460,7 +492,7 @@
       els.gear2View.hidden = true;
       els.gear1View.hidden = false;
       els.namingStrip.hidden = true;
-      renderContentBlock(els.gear1Prose, "", true);
+      renderSkeleton(els.gear1Prose);
     } else {
       els.gear1View.hidden = true;
       els.gear2View.hidden = false;
@@ -516,19 +548,59 @@
         }
       }
     } catch (err) {
-      if (err.name !== "AbortError") {
+      if (err.name === "AbortError") {
+        if (state.userAborted) {
+          els.latencyBadge.textContent = "已中止";
+          if (!state.lastResult && !state.lastStreamRaw) {
+            els.gear1View.hidden = true;
+            els.gear2View.hidden = true;
+            els.emptyState.hidden = false;
+          }
+          showToast("已中止当前互译");
+        }
+      } else {
         els.errorBanner.textContent = `翻译失败：${err.message}`;
         els.errorBanner.hidden = false;
         els.latencyBadge.textContent = "异常";
       }
     } finally {
+      state.userAborted = false;
       els.outputLive.setAttribute("aria-busy", "false");
       els.submitBtn.disabled = false;
+      if (els.cancelBtn) els.cancelBtn.hidden = true;
       if (els.regenerateBtn) {
         els.regenerateBtn.disabled = !els.sourceInput.value.trim() && !state.lastResult;
       }
+      if (els.swapIoBtn) {
+        els.swapIoBtn.disabled = !state.lastResult;
+      }
       els.submitLabel.textContent = "开始互译";
     }
+  }
+
+  function abortActiveTranslation() {
+    if (!state.abortController || els.outputLive.getAttribute("aria-busy") !== "true") return;
+    state.userAborted = true;
+    state.abortController.abort();
+  }
+
+  function swapOutputToInput() {
+    if (!state.lastResult) return;
+    const primary =
+      state.lastResult.gear === 2 && state.lastResult.variants && state.lastResult.variants.length
+        ? state.lastResult.variants[0].text
+        : state.lastResult.translation;
+    const cleaned = String(primary || "").trim();
+    if (!cleaned) return;
+    const prevDir = state.lastResult.direction || state.effectiveDirection;
+    const nextDir = prevDir === "zh2en" ? "en2zh" : "zh2en";
+    if (state.sourcePreview) setSourcePreview(false);
+    els.sourceInput.value = cleaned;
+    state.direction = nextDir;
+    state.lockedForText = cleaned;
+    state.effectiveDirection = nextDir;
+    updateCounter();
+    runTranslate(false);
   }
 
   function loadMarkdownFile(file) {
@@ -721,6 +793,15 @@
         const actions = document.createElement("div");
         actions.className = "history-actions";
 
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "history-icon-btn";
+        copyBtn.setAttribute("aria-label", "复制此条译文");
+        copyBtn.title = "复制此条译文";
+        copyBtn.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><rect x="5" y="5" width="8.5" height="9" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M3 10.5V3.6A1.6 1.6 0 0 1 4.6 2h6.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+        copyBtn.addEventListener("click", () => copyToClipboard(item.translation, "历史译文"));
+
         const starBtn = document.createElement("button");
         starBtn.type = "button";
         starBtn.className = `history-icon-btn history-star-btn${item.starred ? " is-starred" : ""}`;
@@ -760,13 +841,31 @@
           }
         });
 
-        actions.append(starBtn, delBtn);
+        actions.append(copyBtn, starBtn, delBtn);
         li.append(btn, actions);
         els.historyList.appendChild(li);
       }
     } catch {
       /* ignore transient */
     }
+  }
+
+  function readSettingsFormSnapshot() {
+    return {
+      hotkey_selection: els.setHkSel ? els.setHkSel.value.trim() : "",
+      hotkey_input: els.setHkInp ? els.setHkInp.value.trim() : "",
+      gear1_model: els.setG1Model ? els.setG1Model.value.trim() : "",
+      gear2_model: els.setG2Model ? els.setG2Model.value.trim() : "",
+      auto_copy_gear1: Boolean(els.setAutoCopy && els.setAutoCopy.checked),
+      launch_at_startup: Boolean(els.setLaunchStartup && els.setLaunchStartup.checked),
+    };
+  }
+
+  function updateSettingsDirtyState() {
+    if (!els.settingsDirtyBadge || !state.savedSettings) return;
+    const cur = readSettingsFormSnapshot();
+    const dirty = Object.keys(state.savedSettings).some((k) => cur[k] !== state.savedSettings[k]);
+    els.settingsDirtyBadge.hidden = !dirty;
   }
 
   async function refreshSettings() {
@@ -780,12 +879,32 @@
       if (els.setG2Model) els.setG2Model.value = cfg.gear2_model || state.models.g2;
       if (els.setAutoCopy) els.setAutoCopy.checked = Boolean(cfg.auto_copy_gear1);
       if (els.setLaunchStartup) els.setLaunchStartup.checked = Boolean(cfg.launch_at_startup);
+      state.savedSettings = readSettingsFormSnapshot();
+      updateSettingsDirtyState();
     } catch {
       /* ignore transient */
     }
   }
 
+  function setShelfCollapsed(collapsed, persist = true) {
+    const isCollapsed = Boolean(collapsed);
+    if (els.shelf) els.shelf.classList.toggle("is-collapsed", isCollapsed);
+    if (els.shelfBody) els.shelfBody.hidden = isCollapsed;
+    if (els.toggleShelfBtn) {
+      els.toggleShelfBtn.setAttribute("aria-expanded", String(!isCollapsed));
+      els.toggleShelfBtn.textContent = isCollapsed ? "展开面板" : "收起面板";
+    }
+    if (persist) {
+      try {
+        window.localStorage.setItem("tc_shelf_collapsed", isCollapsed ? "1" : "0");
+      } catch {
+        /* ignore storage restrictions */
+      }
+    }
+  }
+
   function selectTab(tabName) {
+    setShelfCollapsed(false, true);
     const tabs = [
       { key: "glossary", tab: els.tabGlossary, panel: els.panelGlossary, hint: "改动直接写入 glossary.json，悬浮窗与工作台即时同步" },
       { key: "history", tab: els.tabHistory, panel: els.panelHistory, hint: "支持关键词检索与星标收藏，点击任意记录一键回填" },
@@ -811,8 +930,20 @@
   els.gear2Btn.addEventListener("click", () => setGear(2, true));
   els.upgradeGear2Btn.addEventListener("click", () => setGear(2, true));
   els.submitBtn.addEventListener("click", () => runTranslate(false));
+  if (els.cancelBtn) {
+    els.cancelBtn.addEventListener("click", abortActiveTranslation);
+  }
   if (els.regenerateBtn) {
     els.regenerateBtn.addEventListener("click", () => runTranslate(true));
+  }
+  if (els.swapIoBtn) {
+    els.swapIoBtn.addEventListener("click", swapOutputToInput);
+  }
+  if (els.toggleShelfBtn) {
+    els.toggleShelfBtn.addEventListener("click", () => {
+      const next = !(els.shelf && els.shelf.classList.contains("is-collapsed"));
+      setShelfCollapsed(next, true);
+    });
   }
   els.sourceInput.addEventListener("input", updateCounter);
   els.sourcePreviewBtn.addEventListener("click", () => setSourcePreview(!state.sourcePreview));
@@ -931,16 +1062,11 @@
   }
 
   if (els.settingsForm) {
+    els.settingsForm.addEventListener("input", updateSettingsDirtyState);
+    els.settingsForm.addEventListener("change", updateSettingsDirtyState);
     els.settingsForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const payload = {
-        hotkey_selection: els.setHkSel.value.trim(),
-        hotkey_input: els.setHkInp.value.trim(),
-        gear1_model: els.setG1Model.value.trim(),
-        gear2_model: els.setG2Model.value.trim(),
-        auto_copy_gear1: Boolean(els.setAutoCopy.checked),
-        launch_at_startup: Boolean(els.setLaunchStartup && els.setLaunchStartup.checked),
-      };
+      const payload = readSettingsFormSnapshot();
       try {
         const resp = await fetch("/api/settings", {
           method: "POST",
@@ -954,6 +1080,8 @@
         }
         state.models.g1 = payload.gear1_model || state.models.g1;
         state.models.g2 = payload.gear2_model || state.models.g2;
+        state.savedSettings = { ...payload };
+        updateSettingsDirtyState();
         els.modelTelemetry.textContent =
           state.gear === 1 ? `1档：${state.models.g1}` : `2档：${state.models.g2}`;
         els.hotkeySummary.textContent = `桌面全局热键：${payload.hotkey_selection} 选中即译 · ${payload.hotkey_input} 输入互译`;
@@ -986,19 +1114,45 @@
     els.dntInput.value = "";
   });
 
+  function resetClearConfirm() {
+    clearConfirmPending = false;
+    clearTimeout(clearConfirmTimer);
+    if (els.clearHistoryBtn) {
+      els.clearHistoryBtn.textContent = "清空未收藏";
+      els.clearHistoryBtn.classList.remove("is-danger-confirm");
+    }
+  }
+
   els.clearHistoryBtn.addEventListener("click", async () => {
+    if (!clearConfirmPending) {
+      clearConfirmPending = true;
+      els.clearHistoryBtn.textContent = "确认清空未收藏？";
+      els.clearHistoryBtn.classList.add("is-danger-confirm");
+      clearTimeout(clearConfirmTimer);
+      clearConfirmTimer = setTimeout(resetClearConfirm, 3200);
+      return;
+    }
+    resetClearConfirm();
     await fetch("/api/history", { method: "DELETE" });
     refreshHistory();
     showToast("已清空未收藏的历史记录");
   });
 
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    if (e.key === "Escape" && els.outputLive.getAttribute("aria-busy") === "true") {
+      e.preventDefault();
+      abortActiveTranslation();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       runTranslate(false);
     } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R")) {
       e.preventDefault();
       runTranslate(true);
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "s" || e.key === "S")) {
+      if (state.lastResult) {
+        e.preventDefault();
+        swapOutputToInput();
+      }
     } else if (e.altKey && (e.key === "d" || e.key === "D")) {
       e.preventDefault();
       els.directionBtn.click();
@@ -1019,6 +1173,13 @@
   });
 
   // Boot
+  try {
+    if (window.localStorage.getItem("tc_shelf_collapsed") === "1") {
+      setShelfCollapsed(true, false);
+    }
+  } catch {
+    /* ignore */
+  }
   updateCounter();
   refreshStatus();
   refreshGlossary();

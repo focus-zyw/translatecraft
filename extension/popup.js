@@ -11,8 +11,11 @@
     modeButtons: Array.from(document.querySelectorAll("[data-mode]")),
     dirButtons: Array.from(document.querySelectorAll("[data-dir]")),
     styleSelect: document.getElementById("style-select"),
+    autoHostRow: document.getElementById("auto-host-row"),
     autoHostCheckbox: document.getElementById("auto-host-checkbox"),
     autoHostLabel: document.getElementById("auto-host-label"),
+    portDetails: document.getElementById("port-details"),
+    portBadge: document.getElementById("port-badge"),
     portInput: document.getElementById("port-input"),
     savePortBtn: document.getElementById("save-port-btn"),
     openWorkbenchBtn: document.getElementById("open-workbench-btn"),
@@ -56,8 +59,15 @@
       btn.setAttribute("aria-pressed", String(active));
     });
     els.styleSelect.value = state.settings.stylePreset || "accent";
-    els.portInput.value = String(state.settings.port || 18765);
+    const resolvedPort = state.settings.port || 18765;
+    els.portInput.value = String(resolvedPort);
+    if (els.portBadge) {
+      els.portBadge.textContent = `127.0.0.1:${resolvedPort}`;
+    }
 
+    if (els.autoHostRow) {
+      els.autoHostRow.classList.toggle("is-disabled", !state.host);
+    }
     if (state.host) {
       els.autoHostCheckbox.disabled = false;
       els.autoHostCheckbox.checked = state.settings.autoHosts.includes(state.host);
@@ -118,6 +128,9 @@
     } else {
       els.daemonDot.className = "status-dot is-error";
       els.daemonText.textContent = "守护进程离线";
+      if (els.portDetails) {
+        els.portDetails.open = true;
+      }
       showError(
         (resp && resp.error) ||
           "未检测到本机 TranslateCraft 守护进程，请双击 TranslateCraft.lnk（或运行 translatecraft-gui）启动。"
@@ -188,6 +201,10 @@
       return;
     }
     await savePatch({ port });
+    els.savePortBtn.textContent = "已保存";
+    setTimeout(() => {
+      els.savePortBtn.textContent = "保存";
+    }, 1200);
     await refreshDaemonStatus(port);
   });
 

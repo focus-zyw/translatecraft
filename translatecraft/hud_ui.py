@@ -12,7 +12,7 @@ import time
 import tkinter as tk
 from tkinter import font as tkfont
 
-from .agy_engine import TranslationEngine
+from .engine import TranslationEngine
 from .cache import TranslationResult
 from .config import AppConfig
 from .prompts import detect_direction, parse_gear2_output
@@ -196,6 +196,7 @@ class GhostHudApp:
             icon="close",
             command=self.hide,
             fg=INK_SECONDARY,
+            tooltip="收起悬浮窗 (Esc)",
         )
         self.close_btn.pack(side="right", padx=(4, 0))
 
@@ -205,6 +206,7 @@ class GhostHudApp:
             command=self._toggle_pin,
             fg=INK_SECONDARY,
             active_fg=SIGNAL_G1,
+            tooltip="固定窗口，复制后不自动收起 (Ctrl+P)",
         )
         self.pin_btn.pack(side="right", padx=(4, 0))
 
@@ -220,6 +222,7 @@ class GhostHudApp:
             fg=INK_SECONDARY,
             outline=BORDER_SUBTLE,
             pad_x=8,
+            tooltip="打开本地 Web 翻译工作台",
         )
         self.studio_btn.pack(side="right", padx=(6, 2))
 
@@ -235,6 +238,7 @@ class GhostHudApp:
             fg=SIGNAL_G1,
             outline=BORDER_CONTROL,
             pad_x=9,
+            tooltip="切换翻译方向并重译 (Alt+D)",
         )
         self.dir_btn.pack(side="right", padx=(4, 0))
 
@@ -290,6 +294,15 @@ class GhostHudApp:
         )
         self.gear2_pill.pack(side="left")
 
+        self.retranslate_btn = HudIconButton(
+            self.gear_bar,
+            icon="refresh",
+            command=self._force_retranslate,
+            fg=INK_SECONDARY,
+            tooltip="跳过缓存强制重译 (Ctrl+R)",
+        )
+        self.retranslate_btn.pack(side="right", padx=(4, 0))
+
         self.md_mode_btn = HudPillButton(
             self.gear_bar,
             text="MD 渲染",
@@ -302,6 +315,7 @@ class GhostHudApp:
             outline=BORDER_SUBTLE,
             radius=6,
             pad_x=8,
+            tooltip="切换 Markdown 渲染/源码视图 (Alt+M)",
         )
         self.md_mode_btn.pack(side="right", padx=(6, 0))
 
@@ -431,8 +445,21 @@ class GhostHudApp:
             padx=14,
             pady=12,
         )
+        self.gear1_text_wrap = tk.Frame(self.gear1_frame, bg=BG_SHEET)
+        self.gear1_text_wrap.pack(fill="both", expand=True)
+
+        self.gear1_scroll = tk.Scrollbar(
+            self.gear1_text_wrap,
+            orient="vertical",
+            width=10,
+            bg=BG_ELEVATED,
+            troughcolor=BG_HOUSING,
+            activebackground=BORDER_CONTROL,
+            highlightthickness=0,
+            bd=0,
+        )
         self.gear1_text = tk.Text(
-            self.gear1_frame,
+            self.gear1_text_wrap,
             height=3,
             bg=BG_SHEET,
             fg=INK_PRIMARY,
@@ -441,13 +468,15 @@ class GhostHudApp:
             wrap="word",
             borderwidth=0,
             selectbackground="#1E40AF",
-            cursor="arrow",
+            cursor="xterm",
             spacing1=3,
             spacing2=5,
             spacing3=4,
+            yscrollcommand=self.gear1_scroll.set,
         )
+        self.gear1_scroll.configure(command=self.gear1_text.yview)
         self._configure_markdown_tags(self.gear1_text)
-        self.gear1_text.pack(fill="x", expand=True)
+        self.gear1_text.pack(side="left", fill="both", expand=True)
         self.gear1_text.configure(state="disabled")
 
         self.naming_row = tk.Frame(self.gear1_frame, bg=BG_SHEET)
@@ -653,6 +682,12 @@ class GhostHudApp:
         self.root.bind("<Alt-M>", lambda _e: self._toggle_markdown_view())
         self.root.bind("<Control-r>", lambda _e: self._force_retranslate())
         self.root.bind("<Control-R>", lambda _e: self._force_retranslate())
+        self.root.bind("<Control-p>", lambda _e: (self._toggle_pin(), "break")[1])
+        self.root.bind("<Control-P>", lambda _e: (self._toggle_pin(), "break")[1])
+        self.gear1_text.bind(
+            "<MouseWheel>",
+            lambda e: (self.gear1_text.yview_scroll(int(-1 * (e.delta / 120)), "units"), "break")[1],
+        )
         self.root.bind("<Alt-Left>", lambda _e: self._step_history(1))
         self.root.bind("<Alt-Right>", lambda _e: self._step_history(-1))
         for num in ("1", "2", "3"):
@@ -786,7 +821,25 @@ class GhostHudApp:
             icon="pin_active" if self._pinned else "pin",
             active=self._pinned,
         )
+        self._update_footer_hint()
         self._show_toast("✓ 已固定窗口" if self._pinned else "已取消固定")
+
+    def _update_footer_hint(self) -> None:
+        if not hasattr(self, "footer_lbl"):
+            return
+        if self._current_gear == 2:
+            hint = (
+                "按 1/2/3 复制对应版本 · Tab 回1档 · Ctrl+P 取消固定"
+                if self._pinned
+                else "按 1/2/3 复制并收起 · Tab 回1档 · Ctrl+R 重译 · Esc 收起"
+            )
+        else:
+            hint = (
+                "Enter 复制译文 · Tab 升2档 · Ctrl+P 取消固定 · Alt+←/→ 历史"
+                if self._pinned
+                else "Enter 复制并收起 · Tab 升2档 · Ctrl+R 重译 · Alt+←/→ 历史 · Esc 收起"
+            )
+        self.footer_lbl.configure(text=hint)
 
     def _open_workbench(self) -> None:
         if self.on_open_workbench is not None:
@@ -991,12 +1044,14 @@ class GhostHudApp:
         self.gear1_frame.pack(fill="both", expand=True)
         self.gear1_pill.configure_state(active=True)
         self.gear2_pill.configure_state(active=False)
+        self._update_footer_hint()
 
     def _show_gear2_panel(self) -> None:
         self.gear1_frame.pack_forget()
         self.gear2_frame.pack(fill="both", expand=True)
         self.gear1_pill.configure_state(active=False)
         self.gear2_pill.configure_state(active=True)
+        self._update_footer_hint()
 
     def _configure_markdown_tags(self, widget: tk.Text) -> None:
         widget.tag_configure("h1", font=self.font_h1, foreground=INK_PRIMARY, spacing1=8, spacing3=4)
@@ -1076,6 +1131,7 @@ class GhostHudApp:
             widget.insert("end", normalized, ("raw_md",))
             visual_lines = sum(max(1, len(ln) // 48 + 1) for ln in normalized.splitlines() or [""])
             widget.configure(height=max(2, min(max_lines, visual_lines)), state="disabled")
+            self._sync_gear1_scrollbar(widget, visual_lines > max_lines)
             return
 
         lines = normalized.split("\n")
@@ -1162,6 +1218,16 @@ class GhostHudApp:
             visual_lines += max(1, len(line) // 42 + 1)
 
         widget.configure(height=max(2, min(max_lines, visual_lines)), state="disabled")
+        self._sync_gear1_scrollbar(widget, visual_lines > max_lines)
+
+    def _sync_gear1_scrollbar(self, widget: tk.Text, show: bool) -> None:
+        if widget is not self.gear1_text:
+            return
+        if show:
+            if not self.gear1_scroll.winfo_ismapped():
+                self.gear1_scroll.pack(side="right", fill="y", padx=(6, 0))
+        elif self.gear1_scroll.winfo_ismapped():
+            self.gear1_scroll.pack_forget()
 
     def _set_gear1_text(self, text: str) -> None:
         self._insert_formatted_text(self.gear1_text, text, max_lines=16)
@@ -1263,7 +1329,7 @@ class GhostHudApp:
 
     def _render_error(self, msg: str) -> None:
         self._show_gear1_panel()
-        self._set_gear1_text(f"调用 Antigravity CLI 失败：\n{msg}")
+        self._set_gear1_text(f"调用 Codex CLI 失败：\n{msg}")
         self.meta_lbl.configure(text="▲ 错误")
         self._apply_dwm_and_position(reposition=False)
 
