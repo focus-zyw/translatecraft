@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -25,6 +26,7 @@ from .win32_integration import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_TUTOR_CHARS = 6000
 _EXT_ORIGIN_RE = re.compile(r"^(?:chrome-extension|moz-extension|extension)://[a-zA-Z0-9._-]+$")
 
 
@@ -333,7 +335,114 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/translate/batch":
             self._handle_translate_batch()
             return
+        if path == "/api/analyze/stream":
+            self._handle_analyze_stream()
+            return
+        if path == "/api/ask/stream":
+            self._handle_ask_stream()
+            return
         self.send_error(HTTPStatus.NOT_FOUND)
+
+    def _open_ndjson_stream(self) -> tuple[Callable[[dict], None], threading.Event]:
+        self.send_response(int(HTTPStatus.OK))
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self._send_cors_headers()
+        self.end_headers()
+
+        write_lock = threading.Lock()
+        client_disconnected = threading.Event()
+
+        def _write_event(obj: dict) -> None:
+            if client_disconnected.is_set():
+                return
+            line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+            with write_lock:
+                try:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+                except OSError:
+                    client_disconnected.set()
+
+        return _write_event, client_disconnected
+
+    def _handle_analyze_stream(self) -> None:
+        body = self._read_json_body()
+        text = str(body.get("text", "")).strip()
+        translation = str(body.get("translation", "") or "").strip()
+        direction = str(body.get("direction", "auto"))
+        if direction not in ("auto", "zh2en", "en2zh"):
+            direction = "auto"
+        if not text:
+            self._send_json({"error": "待解读内容不能为空"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if len(text) > MAX_TUTOR_CHARS or len(translation) > MAX_TUTOR_CHARS:
+            self._send_json({"error": f"语法解读单次最多支持 {MAX_TUTOR_CHARS} 字"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        write_event, disconnected = self._open_ndjson_stream()
+        try:
+            res = self.server.engine.analyze(
+                text,
+                translation=translation,
+                direction_override=direction,
+                on_delta=lambda partial: write_event({"type": "delta", "text": partial}),
+                is_cancelled=disconnected.is_set,
+                bypass_cache=bool(body.get("bypass_cache", False)),
+            )
+            write_event(
+                {
+                    "type": "result",
+                    "result": {
+                        "target_text": res.source_text,
+                        "markdown": res.translation,
+                        "model": res.model,
+                        "duration_ms": res.duration_ms,
+                        "cached": res.cached,
+                    },
+                }
+            )
+        except Exception as exc:
+            write_event({"type": "error", "error": str(exc)})
+
+    def _handle_ask_stream(self) -> None:
+        body = self._read_json_body()
+        context = str(body.get("context", "")).strip()
+        question = str(body.get("question", "")).strip()
+        translation = str(body.get("translation", "") or "").strip()
+        raw_history = body.get("history")
+        history = [h for h in raw_history if isinstance(h, dict)] if isinstance(raw_history, list) else []
+        if not context or not question:
+            self._send_json({"error": "原文上下文与问题均不能为空"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if len(context) > MAX_TUTOR_CHARS or len(translation) > MAX_TUTOR_CHARS or len(question) > 2000:
+            self._send_json({"error": "上下文或问题过长"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        write_event, disconnected = self._open_ndjson_stream()
+        try:
+            res = self.server.engine.ask(
+                context,
+                question,
+                translation=translation,
+                history=history,
+                on_delta=lambda partial: write_event({"type": "delta", "text": partial}),
+                is_cancelled=disconnected.is_set,
+            )
+            write_event(
+                {
+                    "type": "result",
+                    "result": {
+                        "question": res["question"],
+                        "answer": res["answer"],
+                        "model": res["model"],
+                        "duration_ms": res["duration_ms"],
+                    },
+                }
+            )
+        except Exception as exc:
+            write_event({"type": "error", "error": str(exc)})
 
     def _handle_translate_stream(self) -> None:
         body = self._read_json_body()

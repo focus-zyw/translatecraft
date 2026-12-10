@@ -456,6 +456,7 @@
       els.upgradeGear2Btn.hidden = true;
       renderGear2Cards(res.variants || [], res.note || "", false);
     }
+    syncTutorContext();
   }
 
   async function runTranslate(bypassCache = false) {
@@ -1139,7 +1140,13 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && els.outputLive.getAttribute("aria-busy") === "true") {
+    if (e.key === "Escape" && tutor.controller) {
+      e.preventDefault();
+      abortTutor();
+    } else if (e.altKey && (e.key === "a" || e.key === "A")) {
+      e.preventDefault();
+      runTutorAnalyze(false);
+    } else if (e.key === "Escape" && els.outputLive.getAttribute("aria-busy") === "true") {
       e.preventDefault();
       abortActiveTranslation();
     } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -1172,6 +1179,263 @@
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Reading Tutor: manual grammar breakdown + context-grounded follow-up Q&A
+  // ---------------------------------------------------------------------------
+  const tutorEls = {
+    sheet: document.getElementById("tutor-sheet"),
+    latency: document.getElementById("tutor-latency"),
+    analyzeBtn: document.getElementById("tutor-analyze-btn"),
+    stopBtn: document.getElementById("tutor-stop-btn"),
+    resetBtn: document.getElementById("tutor-reset-btn"),
+    context: document.getElementById("tutor-context"),
+    error: document.getElementById("tutor-error"),
+    analysisCard: document.getElementById("tutor-analysis-card"),
+    analysis: document.getElementById("tutor-analysis"),
+    thread: document.getElementById("tutor-thread"),
+    form: document.getElementById("tutor-form"),
+    question: document.getElementById("tutor-question"),
+    sendBtn: document.getElementById("tutor-send-btn"),
+    quickChips: document.querySelectorAll("[data-ask]"),
+  };
+
+  const tutor = {
+    contextKey: "",
+    history: [], // [{ q, a }]
+    controller: null,
+    userAborted: false,
+  };
+
+  function currentTutorContext() {
+    const source = els.sourceInput.value.trim();
+    let translation = "";
+    const res = state.lastResult;
+    if (res && String(res.source_text || "").trim() === source) {
+      translation =
+        res.gear === 2 && res.variants && res.variants.length
+          ? String(res.variants[0].text || "")
+          : String(res.translation || "");
+    }
+    return { source, translation: translation.trim() };
+  }
+
+  function syncTutorContext() {
+    const { source, translation } = currentTutorContext();
+    if (source !== tutor.contextKey) {
+      // New source text: start a fresh conversation bound to it
+      tutor.contextKey = source;
+      tutor.history = [];
+      tutorEls.thread.textContent = "";
+      tutorEls.analysis.textContent = "";
+      tutorEls.analysisCard.hidden = true;
+      tutorEls.error.hidden = true;
+    }
+    if (!source) {
+      tutorEls.context.textContent = "上下文：尚未输入原文。翻译后点「语法拆解」，或直接在下方就原文提问。";
+    } else {
+      const flat = source.replace(/\s+/g, " ");
+      const preview = flat.length > 160 ? `${flat.slice(0, 157)}…` : flat;
+      tutorEls.context.textContent = `上下文：${preview}${translation ? " · 已附带译文" : ""}`;
+    }
+    return { source, translation };
+  }
+
+  function setTutorBusy(busy, label = "") {
+    tutorEls.analyzeBtn.disabled = busy;
+    tutorEls.sendBtn.disabled = busy;
+    tutorEls.stopBtn.hidden = !busy;
+    tutorEls.quickChips.forEach((chip) => {
+      chip.disabled = busy;
+    });
+    if (label) tutorEls.latency.textContent = label;
+  }
+
+  function showTutorError(message) {
+    tutorEls.error.textContent = message;
+    tutorEls.error.hidden = false;
+    tutorEls.latency.textContent = "异常";
+  }
+
+  async function streamTutor(url, payload, onDelta) {
+    if (tutor.controller) tutor.controller.abort();
+    tutor.controller = new AbortController();
+    tutor.userAborted = false;
+    let result = null;
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: tutor.controller.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${resp.status}`);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const ev = JSON.parse(line);
+          if (ev.type === "delta") onDelta(ev.text || "");
+          else if (ev.type === "result") result = ev.result;
+          else if (ev.type === "error") throw new Error(ev.error);
+        }
+      }
+      return result;
+    } finally {
+      tutor.controller = null;
+    }
+  }
+
+  function formatTutorLatency(res) {
+    if (!res) return "完成";
+    if (res.cached) return "0ms 缓存命中";
+    return `${((res.duration_ms || 0) / 1000).toFixed(2)}s`;
+  }
+
+  async function runTutorAnalyze(bypassCache = false) {
+    const { source, translation } = syncTutorContext();
+    if (!source) {
+      els.sourceInput.focus();
+      showToast("请先输入或粘贴要解读的英文句子");
+      return;
+    }
+    tutorEls.error.hidden = true;
+    tutorEls.analysisCard.hidden = false;
+    renderSkeleton(tutorEls.analysis);
+    setTutorBusy(true, "语法拆解中…");
+    tutorEls.sheet.scrollIntoView({ behavior: "smooth", block: "start" });
+    try {
+      const res = await streamTutor(
+        "/api/analyze/stream",
+        { text: source, translation, direction: state.direction, bypass_cache: Boolean(bypassCache) },
+        (partial) => MD.renderMarkdown(tutorEls.analysis, partial, { streaming: true, onCopyCode: handleCopyCodeBlock })
+      );
+      if (res) {
+        MD.renderMarkdown(tutorEls.analysis, res.markdown, { streaming: false, onCopyCode: handleCopyCodeBlock });
+        tutorEls.latency.textContent = `拆解 · ${formatTutorLatency(res)}`;
+      }
+    } catch (err) {
+      if (err.name === "AbortError") {
+        tutorEls.latency.textContent = "已中止";
+      } else {
+        showTutorError(`语法拆解失败：${err.message}`);
+      }
+    } finally {
+      setTutorBusy(false);
+    }
+  }
+
+  function appendTutorMessage(role, text) {
+    const li = document.createElement("li");
+    li.className = `tutor-msg ${role === "user" ? "is-user" : "is-ai"}`;
+    const tag = document.createElement("span");
+    tag.className = "tutor-msg-role";
+    tag.textContent = role === "user" ? "你" : "AI 助教";
+    const body = document.createElement("div");
+    if (role === "user") {
+      body.textContent = text;
+    } else {
+      body.className = "md-root";
+      renderSkeleton(body);
+    }
+    li.append(tag, body);
+    tutorEls.thread.appendChild(li);
+    return body;
+  }
+
+  async function runTutorAsk(question) {
+    const q = String(question || "").trim();
+    if (!q) {
+      tutorEls.question.focus();
+      return;
+    }
+    const { source, translation } = syncTutorContext();
+    if (!source) {
+      els.sourceInput.focus();
+      showToast("请先在原文框输入要提问的文本");
+      return;
+    }
+    tutorEls.error.hidden = true;
+    tutorEls.question.value = "";
+    appendTutorMessage("user", q);
+    const answerBody = appendTutorMessage("ai", "");
+    answerBody.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    setTutorBusy(true, "思考中…");
+
+    let lastPartial = "";
+    try {
+      const res = await streamTutor(
+        "/api/ask/stream",
+        { context: source, translation, question: q, history: tutor.history.slice(-6) },
+        (partial) => {
+          lastPartial = partial;
+          MD.renderMarkdown(answerBody, partial, { streaming: true, onCopyCode: handleCopyCodeBlock });
+        }
+      );
+      const answer = res ? res.answer : lastPartial;
+      MD.renderMarkdown(answerBody, answer, { streaming: false, onCopyCode: handleCopyCodeBlock });
+      if (answer) tutor.history.push({ q, a: answer });
+      tutorEls.latency.textContent = `回答 · ${formatTutorLatency(res)}`;
+    } catch (err) {
+      if (err.name === "AbortError") {
+        if (lastPartial) {
+          MD.renderMarkdown(answerBody, lastPartial, { streaming: false });
+          tutor.history.push({ q, a: lastPartial });
+        } else {
+          answerBody.textContent = "（已中止）";
+        }
+        tutorEls.latency.textContent = "已中止";
+      } else {
+        answerBody.textContent = "（回答失败）";
+        showTutorError(`提问失败：${err.message}`);
+      }
+    } finally {
+      setTutorBusy(false);
+    }
+  }
+
+  function abortTutor() {
+    if (!tutor.controller) return;
+    tutor.userAborted = true;
+    tutor.controller.abort();
+  }
+
+  tutorEls.analyzeBtn.addEventListener("click", (e) => runTutorAnalyze(e.shiftKey));
+  tutorEls.stopBtn.addEventListener("click", abortTutor);
+  tutorEls.resetBtn.addEventListener("click", () => {
+    abortTutor();
+    tutor.contextKey = "\u0000";
+    syncTutorContext();
+    tutorEls.latency.textContent = "手动触发";
+    showToast("已清空解读与对话");
+  });
+  tutorEls.form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runTutorAsk(tutorEls.question.value);
+  });
+  tutorEls.question.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      runTutorAsk(tutorEls.question.value);
+    }
+  });
+  tutorEls.quickChips.forEach((chip) => {
+    chip.addEventListener("click", () => runTutorAsk(chip.dataset.ask));
+  });
+  els.sourceInput.addEventListener("input", () => {
+    clearTimeout(tutor.syncTimer);
+    tutor.syncTimer = setTimeout(syncTutorContext, 400);
+  });
+
   // Boot
   try {
     if (window.localStorage.getItem("tc_shelf_collapsed") === "1") {
@@ -1181,6 +1445,7 @@
     /* ignore */
   }
   updateCounter();
+  syncTutorContext();
   refreshStatus();
   refreshGlossary();
   refreshHistory();

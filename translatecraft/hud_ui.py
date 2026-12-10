@@ -56,6 +56,13 @@ from .win32_integration import (
 HUD_WIDTH = 564
 HUD_MIN_HEIGHT = 230
 HUD_MAX_HEIGHT = 660
+HUD_MAX_HEIGHT_TUTOR = 900
+
+TUTOR_QUICK_ASKS: tuple[tuple[str, str], ...] = (
+    ("大白话讲透", "用大白话把这句话的意思和逻辑讲透。"),
+    ("修饰关系", "这句话里最容易看错的修饰关系是哪个？为什么？"),
+    ("同结构例句", "模仿这句的句型结构，给我两个技术场景下的例句并附中文。"),
+)
 
 _MD_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$")
 _MD_HEADING_RE = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
@@ -111,6 +118,15 @@ class GhostHudApp:
         self._toast_after_id: str | None = None
         self._copy_reset_after_id: str | None = None
         self._badge_img = None
+
+        # Reading Tutor (manual grammar breakdown + in-place context Q&A)
+        self._tutor_visible = False
+        self._tutor_seq = 0
+        self._tutor_busy = False
+        self._tutor_context_key = ""
+        self._tutor_analysis = ""
+        self._tutor_turns: list[dict[str, str]] = []
+        self._tutor_pending: tuple[str, str, str] | None = None  # (kind, question, partial)
 
         self.root = tk.Tk()
         self._setup_window()
@@ -318,6 +334,25 @@ class GhostHudApp:
             tooltip="切换 Markdown 渲染/源码视图 (Alt+M)",
         )
         self.md_mode_btn.pack(side="right", padx=(6, 0))
+
+        self.tutor_btn = HudPillButton(
+            self.gear_bar,
+            text="解读",
+            command=self._toggle_tutor,
+            font=self.font_small,
+            bg_parent=BG_HOUSING,
+            fill=BG_ELEVATED,
+            hover_fill=BG_HOVER,
+            fg=SIGNAL_G2,
+            outline=BORDER_SUBTLE,
+            active=False,
+            active_fill=SIGNAL_G2,
+            active_fg=SIGNAL_G2_INK,
+            radius=6,
+            pad_x=8,
+            tooltip="长难句语法拆解 + 就原文追问 AI (Alt+A)",
+        )
+        self.tutor_btn.pack(side="right", padx=(6, 0))
 
         self.meta_lbl = tk.Label(
             self.gear_bar,
@@ -619,6 +654,9 @@ class GhostHudApp:
         )
         self.note_lbl.pack(side="left", fill="x", expand=True)
 
+        # --- Row 4b: Reading Tutor Panel (hidden until Alt+A / 解读) ---
+        self._build_tutor_panel()
+
         # --- Row 5: Accessible Footer Bar ---
         self.footer = tk.Frame(self.outer, bg=BG_HOUSING)
         self.footer.pack(fill="x", pady=(10, 0))
@@ -643,6 +681,142 @@ class GhostHudApp:
         self.toast_lbl.pack(side="right")
 
         self._show_gear1_panel()
+
+    def _build_tutor_panel(self) -> None:
+        self.tutor_frame = tk.Frame(
+            self.outer,
+            bg=BG_SHEET,
+            highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE,
+        )
+        tk.Frame(self.tutor_frame, bg=SIGNAL_G2, width=3).pack(side="left", fill="y")
+        inner = tk.Frame(self.tutor_frame, bg=BG_SHEET, padx=11, pady=8)
+        inner.pack(side="left", fill="both", expand=True)
+
+        hdr = tk.Frame(inner, bg=BG_SHEET)
+        hdr.pack(fill="x")
+        tk.Label(
+            hdr,
+            text="长难句解读 · 追问",
+            bg=BG_SHEET,
+            fg=SIGNAL_G2,
+            font=self.font_small,
+        ).pack(side="left")
+        self.tutor_close_btn = HudIconButton(
+            hdr,
+            icon="close",
+            command=self._hide_tutor_panel,
+            bg_parent=BG_SHEET,
+            fill=BG_SHEET,
+            outline=BG_SHEET,
+            fg=INK_SECONDARY,
+            tooltip="收起解读面板 (Alt+A)",
+        )
+        self.tutor_close_btn.pack(side="right")
+        self.tutor_reanalyze_btn = HudPillButton(
+            hdr,
+            text="重新拆解",
+            command=lambda: self._start_tutor_analyze(bypass_cache=True),
+            font=self.font_small,
+            bg_parent=BG_SHEET,
+            fill=BG_ELEVATED,
+            hover_fill=BG_HOVER,
+            fg=INK_SECONDARY,
+            outline=BORDER_SUBTLE,
+            radius=6,
+            pad_x=7,
+        )
+        self.tutor_reanalyze_btn.pack(side="right", padx=(0, 4))
+        self.tutor_meta_lbl = tk.Label(hdr, text="", bg=BG_SHEET, fg=INK_SUBTLE, font=self.font_mono)
+        self.tutor_meta_lbl.pack(side="right", padx=(0, 6))
+
+        wrap = tk.Frame(inner, bg=BG_SHEET)
+        wrap.pack(fill="both", expand=True, pady=(6, 0))
+        self.tutor_scroll = tk.Scrollbar(
+            wrap,
+            orient="vertical",
+            width=10,
+            bg=BG_ELEVATED,
+            troughcolor=BG_HOUSING,
+            activebackground=BORDER_CONTROL,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.tutor_text = tk.Text(
+            wrap,
+            height=3,
+            bg=BG_SHEET,
+            fg=INK_PRIMARY,
+            relief="flat",
+            font=self.font_ui,
+            wrap="word",
+            borderwidth=0,
+            highlightthickness=0,
+            selectbackground="#1E40AF",
+            cursor="xterm",
+            spacing1=2,
+            spacing2=4,
+            spacing3=3,
+            yscrollcommand=self.tutor_scroll.set,
+        )
+        self.tutor_scroll.configure(command=self.tutor_text.yview)
+        self._configure_markdown_tags(self.tutor_text)
+        self.tutor_text.pack(side="left", fill="both", expand=True)
+        self.tutor_text.configure(state="disabled")
+
+        chips = tk.Frame(inner, bg=BG_SHEET)
+        chips.pack(fill="x", pady=(8, 0))
+        for label, question in TUTOR_QUICK_ASKS:
+            HudPillButton(
+                chips,
+                text=label,
+                command=lambda q=question: self._start_tutor_ask(q),
+                font=self.font_small,
+                bg_parent=BG_SHEET,
+                fill=BG_ELEVATED,
+                hover_fill=BG_HOVER,
+                fg=INK_SECONDARY,
+                outline=BORDER_SUBTLE,
+                radius=6,
+                pad_x=8,
+            ).pack(side="left", padx=(0, 6))
+
+        ask_row = tk.Frame(inner, bg=BG_SHEET)
+        ask_row.pack(fill="x", pady=(8, 0))
+        entry_border = tk.Frame(
+            ask_row,
+            bg=BG_HOUSING,
+            highlightthickness=1,
+            highlightbackground=BORDER_CONTROL,
+            highlightcolor=FOCUS_RING,
+            padx=8,
+            pady=5,
+        )
+        entry_border.pack(side="left", fill="x", expand=True)
+        self.tutor_entry = tk.Entry(
+            entry_border,
+            bg=BG_HOUSING,
+            fg=INK_PRIMARY,
+            insertbackground=SIGNAL_G2,
+            selectbackground="#1E40AF",
+            relief="flat",
+            font=self.font_ui,
+            borderwidth=0,
+        )
+        self.tutor_entry.pack(fill="x")
+        self.tutor_ask_btn = HudPillButton(
+            ask_row,
+            text="提问 ↵",
+            command=lambda: self._start_tutor_ask(self.tutor_entry.get()),
+            font=self.font_small,
+            bg_parent=BG_SHEET,
+            active=True,
+            active_fill=SIGNAL_G2,
+            active_fg=SIGNAL_G2_INK,
+            radius=7,
+            pad_x=12,
+        )
+        self.tutor_ask_btn.pack(side="right", padx=(8, 0))
 
     def _bind_events(self) -> None:
         for widget in (self.header, self.brand_badge, self.brand_lbl, self.status_lbl, self.meta_lbl):
@@ -690,6 +864,14 @@ class GhostHudApp:
         )
         self.root.bind("<Alt-Left>", lambda _e: self._step_history(1))
         self.root.bind("<Alt-Right>", lambda _e: self._step_history(-1))
+        self.root.bind("<Alt-a>", lambda _e: (self._toggle_tutor(), "break")[1])
+        self.root.bind("<Alt-A>", lambda _e: (self._toggle_tutor(), "break")[1])
+        self.tutor_entry.bind("<Return>", lambda _e: (self._start_tutor_ask(self.tutor_entry.get()), "break")[1])
+        self.tutor_entry.bind("<Tab>", lambda _e: "break")
+        self.tutor_text.bind(
+            "<MouseWheel>",
+            lambda e: (self.tutor_text.yview_scroll(int(-1 * (e.delta / 120)), "units"), "break")[1],
+        )
         for num in ("1", "2", "3"):
             self.root.bind(num, self._on_number_key)
 
@@ -754,6 +936,20 @@ class GhostHudApp:
             req_id, msg = payload  # type: ignore[misc]
             if req_id == self._current_seq():
                 self._render_error(str(msg))
+        elif kind == "tutor_delta":
+            seq, text = payload  # type: ignore[misc]
+            if seq == self._tutor_seq and self._tutor_pending is not None:
+                kind_, question, _old = self._tutor_pending
+                self._tutor_pending = (kind_, question, str(text))
+                self._render_tutor(scroll_end=True)
+        elif kind == "tutor_done":
+            seq, mode, question, text, meta = payload  # type: ignore[misc]
+            if seq == self._tutor_seq:
+                self._finish_tutor(str(mode), str(question), str(text), str(meta))
+        elif kind == "tutor_error":
+            seq, msg = payload  # type: ignore[misc]
+            if seq == self._tutor_seq:
+                self._finish_tutor("error", "", str(msg), "▲ 错误")
         elif kind == "quit":
             self._quit_immediately()
 
@@ -761,7 +957,10 @@ class GhostHudApp:
 
     def _apply_dwm_and_position(self, reposition: bool) -> None:
         self.root.update_idletasks()
-        req_h = min(HUD_MAX_HEIGHT, max(HUD_MIN_HEIGHT, self.outer.winfo_reqheight() + 4))
+        max_h = HUD_MAX_HEIGHT
+        if self._tutor_visible:
+            max_h = min(HUD_MAX_HEIGHT_TUTOR, max(HUD_MAX_HEIGHT, self.root.winfo_screenheight() - 80))
+        req_h = min(max_h, max(HUD_MIN_HEIGHT, self.outer.winfo_reqheight() + 4))
         if reposition:
             x, y = get_cursor_clamped_position(HUD_WIDTH, req_h, anchor=self._pending_anchor)
             self._pending_anchor = None
@@ -792,6 +991,7 @@ class GhostHudApp:
     def hide(self) -> None:
         self._visible = False
         self._cancel_pending()
+        self._cancel_tutor()
         self.root.withdraw()
 
     def _on_focus_out(self, _event: tk.Event) -> None:
@@ -978,6 +1178,8 @@ class GhostHudApp:
         self._current_gear = gear
         self._current_result = None
         self._history_cursor = -1
+        if cleaned != self._tutor_context_key:
+            self._reset_tutor(collapse=True)
         self._effective_direction = detect_direction(cleaned, override=self._current_direction)
         self._update_direction_pill()
 
@@ -1221,13 +1423,17 @@ class GhostHudApp:
         self._sync_gear1_scrollbar(widget, visual_lines > max_lines)
 
     def _sync_gear1_scrollbar(self, widget: tk.Text, show: bool) -> None:
-        if widget is not self.gear1_text:
+        if widget is self.gear1_text:
+            scroll = self.gear1_scroll
+        elif widget is getattr(self, "tutor_text", None):
+            scroll = self.tutor_scroll
+        else:
             return
         if show:
-            if not self.gear1_scroll.winfo_ismapped():
-                self.gear1_scroll.pack(side="right", fill="y", padx=(6, 0))
-        elif self.gear1_scroll.winfo_ismapped():
-            self.gear1_scroll.pack_forget()
+            if not scroll.winfo_ismapped():
+                scroll.pack(side="right", fill="y", padx=(6, 0))
+        elif scroll.winfo_ismapped():
+            scroll.pack_forget()
 
     def _set_gear1_text(self, text: str) -> None:
         self._insert_formatted_text(self.gear1_text, text, max_lines=16)
@@ -1242,6 +1448,8 @@ class GhostHudApp:
             self._render_result(self._current_result)
         elif self._last_streaming_text:
             self._render_streaming_delta(self._current_gear, self._last_streaming_text)
+        if self._tutor_visible:
+            self._render_tutor()
         self._show_toast("✓ 已切换为 Markdown 渲染视图" if self._markdown_rendered else "✓ 已切换为 Markdown 源码视图")
         return "break"
 
@@ -1403,13 +1611,13 @@ class GhostHudApp:
 
     def _on_return_key(self, _event: tk.Event) -> str | None:
         focused = self.root.focus_get()
-        if focused == self.source_text or isinstance(focused, HudPillButton):
+        if focused in (self.source_text, self.tutor_entry) or isinstance(focused, HudPillButton):
             return None
         self._copy_primary_and_maybe_close()
         return "break"
 
     def _on_number_key(self, event: tk.Event) -> str | None:
-        if self.root.focus_get() == self.source_text:
+        if self.root.focus_get() in (self.source_text, self.tutor_entry):
             return None
         if self._current_gear == 2 and event.char in ("1", "2", "3"):
             self._copy_variant(int(event.char))
@@ -1458,6 +1666,179 @@ class GhostHudApp:
                 pass
         self.toast_lbl.configure(text=message, fg=color)
         self._toast_after_id = self.root.after(2200, lambda: self.toast_lbl.configure(text=""))
+
+    # --- Reading Tutor: grammar breakdown + in-place Q&A ---
+
+    def _tutor_context(self) -> tuple[str, str]:
+        source = (
+            self.source_text.get("1.0", "end").strip()
+            if self._source_expanded and not self._current_source
+            else self._current_source
+        )
+        translation = ""
+        res = self._current_result
+        if res is not None and res.source_text.strip() == source.strip():
+            translation = res.variants[0]["text"] if res.gear == 2 and res.variants else res.translation
+        return source.strip(), str(translation or "").strip()
+
+    def _reset_tutor(self, collapse: bool = False) -> None:
+        self._cancel_tutor()
+        self._tutor_context_key = ""
+        self._tutor_analysis = ""
+        self._tutor_turns = []
+        self._tutor_pending = None
+        if hasattr(self, "tutor_meta_lbl"):
+            self.tutor_meta_lbl.configure(text="")
+        if collapse and self._tutor_visible:
+            self._hide_tutor_panel(reflow=False)
+
+    def _cancel_tutor(self) -> None:
+        self._tutor_seq += 1
+        self._tutor_busy = False
+        if self._tutor_pending is not None:
+            kind, question, partial = self._tutor_pending
+            if kind == "ask" and partial:
+                self._tutor_turns.append({"q": question, "a": partial + "\n\n（已中止）"})
+            self._tutor_pending = None
+
+    def _toggle_tutor(self) -> None:
+        if self._tutor_visible:
+            self._hide_tutor_panel()
+            return
+        self._show_tutor_panel()
+        if not self._tutor_analysis and self._tutor_pending is None:
+            self._start_tutor_analyze()
+        else:
+            self.tutor_entry.focus_set()
+
+    def _show_tutor_panel(self) -> None:
+        self._tutor_visible = True
+        self.tutor_frame.pack(fill="both", expand=False, pady=(10, 0), before=self.footer)
+        self.tutor_btn.configure_state(active=True)
+        self._render_tutor()
+        if not self._visible:
+            self.show()
+
+    def _hide_tutor_panel(self, reflow: bool = True) -> None:
+        self._tutor_visible = False
+        self.tutor_frame.pack_forget()
+        self.tutor_btn.configure_state(active=False)
+        if reflow and self._visible:
+            self.outer.focus_set()
+            self._apply_dwm_and_position(reposition=False)
+
+    def _compose_tutor_markdown(self) -> str:
+        blocks: list[str] = []
+        pending = self._tutor_pending
+        if self._tutor_analysis:
+            blocks.append(self._tutor_analysis)
+        elif pending is not None and pending[0] == "analyze":
+            blocks.append((pending[2] or "正在拆解句子结构...") + " ▍")
+        for turn in self._tutor_turns:
+            blocks.append(f"**问：{turn['q']}**\n\n{turn['a']}")
+        if pending is not None and pending[0] == "ask":
+            blocks.append(f"**问：{pending[1]}**\n\n{(pending[2] or '思考中...')} ▍")
+        if not blocks:
+            return "在下方输入问题，或点「重新拆解」对当前英文做语法拆解。"
+        return "\n\n---\n\n".join(blocks)
+
+    def _render_tutor(self, scroll_end: bool = False) -> None:
+        if not self._tutor_visible:
+            return
+        self._insert_formatted_text(self.tutor_text, self._compose_tutor_markdown(), max_lines=14)
+        if scroll_end or self._tutor_turns or (self._tutor_pending and self._tutor_pending[0] == "ask"):
+            self.tutor_text.see("end")
+        self._apply_dwm_and_position(reposition=False)
+
+    def _begin_tutor_request(self, kind: str, question: str = "") -> tuple[int, str, str] | None:
+        source, translation = self._tutor_context()
+        if not source:
+            self._show_toast("请先选中或输入要解读的英文", color=STATUS_WARN)
+            return None
+        if source != self._tutor_context_key:
+            self._tutor_context_key = source
+            self._tutor_analysis = ""
+            self._tutor_turns = []
+        self._cancel_tutor()
+        self._tutor_busy = True
+        if kind == "analyze":
+            self._tutor_analysis = ""
+        self._tutor_pending = (kind, question, "")
+        if not self._tutor_visible:
+            self._show_tutor_panel()
+        self.tutor_meta_lbl.configure(text="拆解中..." if kind == "analyze" else "思考中...")
+        self._render_tutor(scroll_end=kind == "ask")
+        return self._tutor_seq, source, translation
+
+    def _start_tutor_analyze(self, bypass_cache: bool = False) -> None:
+        begun = self._begin_tutor_request("analyze")
+        if begun is None:
+            return
+        seq, source, translation = begun
+        direction_override = self._current_direction
+
+        def _worker() -> None:
+            try:
+                res = self.engine.analyze(
+                    source,
+                    translation=translation,
+                    direction_override=direction_override,
+                    on_delta=lambda p: self._ui_queue.put(("tutor_delta", (seq, p))),
+                    is_cancelled=lambda: seq != self._tutor_seq,
+                    bypass_cache=bypass_cache,
+                )
+                meta = "拆解 · 0ms 缓存" if res.cached else f"拆解 · {res.duration_ms / 1000:.2f}s"
+                self._ui_queue.put(("tutor_done", (seq, "analyze", "", res.translation, meta)))
+            except Exception as exc:
+                self._ui_queue.put(("tutor_error", (seq, str(exc))))
+
+        threading.Thread(target=_worker, name=f"tc-tutor-a{seq}", daemon=True).start()
+
+    def _start_tutor_ask(self, question: str) -> None:
+        q = (question or "").strip()
+        if not q:
+            self.tutor_entry.focus_set()
+            return
+        begun = self._begin_tutor_request("ask", q)
+        if begun is None:
+            return
+        seq, source, translation = begun
+        self.tutor_entry.delete(0, "end")
+        self.tutor_entry.focus_set()
+        history = [dict(t) for t in self._tutor_turns[-6:]]
+
+        def _worker() -> None:
+            try:
+                res = self.engine.ask(
+                    source,
+                    q,
+                    translation=translation,
+                    history=history,
+                    on_delta=lambda p: self._ui_queue.put(("tutor_delta", (seq, p))),
+                    is_cancelled=lambda: seq != self._tutor_seq,
+                )
+                meta = f"回答 · {res['duration_ms'] / 1000:.2f}s"
+                self._ui_queue.put(("tutor_done", (seq, "ask", q, res["answer"], meta)))
+            except Exception as exc:
+                self._ui_queue.put(("tutor_error", (seq, str(exc))))
+
+        threading.Thread(target=_worker, name=f"tc-tutor-q{seq}", daemon=True).start()
+
+    def _finish_tutor(self, mode: str, question: str, text: str, meta: str) -> None:
+        pending = self._tutor_pending
+        self._tutor_pending = None
+        self._tutor_busy = False
+        if mode == "analyze":
+            self._tutor_analysis = text
+        elif mode == "ask":
+            self._tutor_turns.append({"q": question, "a": text})
+        else:  # error
+            if pending is not None and pending[0] == "ask":
+                self._tutor_turns.append({"q": pending[1], "a": f"（调用失败：{text}）"})
+            elif not self._tutor_analysis:
+                self._tutor_analysis = f"语法拆解失败：{text}"
+        self.tutor_meta_lbl.configure(text=meta)
+        self._render_tutor(scroll_end=mode != "analyze")
 
     def _quit_immediately(self) -> None:
         self._cancel_pending()

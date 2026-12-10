@@ -1122,6 +1122,121 @@ kbd {
   color: var(--ink-secondary);
 }
 
+/* Reading Tutor: grammar breakdown + context Q&A */
+.tutor-sheet {
+  min-height: 0;
+}
+
+.tutor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+}
+
+.tutor-context {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--signal-g2);
+  background: var(--bg-housing);
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  color: var(--ink-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.tutor-error {
+  margin: 0;
+}
+
+.tutor-analysis {
+  background: var(--bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--signal-g2) 45%, var(--border-subtle));
+  border-radius: var(--radius-control);
+  padding: 12px 14px;
+}
+
+.tutor-prose {
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  color: var(--ink-primary);
+  word-break: break-word;
+  max-height: 520px;
+  overflow-y: auto;
+}
+
+.tutor-thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tutor-thread:empty {
+  display: none;
+}
+
+.tutor-msg {
+  border-radius: var(--radius-control);
+  padding: 10px 13px;
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.tutor-msg.is-user {
+  align-self: flex-end;
+  max-width: 85%;
+  background: color-mix(in srgb, var(--signal-g1) 16%, var(--bg-elevated));
+  border: 1px solid color-mix(in srgb, var(--signal-g1) 40%, var(--border-subtle));
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+}
+
+.tutor-msg.is-ai {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-primary);
+}
+
+.tutor-msg-role {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-subtle);
+}
+
+.tutor-quick {
+  padding: 0;
+}
+
+.tutor-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.tutor-input {
+  flex: 1;
+  min-height: 44px;
+  resize: vertical;
+  padding: 9px 12px;
+  background: var(--bg-housing);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  color: var(--ink-primary);
+  font-size: 0.9375rem;
+  line-height: 1.55;
+}
+
+.tutor-input::placeholder {
+  color: var(--ink-subtle);
+}
+
 /* Bottom Shelf: Glossary & History */
 .shelf {
   background: var(--bg-sheet);

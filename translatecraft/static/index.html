@@ -171,6 +171,48 @@
       </section>
     </main>
 
+    <!-- Reading Tutor: on-demand grammar breakdown + context-grounded Q&A -->
+    <section id="tutor-sheet" class="sheet tutor-sheet" aria-labelledby="tutor-heading">
+      <div class="sheet-bar">
+        <h2 id="tutor-heading" class="sheet-title">长难句解读 · 追问 AI</h2>
+        <div class="sheet-controls">
+          <span id="tutor-latency" class="telemetry-pill" aria-live="polite">手动触发</span>
+          <button id="tutor-analyze-btn" type="button" class="btn-brass" title="对当前英文（或英文译文）做语法拆解 (Alt+A)">
+            <span>语法拆解</span>
+            <kbd class="kbd-on-brass">Alt+A</kbd>
+          </button>
+          <button id="tutor-stop-btn" type="button" class="btn-subtle btn-cancel" hidden aria-label="停止当前解读或回答">停止</button>
+          <button id="tutor-reset-btn" type="button" class="btn-ghost" aria-label="清空解读与追问对话">清空对话</button>
+        </div>
+      </div>
+
+      <div class="tutor-body">
+        <p id="tutor-context" class="tutor-context">上下文：尚未输入原文。翻译后点「语法拆解」，或直接在下方就原文提问。</p>
+        <div id="tutor-error" class="error-banner tutor-error" role="alert" hidden></div>
+
+        <article id="tutor-analysis-card" class="tutor-analysis" aria-labelledby="tutor-analysis-heading" hidden>
+          <h3 id="tutor-analysis-heading" class="sub-label">语法拆解</h3>
+          <div id="tutor-analysis" class="tutor-prose md-root" aria-live="polite"></div>
+        </article>
+
+        <ol id="tutor-thread" class="tutor-thread" aria-label="追问对话" aria-live="polite"></ol>
+
+        <div class="sample-strip tutor-quick" role="group" aria-label="快捷追问">
+          <button type="button" class="sample-chip" data-ask="用大白话把这句话的意思和逻辑讲透。">大白话讲透</button>
+          <button type="button" class="sample-chip" data-ask="这句话里最容易看错的修饰关系是哪个？为什么？">修饰关系</button>
+          <button type="button" class="sample-chip" data-ask="为什么这里用这个时态/语态/词？换成其他说法意思有什么差别？">为什么这样用</button>
+          <button type="button" class="sample-chip" data-ask="模仿这句的句型结构，给我两个技术场景下的例句并附中文。">同结构例句</button>
+          <button type="button" class="sample-chip" data-ask="把这句改写成更简洁易懂的英文，并说明改了什么。">简化改写</button>
+        </div>
+
+        <form id="tutor-form" class="tutor-form">
+          <label for="tutor-question" class="sr-only">就当前原文向 AI 提问</label>
+          <textarea id="tutor-question" class="tutor-input" rows="2" placeholder="就当前原文提问，例如：which 指代的是什么？（Enter 发送 · Shift+Enter 换行）"></textarea>
+          <button id="tutor-send-btn" type="submit" class="btn-primary">提问</button>
+        </form>
+      </div>
+    </section>
+
     <!-- Bottom Workspace Shelf: Personal Glossary + Translation History + Runtime Settings -->
     <section class="shelf" aria-labelledby="shelf-heading">
       <div class="shelf-head">

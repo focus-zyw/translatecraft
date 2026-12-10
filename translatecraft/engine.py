@@ -13,6 +13,9 @@ from .codex_worker import CancelCheck, CodexWorker, DeltaCallback, WorkerStreamE
 from .config import AppConfig, HotReloadGlossary, resolve_codex_path
 from .storage import TranslationStore
 from .prompts import (
+    TUTOR_GEAR,
+    build_analyze_prompt,
+    build_ask_prompt,
     build_batch_turn_prompt,
     build_gear1_turn_prompt,
     build_gear2_turn_prompt,
@@ -23,6 +26,7 @@ from .prompts import (
     parse_batch_streaming,
     parse_gear1_output,
     parse_gear2_output,
+    pick_analysis_target,
     protect_code_fences,
     restore_code_fences,
     strip_spurious_markdown_fence,
@@ -63,6 +67,10 @@ class TranslationEngine:
         self._gear2_worker: CodexWorker | None = None
         self._gear2_boot_lock = threading.Lock()
         self._gear2_idle_timer: threading.Timer | None = None
+        self._tutor_worker: CodexWorker | None = None
+        self._tutor_boot_lock = threading.Lock()
+        self._tutor_idle_timer: threading.Timer | None = None
+        self._tutor_rotating = False
         self._rotating = False
         self._status = ("idle", "未预热")
         self._history: list[dict] = []
@@ -95,7 +103,7 @@ class TranslationEngine:
             return self._worker_factory(gear, model, effort)
         worker_sandbox = (
             self.sandbox_dir / f"g{gear}-slot{slot}"
-            if slot > 0 or gear == 2
+            if slot > 0 or gear != 1
             else self.sandbox_dir
         )
         return CodexWorker(
@@ -132,11 +140,14 @@ class TranslationEngine:
         except Exception as exc:
             self._emit_status("error", str(exc))
 
+    _WORKER_ATTRS = {1: "_gear1_worker", 2: "_gear2_worker", TUTOR_GEAR: "_tutor_worker"}
+
     def _ensure_worker(self, gear: int, force_new: bool = False) -> CodexWorker:
-        boot_lock = self._gear1_boot_lock if gear == 1 else self._gear2_boot_lock
+        boot_lock = {1: self._gear1_boot_lock, 2: self._gear2_boot_lock}.get(gear, self._tutor_boot_lock)
+        attr = self._WORKER_ATTRS.get(gear, "_tutor_worker")
         with boot_lock:
             with self._state_lock:
-                current = self._gear1_worker if gear == 1 else self._gear2_worker
+                current = getattr(self, attr)
 
             if not force_new and current is not None and current.is_alive() and current.warmed:
                 return current
@@ -144,10 +155,7 @@ class TranslationEngine:
             old_worker = current
             new_worker = self._spawn_warmed_worker(gear)
             with self._state_lock:
-                if gear == 1:
-                    self._gear1_worker = new_worker
-                else:
-                    self._gear2_worker = new_worker
+                setattr(self, attr, new_worker)
 
             if old_worker is not None and old_worker is not new_worker:
                 threading.Thread(
@@ -208,6 +216,134 @@ class TranslationEngine:
             self._gear2_idle_timer = None
         if worker is not None:
             self._retire_worker(worker)
+
+    def _reset_tutor_idle_timer(self) -> None:
+        with self._state_lock:
+            if self._tutor_idle_timer is not None:
+                self._tutor_idle_timer.cancel()
+            timer = threading.Timer(self.config.gear2_idle_seconds, self._reap_idle_tutor)
+            timer.daemon = True
+            timer.start()
+            self._tutor_idle_timer = timer
+
+    def _reap_idle_tutor(self) -> None:
+        with self._state_lock:
+            worker = self._tutor_worker
+            self._tutor_worker = None
+            self._tutor_idle_timer = None
+        if worker is not None:
+            self._retire_worker(worker)
+
+    def _maybe_rotate_tutor(self, worker: CodexWorker) -> None:
+        if worker.user_turns < self.config.max_turns_before_rotate:
+            return
+        with self._state_lock:
+            if self._tutor_rotating:
+                return
+            self._tutor_rotating = True
+
+        def _rotate() -> None:
+            try:
+                self._ensure_worker(TUTOR_GEAR, force_new=True)
+            except Exception:
+                pass
+            finally:
+                with self._state_lock:
+                    self._tutor_rotating = False
+
+        threading.Thread(target=_rotate, name="tc-tutor-rotate", daemon=True).start()
+
+    def _run_tutor_turn(
+        self,
+        prompt: str,
+        on_delta: DeltaCallback | None,
+        is_cancelled: CancelCheck | None,
+    ) -> tuple[str, dict]:
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                worker = self._ensure_worker(TUTOR_GEAR, force_new=attempt > 0)
+                raw_output, usage = worker.send_turn(prompt, on_delta=on_delta, is_cancelled=is_cancelled)
+                self._reset_tutor_idle_timer()
+                self._maybe_rotate_tutor(worker)
+                return raw_output, usage
+            except WorkerStreamError as exc:
+                last_error = exc
+                if attempt == 0:
+                    continue
+                raise
+        raise WorkerStreamError(str(last_error or "Unknown tutor worker error"))
+
+    def analyze(
+        self,
+        text: str,
+        translation: str = "",
+        direction_override: str = "auto",
+        on_delta: DeltaCallback | None = None,
+        is_cancelled: CancelCheck | None = None,
+        bypass_cache: bool = False,
+    ) -> TranslationResult:
+        """Produce an on-demand Markdown grammar breakdown of the English side of ``text``."""
+        target = pick_analysis_target(text, translation, direction_override)
+        if not target:
+            raise ValueError("待解读内容不能为空")
+        glossary_snap = self.glossary.snapshot()
+        if not bypass_cache:
+            cached = self.cache.get(target, TUTOR_GEAR, "analyze", glossary_snap.fingerprint)
+            if cached is None and self.store is not None:
+                cached = self.store.get_cached(target, TUTOR_GEAR, "analyze", glossary_snap.fingerprint)
+                if cached is not None:
+                    self.cache.put(glossary_snap.fingerprint, cached)
+            if cached is not None:
+                return cached
+
+        prompt = build_analyze_prompt(target, glossary_snap.format_hint_for_text(target))
+        t0 = time.perf_counter()
+        raw_output, usage = self._run_tutor_turn(prompt, on_delta, is_cancelled)
+        markdown = strip_spurious_markdown_fence(target, raw_output).strip()
+        result = TranslationResult(
+            source_text=target,
+            direction="analyze",
+            gear=TUTOR_GEAR,
+            model=self.config.gear2_model,
+            raw_output=raw_output,
+            translation=markdown,
+            duration_ms=int((time.perf_counter() - t0) * 1000),
+            cached=False,
+            is_markdown=True,
+            usage=usage,
+        )
+        self.cache.put(glossary_snap.fingerprint, result)
+        if self.store is not None:
+            self.store.put_cached(glossary_snap.fingerprint, result)
+        return result
+
+    def ask(
+        self,
+        context_text: str,
+        question: str,
+        translation: str = "",
+        history: list[dict] | None = None,
+        on_delta: DeltaCallback | None = None,
+        is_cancelled: CancelCheck | None = None,
+    ) -> dict:
+        """Answer a learner question grounded in ``context_text`` (and optional translation/history)."""
+        ctx = context_text.strip()
+        q = question.strip()
+        if not ctx:
+            raise ValueError("缺少提问所依据的原文上下文")
+        if not q:
+            raise ValueError("问题不能为空")
+        prompt = build_ask_prompt(ctx, q, translation=translation, history=history)
+        t0 = time.perf_counter()
+        raw_output, usage = self._run_tutor_turn(prompt, on_delta, is_cancelled)
+        return {
+            "question": q,
+            "answer": strip_spurious_markdown_fence(q, raw_output).strip(),
+            "model": self.config.gear2_model,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+            "usage": usage,
+        }
 
     def _reset_aux_idle_timer(self) -> None:
         with self._state_lock:
@@ -862,6 +998,10 @@ class TranslationEngine:
                 self.rotate_gear1_now()
         if g2_changed and live_g2_model is not None:
             self._reap_idle_gear2()
+        with self._state_lock:
+            live_tutor_model = self._tutor_worker.model if self._tutor_worker is not None else None
+        if live_tutor_model is not None and live_tutor_model != gear2_model:
+            self._reap_idle_tutor()
 
     def _run_with_recovery(
         self,
@@ -905,13 +1045,17 @@ class TranslationEngine:
             if self._aux_idle_timer is not None:
                 self._aux_idle_timer.cancel()
                 self._aux_idle_timer = None
+            if self._tutor_idle_timer is not None:
+                self._tutor_idle_timer.cancel()
+                self._tutor_idle_timer = None
             workers = [
                 w
-                for w in (self._gear1_worker, self._gear2_worker, *self._aux_workers)
+                for w in (self._gear1_worker, self._gear2_worker, self._tutor_worker, *self._aux_workers)
                 if w is not None
             ]
             self._gear1_worker = None
             self._gear2_worker = None
+            self._tutor_worker = None
             for idx in range(len(self._aux_workers)):
                 self._aux_workers[idx] = None
         for worker in workers:
