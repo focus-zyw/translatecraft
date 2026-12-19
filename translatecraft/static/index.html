@@ -13,10 +13,15 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand-cluster">
-        <span class="brand-mark" aria-hidden="true">TC</span>
+        <svg class="brand-mark" viewBox="0 0 44 44" aria-hidden="true">
+          <path fill="currentColor" d="M2 5q11-2 18 4v31q-7-6-18-4z"/>
+          <path fill="#a2e4dc" d="M42 5q-11-2-18 4v31q7-6 18-4z"/>
+          <path fill="none" stroke="#102032" stroke-width="2" stroke-linecap="round"
+                d="M6 13l10 2m-5-1v13m17-11 10-2m-5-3v3m2 2q-1 7-7 12m2-10q2 6 8 7"/>
+        </svg>
         <div class="brand-titles">
           <h1>TranslateCraft</h1>
-          <p class="brand-sub">双语研发互译台 · Codex CLI</p>
+          <p class="brand-sub">中英翻译工作台</p>
         </div>
       </div>
 
@@ -33,15 +38,16 @@
       </div>
 
       <div class="daemon-cluster">
+        <button type="button" id="review-resume" class="btn-ghost" aria-haspopup="dialog" hidden>继续复习</button>
         <div id="daemon-status" class="status-pill" role="status" aria-live="polite">
           <span id="status-glyph" class="status-dot is-warming" aria-hidden="true"></span>
           <span id="status-text">检测引擎状态…</span>
         </div>
-        <button id="rewarm-btn" type="button" class="btn-subtle" aria-label="后台换血并重新预热引擎" title="后台换血重预热">
+        <button id="rewarm-btn" type="button" class="btn-subtle" aria-label="重新预热引擎" title="在后台重新预热引擎">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
             <path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5v3h-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <span>换血</span>
+          <span>重新预热</span>
         </button>
       </div>
     </header>
@@ -75,7 +81,7 @@
             class="source-textarea"
             rows="8"
             spellcheck="false"
-            placeholder="粘贴纯文本或完整 Markdown 文档（支持标题、列表、任务项、表格、引用与代码块，也可直接拖入 .md 文件）…"
+            placeholder="在这里输入、粘贴，或拖入 Markdown 文件…"
           ></textarea>
           <div id="source-preview" class="source-preview md-root" hidden></div>
         </div>
@@ -107,8 +113,8 @@
       <section class="sheet sheet-output" aria-labelledby="output-heading">
         <div class="sheet-bar">
           <h2 id="output-heading" class="sheet-title">译文输出</h2>
+          <span id="latency-badge" class="telemetry-pill" aria-live="polite">待命</span>
           <div class="sheet-controls">
-            <span id="latency-badge" class="telemetry-pill" aria-live="polite">待命</span>
             <div class="view-toggle" role="group" aria-label="译文视图切换">
               <button id="view-render-btn" type="button" class="view-btn is-active" aria-pressed="true">渲染</button>
               <button id="view-raw-btn" type="button" class="view-btn" aria-pressed="false" title="切换 Markdown 源码 (Alt+M)">源码</button>
@@ -126,12 +132,25 @@
           </div>
         </div>
 
-        <div id="error-banner" class="error-banner" role="alert" hidden></div>
-
         <div id="output-live" class="output-stage" aria-live="polite" aria-busy="false">
+          <div id="error-banner" class="error-banner" role="alert" hidden></div>
           <!-- Empty state -->
           <div id="empty-state" class="empty-state">
-            <p class="empty-lead">输入文本或 Markdown 文档后按 <kbd>Ctrl+Enter</kbd>，也可拖入本地 <code>.md</code> 文件直接双语对照渲染。</p>
+            <svg class="translation-mark" viewBox="0 0 180 102" aria-hidden="true">
+              <g transform="rotate(-9 60 50)">
+                <rect x="25" y="9" width="73" height="82" rx="9" fill="#203950" stroke="#5389ab"/>
+                <path d="M45 64l16-38 16 38M51 51h20" fill="none" stroke="#8ed9ff" stroke-width="4"/>
+                <path d="M41 76h41" stroke="#5389ab" stroke-width="2"/>
+              </g>
+              <g transform="rotate(7 117 55)">
+                <rect x="82" y="14" width="73" height="82" rx="9" fill="#193d40" stroke="#498c86"/>
+                <path d="M99 40h39m-21-13 3 8m9 5q-4 22-30 32m9-27q6 17 30 26"
+                      fill="none" stroke="#a2e4dc" stroke-width="4" stroke-linecap="round"/>
+              </g>
+            </svg>
+            <p class="empty-lead">按 <kbd>Ctrl+Enter</kbd> 翻译，译文将在这里显示</p>
+            <details class="shortcut-help">
+            <summary>键盘快捷键</summary>
             <ul class="shortcut-matrix">
               <li><span class="shortcut-keys"><kbd>Alt+G</kbd></span><span>在 1 档极速直译与 2 档三版精修之间换挡</span></li>
               <li><span class="shortcut-keys"><kbd>Alt+M</kbd></span><span>在 Markdown 渲染视图与原始源码之间一键切换</span></li>
@@ -140,6 +159,7 @@
               <li><span class="shortcut-keys"><kbd>Ctrl+Shift+S</kbd></span><span>将译文回填到原文框并反向回译验证</span></li>
               <li><span class="shortcut-keys"><kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd></span><span>在 2 档模式下直接复制对应语气版本的 Markdown</span></li>
             </ul>
+            </details>
           </div>
 
           <!-- Gear 1 Output View -->
@@ -170,6 +190,70 @@
         </div>
       </section>
     </main>
+
+    <div id="speech-home">
+      <section id="speech-bar" aria-label="语音朗读">
+        <div class="speech-tools">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
+          </svg>
+          <button type="button" id="speak-source" class="btn-subtle" disabled>朗读原文</button>
+          <button type="button" id="speak-target" class="btn-subtle" disabled>朗读译文</button>
+          <button type="button" id="speech-pause" class="btn-ghost" disabled>暂停</button>
+          <button type="button" id="speech-stop" class="btn-ghost" disabled>停止</button>
+        </div>
+        <div class="speech-tools">
+          <label for="speech-speed">语速</label>
+          <select id="speech-speed">
+            <option value="0.5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="0.9">0.9×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.25">1.25×</option>
+            <option value="1.5">1.5×</option>
+          </select>
+          <label for="speech-provider" class="sr-only">语音服务</label>
+          <select id="speech-provider" autocomplete="off">
+            <option value="local">本机离线 · 免费</option>
+            <option value="azure" disabled>Azure · 未配置</option>
+          </select>
+        </div>
+        <span id="speech-info" role="status">中英自动选音</span>
+        <button type="button" id="speech-offline" class="btn-subtle" hidden>改用本机重读本段</button>
+        <details id="practice">
+          <summary>双语跟读与听力循环</summary>
+          <div class="speech-tools">
+            <label for="practice-order">顺序</label>
+            <select id="practice-order">
+              <option value="both">原文 → 译文</option>
+              <option value="reverse">译文 → 原文</option>
+              <option value="source">只听原文</option>
+              <option value="target">只听译文</option>
+            </select>
+            <label for="practice-rounds">轮数</label>
+            <select id="practice-rounds">
+              <option value="1">1 轮</option>
+              <option value="2" selected>2 轮</option>
+              <option value="3">3 轮</option>
+              <option value="5">5 轮</option>
+            </select>
+            <label for="practice-gap">跟读留白</label>
+            <select id="practice-gap">
+              <option value="auto">随朗读时长</option>
+              <option value="0">不留白</option>
+              <option value="2">2 秒</option>
+              <option value="4">4 秒</option>
+              <option value="6">6 秒</option>
+            </select>
+            <button type="button" id="practice-start" class="btn-subtle">开始训练</button>
+            <button type="button" id="practice-resume" class="btn-subtle" hidden>继续训练</button>
+            <button type="button" id="practice-skip" class="btn-ghost" hidden>跳过留白</button>
+          </div>
+          <small id="practice-hint">每段播完后留出时间跟读，不录音。</small>
+          <small id="practice-saved" role="status"></small>
+        </details>
+      </section>
+    </div>
 
     <!-- Reading Tutor: on-demand grammar breakdown + context-grounded Q&A -->
     <section id="tutor-sheet" class="sheet tutor-sheet" aria-labelledby="tutor-heading">
@@ -305,13 +389,20 @@
               autocomplete="off"
             >
             <button id="filter-starred-btn" type="button" class="btn-ghost" aria-pressed="false">仅看收藏</button>
+            <button id="review-start" type="button" class="btn-ghost" aria-haspopup="dialog" disabled
+                    title="先收藏记录，再复习当前页的收藏">复习本页收藏</button>
           </div>
           <div class="history-toolbar-right">
             <span class="telemetry-text">SQLite 跨重启持久化，收藏项免于清理</span>
             <button id="clear-history-btn" type="button" class="btn-ghost">清空未收藏</button>
           </div>
         </div>
-        <ul id="history-list" class="history-list" aria-label="最近翻译历史"></ul>
+        <nav id="history-pages" class="history-pages" aria-label="互译记录分页" hidden>
+          <button id="history-prev" type="button" class="btn-ghost">上一页</button>
+          <span id="history-page" class="telemetry-text" role="status"></span>
+          <button id="history-next" type="button" class="btn-ghost">下一页</button>
+        </nav>
+        <ul id="history-list" class="history-list" aria-label="翻译历史"></ul>
       </div>
 
       <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="tab-panel" hidden>
@@ -362,8 +453,29 @@
     </footer>
   </div>
 
+  <dialog id="review" aria-labelledby="review-title">
+    <header class="review-bar">
+      <h2 id="review-title">收藏复习</h2>
+      <button id="review-close" type="button" class="btn-ghost">关闭</button>
+    </header>
+    <div id="review-status" role="status"></div>
+    <small id="review-save" role="status"></small>
+    <progress id="review-progress" aria-label="本轮已复习" value="0" max="1"></progress>
+    <label id="listen-mode" for="listen-only"><input id="listen-only" type="checkbox"> 听力模式 · 先听再看</label>
+    <div id="review-audio"></div>
+    <section id="review-card" aria-live="polite">
+      <div id="review-source" dir="auto"></div>
+      <div id="review-answer" dir="auto" hidden></div>
+    </section>
+    <div class="review-bar">
+      <button id="review-again" type="button" class="btn-ghost" hidden>还要练</button>
+      <button id="review-action" type="button" class="btn-primary">显示译文</button>
+    </div>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="/static/markdown.js"></script>
+  <script src="/static/stream.js"></script>
+  <script src="/static/speech.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

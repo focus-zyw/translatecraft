@@ -148,6 +148,102 @@ class _FakeWorker:
 
 
 class UiAndAccessibilityTests(unittest.TestCase):
+    def test_review_persists_restart_and_tracks_favorites(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = AppConfig(config_path=root / "config.json", glossary_path=root / "glossary.json",
+                            db_path=root / "review.db", web_port=0)
+            engine = TranslationEngine(cfg, worker_factory=_FakeWorker)
+            server = WorkbenchServer(cfg, engine, port=0, icon_path=root / "tc.ico")
+            url = server.start() + "/api/review"
+
+            def save(cards):
+                req = urllib.request.Request(url, data=json.dumps({"cards": cards}).encode(),
+                                             headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=3) as response:
+                    self.assertTrue(json.load(response)["ok"])
+
+            try:
+                store = engine.store
+                assert store is not None
+                ids = [store.record(TranslationResult(word, "en2zh", 1, "m", "", word))
+                       for word in ("first", "second", "third")]
+                for key in ids:
+                    store.set_starred(key, True)
+                cards = [{"id": key, "grade": grade}
+                         for key, grade in zip(reversed(ids), ("retry", "known", "pending"))]
+                save(cards)
+                for bad in (None, cards * 2, cards[::-1], [{"id": True, "grade": "retry"}],
+                            [{"id": ids[0], "grade": "bad"}], cards * 17):
+                    with self.assertRaises(urllib.error.HTTPError) as exc:
+                        save(bad)
+                    self.assertEqual(exc.exception.code, 400)
+                with urllib.request.urlopen(url, timeout=3) as response:
+                    data = json.load(response)
+                self.assertTrue(data["persistent"])
+                self.assertEqual([c["grade"] for c in data["cards"]], ["retry", "known", "pending"])
+            finally:
+                server.stop()
+                engine.close()
+
+            engine = TranslationEngine(cfg, worker_factory=_FakeWorker)
+            try:
+                store = engine.store
+                assert store is not None
+                self.assertEqual([c["id"] for c in store.load_review()], ids[::-1])
+                store.set_starred(ids[2], False)
+                store.set_starred(ids[2], True)
+                store.delete_record(ids[1])
+                self.assertEqual([c["id"] for c in store.load_review()], [ids[0]])
+                store.save_review([])
+                self.assertEqual(store.load_review(), [])
+                self.assertEqual(len(engine.history(starred_only=True)), 2)
+            finally:
+                engine.close()
+
+    def test_history_pages_and_invalid_deletes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = AppConfig(config_path=root / "config.json", glossary_path=root / "glossary.json",
+                            db_path=root / "history.db", web_port=0)
+            engine = TranslationEngine(cfg, worker_factory=_FakeWorker)
+            server = WorkbenchServer(cfg, engine, port=0, icon_path=root / "tc.ico")
+            url = server.start() + "/api/history"
+            try:
+                assert engine.store is not None
+                for i in range(53):
+                    record_id = engine.store.record(TranslationResult(
+                        f"sample_{i}", "en_to_zh", 1, "test", "", "match" if i < 52 else "other"
+                    ))
+                    if i != 51:
+                        engine.set_history_starred(record_id, True)
+
+                def read_page(query):
+                    with urllib.request.urlopen(url + query, timeout=3) as response:
+                        return json.load(response)
+
+                for query in ("?id=", "?id=bad", "?id=1&id=2", "?page=1", "?id=9223372036854775808"):
+                    with self.subTest(query=query), self.assertRaises(urllib.error.HTTPError) as error:
+                        urllib.request.urlopen(urllib.request.Request(url + query, method="DELETE"), timeout=3)
+                    self.assertEqual(error.exception.code, 400)
+                self.assertEqual(len(engine.history(limit=100)), 53)
+                for query in ("?page=0", "?page=-1", "?page=abc"):
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        read_page(query)
+                    self.assertEqual(error.exception.code, 400)
+                first = read_page("?q=match&starred=1")
+                second = read_page("?q=match&starred=1&page=2")
+                self.assertTrue(first["has_more"])
+                self.assertEqual(len(first["items"]), 50)
+                self.assertFalse(second["has_more"])
+                self.assertEqual([x["source_text"] for x in first["items"] + second["items"]],
+                                 [f"sample_{i}" for i in reversed(range(51))])
+                engine.delete_history_item(second["items"][0]["id"])
+                self.assertFalse(read_page("?q=match&starred=1")["has_more"])
+            finally:
+                server.stop()
+                engine.close()
+
     def test_wcag_aa_contrast_ratios(self) -> None:
         text_pairs = [
             (INK_PRIMARY, BG_HOUSING),
@@ -511,6 +607,8 @@ console.log('MARKDOWN_JS_OK');
         self.assertIn("MARKDOWN_JS_OK", proc.stdout)
 
     def test_upgraded_ghost_hud_renders_gears_cleanly(self) -> None:
+        import gc
+        self.addCleanup(gc.collect)
         cfg = AppConfig()
         engine = TranslationEngine(cfg, worker_factory=lambda g, m, e: _FakeWorker(g, m, e))
         hud = GhostHudApp(config=cfg, engine=engine)

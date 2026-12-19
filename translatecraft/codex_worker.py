@@ -22,6 +22,15 @@ class WorkerStreamError(RuntimeError):
     """The local Codex process or translation turn failed."""
 
 
+class TurnCancelled(RuntimeError):
+    """Cancellation is intentional and must bypass stream recovery."""
+
+
+def check_cancelled(is_cancelled: CancelCheck | None) -> None:
+    if is_cancelled is not None and is_cancelled():
+        raise TurnCancelled("请求已取消")
+
+
 class CodexWorker:
     """A persistent, ephemeral Codex session that runs one translation at a time."""
 
@@ -112,16 +121,17 @@ class CodexWorker:
         except (OSError, ValueError) as exc:
             raise WorkerStreamError(f"无法向 Codex CLI 发送请求：{exc}") from exc
 
-    def _messages(self, timeout: float) -> Iterator[dict]:
+    def _messages(self, timeout: float, is_cancelled: CancelCheck | None = None) -> Iterator[dict]:
         deadline = time.monotonic() + timeout
         while not self.closed:
+            check_cancelled(is_cancelled)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise WorkerStreamError("等待 Codex CLI 响应超时")
             try:
-                line = self._stdout.get(timeout=remaining)
-            except Empty as exc:
-                raise WorkerStreamError("等待 Codex CLI 响应超时") from exc
+                line = self._stdout.get(timeout=min(remaining, 0.1) if is_cancelled else remaining)
+            except Empty:
+                continue
             if line is None:
                 detail = " | ".join(self._stderr.copy())
                 raise WorkerStreamError(f"Codex CLI 已退出。{detail}")
@@ -140,11 +150,14 @@ class CodexWorker:
                 yield message
         raise WorkerStreamError("Codex 翻译会话已关闭")
 
-    def _request(self, method: str, params: dict, notifications: list[dict] | None = None) -> dict:
+    def _request(
+        self, method: str, params: dict, notifications: list[dict] | None = None,
+        is_cancelled: CancelCheck | None = None,
+    ) -> dict:
         request_id = self._next_id
         self._next_id += 1
         self._send({"id": request_id, "method": method, "params": params})
-        for message in self._messages(timeout=30):
+        for message in self._messages(timeout=30, is_cancelled=is_cancelled):
             if message.get("id") != request_id:
                 if notifications is not None:
                     notifications.append(message)
@@ -178,9 +191,11 @@ class CodexWorker:
                 "config": {"mcp_servers": mcp_servers},
             })
             self._thread_id = result["thread"]["id"]
-            response, _ = self._run_turn("Reply with the single word READY and nothing else.")
-            if response != "READY":
-                raise WorkerStreamError("Codex 翻译会话预热失败")
+            # Only the background Gear 1 pool needs a model preflight. On-demand
+            # polish and tutor sessions can use their first real request directly.
+            # In particular, the tutor must answer in Chinese, not a READY sentinel.
+            if self.gear == 1:
+                self._run_turn("Reply with the single word READY and nothing else.")
             self.warmed = True
 
     def send_turn(
@@ -189,8 +204,12 @@ class CodexWorker:
         on_delta: DeltaCallback | None = None,
         is_cancelled: CancelCheck | None = None,
     ) -> tuple[str, dict]:
-        with self.lock:
+        while not self.lock.acquire(timeout=0.1 if is_cancelled else -1):
+            check_cancelled(is_cancelled)
+        try:
             return self._translate(prompt, on_delta, is_cancelled)
+        finally:
+            self.lock.release()
 
     def try_send_turn(
         self,
@@ -208,8 +227,11 @@ class CodexWorker:
     def _translate(
         self, prompt: str, on_delta: DeltaCallback | None, is_cancelled: CancelCheck | None,
     ) -> tuple[str, dict]:
+        # A queued cancellation must not tear down a healthy shared session.
+        check_cancelled(is_cancelled)
         try:
             result = self._run_turn(prompt, on_delta, is_cancelled)
+            check_cancelled(is_cancelled)
         except Exception:
             self.close()
             raise
@@ -227,7 +249,7 @@ class CodexWorker:
         params = {"threadId": self._thread_id, "input": [{"type": "text", "text": prompt}]}
         if self.effort:
             params["effort"] = self.effort
-        started = self._request("turn/start", params, notifications=pending)
+        started = self._request("turn/start", params, notifications=pending, is_cancelled=is_cancelled)
         turn_id = started["turn"]["id"]
         partials: dict[str, str] = {}
         commentary: set[str] = set()
@@ -240,9 +262,10 @@ class CodexWorker:
 
         def events() -> Iterator[dict]:
             yield from pending
-            yield from self._messages(timeout=150)
+            yield from self._messages(timeout=150, is_cancelled=is_cancelled)
 
         for event in events():
+            check_cancelled(is_cancelled)
             method = event.get("method")
             params = event.get("params", {})
             if params.get("threadId") != self._thread_id:

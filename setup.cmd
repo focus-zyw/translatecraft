@@ -12,14 +12,11 @@ echo ==================================================
 echo.
 
 set "PY_CMD="
-where py >nul 2>&1
-if %ERRORLEVEL%==0 (
-    set "PY_CMD=py -3"
-) else (
-    where python >nul 2>&1
-    if %ERRORLEVEL%==0 (
-        set "PY_CMD=python"
-    )
+py -3 --version >nul 2>&1
+if not errorlevel 1 set "PY_CMD=py -3"
+if not defined PY_CMD (
+    python --version >nul 2>&1
+    if not errorlevel 1 set "PY_CMD=python"
 )
 
 if "%PY_CMD%"=="" (

@@ -201,9 +201,30 @@
     els.directionBtn.classList.toggle("is-en2zh", state.effectiveDirection === "en2zh");
   }
 
+  function discardActiveTranslation() {
+    state.abortController?.abort();
+    state.abortController = null;
+    els.outputLive.setAttribute("aria-busy", "false");
+    els.submitBtn.disabled = false;
+    els.submitLabel.textContent = "开始互译";
+    els.cancelBtn.hidden = true;
+  }
+
   function updateCounter() {
     const val = els.sourceInput.value;
     const trimmed = val.trim();
+    // Programmatic changes (clear, imports and history) do not fire an input event.
+    if (trimmed !== tutor.contextKey) {
+      syncTutorContext();
+      discardActiveTranslation();
+      state.lastResult = null;
+      state.lastStreamRaw = "";
+      els.gear1View.hidden = els.gear2View.hidden = true;
+      els.upgradeGear2Btn.hidden = els.errorBanner.hidden = true;
+      els.copyPrimaryBtn.disabled = els.swapIoBtn.disabled = els.exportMdBtn.disabled = true;
+      els.emptyState.hidden = false;
+      els.latencyBadge.textContent = "待命";
+    }
     const lines = trimmed ? trimmed.split(/\r?\n/).length : 0;
     const mdTag = trimmed && MD.isMarkdown(trimmed) ? " · Markdown" : "";
     els.charCounter.textContent = `${trimmed.length} 字 · ${lines} 行${mdTag}`;
@@ -211,6 +232,7 @@
       els.regenerateBtn.disabled = !trimmed && !state.lastResult;
     }
     updateDirectionUI();
+    speech.stop();
     if (state.sourcePreview) {
       renderSourcePreview();
     }
@@ -414,6 +436,7 @@
 
   function renderResult(res) {
     state.lastResult = res;
+    speech.sync();
     state.lastStreamRaw = "";
     els.errorBanner.hidden = true;
     els.emptyState.hidden = true;
@@ -471,9 +494,11 @@
     if (state.abortController) {
       state.abortController.abort();
     }
-    state.abortController = new AbortController();
+    const controller = new AbortController();
+    state.abortController = controller;
     state.userAborted = false;
     state.lastResult = null;
+    speech.stop();
     state.lastStreamRaw = "";
 
     els.errorBanner.hidden = true;
@@ -510,45 +535,23 @@
           direction: state.direction,
           bypass_cache: Boolean(bypassCache),
         }),
-        signal: state.abortController.signal,
+        signal: controller.signal,
       });
-
-      if (!resp.ok || !resp.body) {
-        const errData = await resp.json().catch(() => ({}));
-        throw new Error(errData.error || `HTTP ${resp.status}`);
-      }
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const ev = JSON.parse(line);
-          if (ev.type === "delta") {
-            state.lastStreamRaw = ev.text;
-            if (ev.gear === 1) {
-              const preview = ev.text.split("NAMING:")[0].trim();
-              renderContentBlock(els.gear1Prose, preview, true);
-            } else {
-              const parsed = parseGear2Partial(ev.text);
-              renderGear2Cards(parsed.variants, parsed.note, true);
-            }
-          } else if (ev.type === "result") {
-            renderResult(ev.result);
-            refreshHistory();
-          } else if (ev.type === "error") {
-            throw new Error(ev.error);
-          }
+      const result = await readTranslationStream(resp, controller.signal, (ev) => {
+        state.lastStreamRaw = ev.text;
+        if (ev.gear === 1) {
+          const preview = ev.text.split("NAMING:")[0].trim();
+          renderContentBlock(els.gear1Prose, preview, true);
+        } else {
+          const parsed = parseGear2Partial(ev.text);
+          renderGear2Cards(parsed.variants, parsed.note, true);
         }
-      }
+      });
+      controller.signal.throwIfAborted();
+      renderResult(result);
+      refreshHistory();
     } catch (err) {
+      if (state.abortController !== controller) return;
       if (err.name === "AbortError") {
         if (state.userAborted) {
           els.latencyBadge.textContent = "已中止";
@@ -557,6 +560,7 @@
             els.gear2View.hidden = true;
             els.emptyState.hidden = false;
           }
+          syncTutorContext();
           showToast("已中止当前互译");
         }
       } else {
@@ -565,6 +569,8 @@
         els.latencyBadge.textContent = "异常";
       }
     } finally {
+      if (state.abortController !== controller) return;
+      state.abortController = null;
       state.userAborted = false;
       els.outputLive.setAttribute("aria-busy", "false");
       els.submitBtn.disabled = false;
@@ -637,9 +643,11 @@
 
   async function refreshStatus() {
     try {
+      const updateRate = speech.rateListener();
       const resp = await fetch("/api/status");
       if (!resp.ok) return;
       const data = await resp.json();
+      updateRate(data.speech_rate);
       state.models.g1 = data.gear1_model || state.models.g1;
       state.models.g2 = data.gear2_model || state.models.g2;
       els.hotkeySummary.textContent = `桌面全局热键：${data.hotkey_selection} 选中即译 · ${data.hotkey_input} 输入互译`;
@@ -735,17 +743,210 @@
     }
   }
 
-  async function refreshHistory() {
+  const review = document.getElementById("review");
+  const reviewStart = document.getElementById("review-start");
+  const reviewResume = document.getElementById("review-resume");
+  const reviewSave = document.getElementById("review-save");
+  const reviewAction = document.getElementById("review-action");
+  const reviewAgain = document.getElementById("review-again");
+  const reviewAnswer = document.getElementById("review-answer");
+  const reviewProgress = document.getElementById("review-progress");
+  let pageFavorites = [];
+  let round = [];
+  let retry = [];
+  let cardIndex = 0;
+  let savedRound = [];
+  let persistent = false;
+  let saveQueue = Promise.resolve();
+  let reviewVersion = 0;
+  const listenOnly = document.getElementById("listen-only");
+  const cardSource = document.getElementById("review-source");
+  const speech = createSpeechPlayer(translated => {
+    const item = review.open ? round[cardIndex] : state.lastResult;
+    if (review.open && (!item || (translated && reviewAnswer.hidden))) return null;
+    const text = translated ? item?.translation : review.open ? item.source_text : els.sourceInput.value.trim();
+    if (!text) return null;
+    const direction = item?.direction || state.effectiveDirection;
+    const chinese = translated ? direction === "en2zh" : direction === "zh2en";
+    return { text, lang: chinese ? "zh-CN" : "en-US" };
+  }, () => {
+    const next = round[cardIndex + 1];
+    if (!review.open || !listenOnly.checked || !next) return null;
+    return { text: next.source_text, lang: next.direction === "zh2en" ? "zh-CN" : "en-US" };
+  });
+  try { listenOnly.checked = localStorage.getItem("tc-listen-only") === "1"; } catch {}
+  listenOnly.addEventListener("change", () => {
+    try { localStorage.setItem("tc-listen-only", listenOnly.checked ? "1" : "0"); } catch {}
+    showCard();
+  });
+
+  function updateResume(cards) {
+    savedRound = cards;
+    const left = cards.filter(c => c.grade === "pending").length;
+    const practice = cards.filter(c => c.grade === "retry").length;
+    reviewResume.hidden = !left && !practice;
+    reviewResume.textContent = left ? `继续复习 · 剩 ${left} 条` : `重练 ${practice} 条`;
+    reviewStart.title = reviewResume.hidden ? "复习当前页的收藏" : "开启新一轮将替换上次进度";
+  }
+
+  async function loadReview() {
+    const version = ++reviewVersion;
+    await saveQueue;
+    try {
+      const resp = await fetch("/api/review", { cache: "no-store" });
+      if (!resp.ok) throw new Error();
+      const data = await resp.json();
+      if (version !== reviewVersion) return;
+      persistent = data.persistent;
+      updateResume(data.cards);
+    } catch {
+      if (version === reviewVersion) showToast("复习进度读取失败，请刷新重试");
+    }
+  }
+
+  function saveRound() {
+    const cards = round.map((item, index) => ({
+      ...item, grade: index >= cardIndex ? "pending" : retry.includes(item) ? "retry" : "known",
+    }));
+    const snapshot = cards.every(c => c.grade === "known") ? [] : cards;
+    updateResume(snapshot);
+    if (!persistent) {
+      reviewSave.textContent = "仅本次页面有效";
+      return;
+    }
+    const version = ++reviewVersion;
+    const body = JSON.stringify({ cards: snapshot.map(({ id, grade }) => ({ id, grade })) });
+    reviewSave.textContent = "正在保存…";
+    // Serialize quick successive grades so an older write cannot overwrite a newer one.
+    saveQueue = saveQueue.then(async () => {
+      const resp = await fetch("/api/review", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true,
+      });
+      if (!resp.ok) throw new Error();
+      if (version === reviewVersion) reviewSave.textContent = "进度已保存到本机";
+    }).catch(() => {
+      if (version !== reviewVersion) return;
+      reviewSave.textContent = "保存失败，刷新后可能丢失进度";
+      if (!review.open) showToast(reviewSave.textContent);
+    });
+  }
+
+  function showCard() {
+    const item = round[cardIndex];
+    reviewProgress.max = round.length;
+    reviewProgress.value = cardIndex;
+    document.getElementById("review-status").textContent = item
+      ? `第 ${cardIndex + 1} / ${round.length} 条 · ${item.direction === "zh2en" ? "中译英" : "英译中"} · ${item.gear} 档`
+      : `本轮完成 · 记住了 ${round.length - retry.length} 条 · 还要练 ${retry.length} 条`;
+    const listening = Boolean(item && listenOnly.checked);
+    cardSource.classList.toggle("is-masked", listening);
+    cardSource.textContent = item
+      ? listening ? "听原文，想一想它的意思。可点「朗读原文」重听。" : item.source_text
+      : retry.length ? "再练一次刚才没记住的内容。" : "本轮收藏已全部记住。";
+    reviewAgain.hidden = reviewAnswer.hidden = true;
+    reviewAnswer.textContent = "";
+    document.getElementById("review-card").scrollTop = 0;
+    reviewAction.textContent = item ? (listening ? "核对原文和译文" : "显示译文") : retry.length ? "重练未记住的条目" : "完成";
+    document.getElementById("listen-mode").hidden = !item;
+    document.getElementById("review-audio").hidden = !item;
+    speech.move(true);
+    if (listening) speech.speak();
+    reviewAction.focus();
+  }
+
+  function beginRound(items) {
+    round = items;
+    retry = [];
+    cardIndex = 0;
+    saveRound();
+    showCard();
+  }
+
+  reviewResume.addEventListener("click", async () => {
+    if (persistent) await loadReview();
+    if (reviewResume.hidden || review.open) return;
+    round = savedRound;
+    retry = round.filter(c => c.grade === "retry");
+    cardIndex = round.length - round.filter(c => c.grade === "pending").length;
+    review.showModal();
+    reviewSave.textContent = persistent ? "已恢复上次进度" : "仅本次页面有效";
+    if (cardIndex === round.length) beginRound(retry);
+    else showCard();
+  });
+  reviewStart.addEventListener("click", () => {
+    if (!pageFavorites.length) return;
+    if (!reviewResume.hidden && !window.confirm("开始新一轮会替换未完成的复习进度。继续吗？")) return;
+    review.showModal();
+    beginRound(pageFavorites);
+  });
+  document.getElementById("review-close").addEventListener("click", () => review.close());
+  review.addEventListener("close", () => {
+    speech.move(false);
+    round = [];
+    retry = [];
+    reviewAnswer.textContent = "";
+    document.getElementById("review-source").textContent = "";
+  });
+  reviewAgain.addEventListener("click", () => {
+    retry.push(round[cardIndex++]);
+    saveRound();
+    showCard();
+  });
+  reviewAction.addEventListener("click", () => {
+    const item = round[cardIndex];
+    if (!item) {
+      if (retry.length) beginRound(retry);
+      else review.close();
+    } else if (reviewAnswer.hidden) {
+      cardSource.classList.remove("is-masked");
+      cardSource.textContent = item.source_text;
+      reviewAnswer.textContent = item.translation;
+      reviewAnswer.hidden = reviewAgain.hidden = false;
+      speech.sync();
+      reviewAction.textContent = "记住了";
+      reviewAnswer.scrollIntoView({ block: "nearest" });
+    } else {
+      cardIndex++;
+      saveRound();
+      showCard();
+    }
+  });
+
+  const historyPages = document.getElementById("history-pages");
+  const historyPrev = document.getElementById("history-prev");
+  const historyNext = document.getElementById("history-next");
+  let historyPage = 1;
+  let historyRequest = 0;
+  historyPrev.addEventListener("click", () => refreshHistory(historyPage - 1));
+  historyNext.addEventListener("click", () => refreshHistory(historyPage + 1));
+
+  async function refreshHistory(page = 1, fallback = false) {
+    const request = ++historyRequest;
+    reviewStart.disabled = true;
+    els.historyList.setAttribute("aria-busy", "true");
     try {
       const params = new URLSearchParams();
+      if (page > 1) params.set("page", String(page));
       if (state.historyQuery) params.set("q", state.historyQuery);
       if (state.historyStarredOnly) params.set("starred", "1");
       const qs = params.toString();
       const resp = await fetch(qs ? `/api/history?${qs}` : "/api/history");
-      if (!resp.ok) return;
+      if (!resp.ok) throw new Error("History unavailable");
       const data = await resp.json();
+      if (request !== historyRequest) return;
       const items = data.items || [];
-      els.historyCount.textContent = String(items.length);
+      // A deletion may empty the last page. Bound retries if another client cleared everything.
+      if (!items.length && page > 1) return refreshHistory(fallback ? 1 : page - 1, true);
+      historyPage = page;
+      pageFavorites = items.filter(item => item.starred && item.translation);
+      reviewStart.disabled = !pageFavorites.length;
+      reviewStart.textContent = `复习本页收藏（${pageFavorites.length}）`;
+      historyPages.hidden = page === 1 && !data.has_more;
+      historyPrev.disabled = page === 1;
+      historyNext.disabled = !data.has_more;
+      document.getElementById("history-page").textContent = `第 ${page} 页 · 本页 ${items.length} 条`;
+      const seen = (page - 1) * (data.page_size || items.length) + items.length;
+      els.historyCount.textContent = data.has_more ? `${seen}+` : String(seen);
       els.historyList.textContent = "";
 
       if (!items.length) {
@@ -784,6 +985,7 @@
 
         btn.append(meta, src, dst);
         btn.addEventListener("click", () => {
+          discardActiveTranslation();
           els.sourceInput.value = item.source_text;
           updateCounter();
           setGear(item.gear, false);
@@ -819,7 +1021,8 @@
             body: JSON.stringify({ id: item.id, starred: nextStar }),
           });
           if (res.ok) {
-            refreshHistory();
+            refreshHistory(historyPage);
+            if (!nextStar && persistent) loadReview();
             showToast(nextStar ? "已加入收藏" : "已取消收藏");
           }
         });
@@ -837,7 +1040,8 @@
             method: "DELETE",
           });
           if (res.ok) {
-            refreshHistory();
+            refreshHistory(historyPage);
+            if (persistent) loadReview();
             showToast("已删除该条记录");
           }
         });
@@ -847,7 +1051,9 @@
         els.historyList.appendChild(li);
       }
     } catch {
-      /* ignore transient */
+      if (request === historyRequest) showToast("互译记录加载失败，请重试");
+    } finally {
+      if (request === historyRequest) els.historyList.removeAttribute("aria-busy");
     }
   }
 
@@ -1006,7 +1212,7 @@
 
   els.rewarmBtn.addEventListener("click", async () => {
     await fetch("/api/warmup", { method: "POST" });
-    showToast("已触发后台换血预热");
+    showToast("正在后台重新预热引擎");
     refreshStatus();
   });
 
@@ -1127,7 +1333,7 @@
   els.clearHistoryBtn.addEventListener("click", async () => {
     if (!clearConfirmPending) {
       clearConfirmPending = true;
-      els.clearHistoryBtn.textContent = "确认清空未收藏？";
+      els.clearHistoryBtn.textContent = "确认清空所有页未收藏记录？";
       els.clearHistoryBtn.classList.add("is-danger-confirm");
       clearTimeout(clearConfirmTimer);
       clearConfirmTimer = setTimeout(resetClearConfirm, 3200);
@@ -1140,6 +1346,7 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    if (review.open) return;
     if (e.key === "Escape" && tutor.controller) {
       e.preventDefault();
       abortTutor();
@@ -1203,7 +1410,6 @@
     contextKey: "",
     history: [], // [{ q, a }]
     controller: null,
-    userAborted: false,
   };
 
   function currentTutorContext() {
@@ -1222,8 +1428,14 @@
   function syncTutorContext() {
     const { source, translation } = currentTutorContext();
     if (source !== tutor.contextKey) {
+      if (tutor.controller) {
+        tutor.controller.abort();
+        tutor.controller = null;
+        setTutorBusy(false);
+      }
       // New source text: start a fresh conversation bound to it
       tutor.contextKey = source;
+      tutorEls.latency.textContent = "手动触发";
       tutor.history = [];
       tutorEls.thread.textContent = "";
       tutorEls.analysis.textContent = "";
@@ -1256,43 +1468,20 @@
     tutorEls.latency.textContent = "异常";
   }
 
-  async function streamTutor(url, payload, onDelta) {
+  async function streamTutor(url, payload, controller, onDelta) {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    return readTranslationStream(resp, controller.signal, (ev) => onDelta(ev.text || ""));
+  }
+
+  function startTutorRequest() {
     if (tutor.controller) tutor.controller.abort();
     tutor.controller = new AbortController();
-    tutor.userAborted = false;
-    let result = null;
-    try {
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal: tutor.controller.signal,
-      });
-      if (!resp.ok || !resp.body) {
-        const errData = await resp.json().catch(() => ({}));
-        throw new Error(errData.error || `HTTP ${resp.status}`);
-      }
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const ev = JSON.parse(line);
-          if (ev.type === "delta") onDelta(ev.text || "");
-          else if (ev.type === "result") result = ev.result;
-          else if (ev.type === "error") throw new Error(ev.error);
-        }
-      }
-      return result;
-    } finally {
-      tutor.controller = null;
-    }
+    return tutor.controller;
   }
 
   function formatTutorLatency(res) {
@@ -1313,24 +1502,31 @@
     renderSkeleton(tutorEls.analysis);
     setTutorBusy(true, "语法拆解中…");
     tutorEls.sheet.scrollIntoView({ behavior: "smooth", block: "start" });
+    const controller = startTutorRequest();
     try {
       const res = await streamTutor(
         "/api/analyze/stream",
         { text: source, translation, direction: state.direction, bypass_cache: Boolean(bypassCache) },
+        controller,
         (partial) => MD.renderMarkdown(tutorEls.analysis, partial, { streaming: true, onCopyCode: handleCopyCodeBlock })
       );
+      if (tutor.controller !== controller) return;
       if (res) {
         MD.renderMarkdown(tutorEls.analysis, res.markdown, { streaming: false, onCopyCode: handleCopyCodeBlock });
         tutorEls.latency.textContent = `拆解 · ${formatTutorLatency(res)}`;
       }
     } catch (err) {
+      if (tutor.controller !== controller) return;
       if (err.name === "AbortError") {
         tutorEls.latency.textContent = "已中止";
       } else {
         showTutorError(`语法拆解失败：${err.message}`);
       }
     } finally {
-      setTutorBusy(false);
+      if (tutor.controller === controller) {
+        tutor.controller = null;
+        setTutorBusy(false);
+      }
     }
   }
 
@@ -1372,24 +1568,28 @@
     setTutorBusy(true, "思考中…");
 
     let lastPartial = "";
+    const controller = startTutorRequest();
     try {
       const res = await streamTutor(
         "/api/ask/stream",
         { context: source, translation, question: q, history: tutor.history.slice(-6) },
+        controller,
         (partial) => {
           lastPartial = partial;
           MD.renderMarkdown(answerBody, partial, { streaming: true, onCopyCode: handleCopyCodeBlock });
         }
       );
-      const answer = res ? res.answer : lastPartial;
+      if (tutor.controller !== controller) return;
+      const answer = res.answer;
       MD.renderMarkdown(answerBody, answer, { streaming: false, onCopyCode: handleCopyCodeBlock });
       if (answer) tutor.history.push({ q, a: answer });
       tutorEls.latency.textContent = `回答 · ${formatTutorLatency(res)}`;
     } catch (err) {
+      if (tutor.controller !== controller) return;
       if (err.name === "AbortError") {
         if (lastPartial) {
           MD.renderMarkdown(answerBody, lastPartial, { streaming: false });
-          tutor.history.push({ q, a: lastPartial });
+          answerBody.append("（已中止）");
         } else {
           answerBody.textContent = "（已中止）";
         }
@@ -1399,13 +1599,15 @@
         showTutorError(`提问失败：${err.message}`);
       }
     } finally {
-      setTutorBusy(false);
+      if (tutor.controller === controller) {
+        tutor.controller = null;
+        setTutorBusy(false);
+      }
     }
   }
 
   function abortTutor() {
     if (!tutor.controller) return;
-    tutor.userAborted = true;
     tutor.controller.abort();
   }
 
@@ -1431,10 +1633,6 @@
   tutorEls.quickChips.forEach((chip) => {
     chip.addEventListener("click", () => runTutorAsk(chip.dataset.ask));
   });
-  els.sourceInput.addEventListener("input", () => {
-    clearTimeout(tutor.syncTimer);
-    tutor.syncTimer = setTimeout(syncTutorContext, 400);
-  });
 
   // Boot
   try {
@@ -1448,6 +1646,7 @@
   syncTutorContext();
   refreshStatus();
   refreshGlossary();
+  loadReview();
   refreshHistory();
   refreshSettings();
   setInterval(refreshStatus, 4000);

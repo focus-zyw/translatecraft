@@ -190,6 +190,9 @@ class TutorApiTests(unittest.TestCase):
 
 class TutorHudTests(unittest.TestCase):
     def test_hud_tutor_panel_flow(self) -> None:
+        # Finalize Tk widget cycles on the creating thread before HTTP workers run.
+        import gc
+        self.addCleanup(gc.collect)
         from translatecraft.hud_ui import GhostHudApp
 
         with tempfile.TemporaryDirectory(prefix="tc_tutor_hud_") as tmp:

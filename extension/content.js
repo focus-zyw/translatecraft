@@ -360,8 +360,115 @@
   }
 
   // Export pure helpers for automated Node unit tests
+  function localReader(synth, Utterance) {
+    let active = null;
+    function stop() {
+      const old = active;
+      active = null;
+      if (!old) return;
+      if (old.rest) clearTimeout(old.rest.timer);
+      if (old.utterance) synth.cancel();
+      old.report("");
+    }
+
+    function tick(job) {
+      if (job !== active || !job.rest || job.paused) return;
+      const left = job.rest.until - Date.now();
+      if (left <= 0) return skip();
+      job.report(job.prefix + "请跟读 " + Math.ceil(left / 1000) + " 秒", "gap");
+      job.rest.timer = setTimeout(() => tick(job), Math.min(250, left));
+    }
+
+    function pauseGap() {
+      if (!active?.rest) return;
+      const job = active;
+      job.paused = !job.paused;
+      if (job.paused) {
+        clearTimeout(job.rest.timer);
+        job.rest.left = job.rest.until - Date.now();
+        job.report(job.prefix + "已暂停", "paused");
+      } else {
+        job.rest.until = Date.now() + job.rest.left;
+        tick(job);
+      }
+    }
+
+    function skip() {
+      if (!active?.rest) return;
+      const job = active;
+      clearTimeout(job.rest.timer);
+      job.rest = null;
+      job.paused = false;
+      job.next();
+    }
+
+    function play(sides, rate, report, rounds, gap, offset = 0, checkpoint = null) {
+      stop();
+      const voices = synth.getVoices().filter(v => v.localService);
+      const tracks = [];
+      for (const {text, lang, name} of sides) {
+        const voice = voices.find(v => v.lang.replace("_", "-") === lang)
+          || voices.find(v => v.lang.split(/[-_]/)[0] === lang.slice(0, 2));
+        if (!voice) return report("未找到 " + lang + " 本机语音，请安装语音包后重试");
+        if (!text.trim()) return report("没有可朗读的正文");
+        tracks.push({text, name, voice});
+      }
+      let side = offset;
+      let text = "";
+      let voice;
+      const job = active = { report, next };
+      function next() {
+        if (active !== job) return;
+        text = text.trim();
+        if (!text) {
+          checkpoint?.(side);
+          if (side === tracks.length * rounds) {
+            active = null;
+            report(tracks[0].name ? `训练完成 · 共 ${rounds} 轮` : "朗读完成");
+            return;
+          }
+          const track = tracks[side % tracks.length];
+          const turn = Math.floor(side / tracks.length) + 1;
+          job.prefix = track.name ? `${turn}/${rounds} 轮 · ${track.name} · ` : "";
+          voice = track.voice;
+          text = track.text.trim();
+          side++;
+        }
+        const head = Array.from(text.slice(0, 320)).slice(0, 160).join("");
+        const end = text.length === head.length ? head.length :
+          Math.max(...Array.from(" 。！？.!?\n", c => head.lastIndexOf(c) + 1)) || head.length;
+        const line = job.utterance = new Utterance(text.slice(0, end));
+        text = text.slice(end);
+        Object.assign(line, { voice, lang: voice.lang, rate });
+        let started = Date.now();
+        line.onstart = () => { started = Date.now(); };
+        line.onend = () => {
+          if (active !== job || job.utterance !== line) return;
+          job.utterance = null;
+          if (!gap) return next();
+          const seconds = gap === "auto" ? Math.min(20, Math.max(2, Math.ceil((Date.now() - started) / 1000))) : gap;
+          job.rest = { until: Date.now() + seconds * 1000 };
+          tick(job);
+        };
+        line.onerror = () => {
+          if (active !== job || job.utterance !== line) return;
+          active = null;
+          report("朗读失败，请检查系统语音");
+        };
+        report(job.prefix + "朗读中", "playing");
+        synth.speak(line);
+      }
+      next();
+    }
+    function read(text, lang, rate, report) {
+      play([{ text, lang }], rate, report, 1, 0);
+    }
+    return { read, play, stop, pauseGap, skip };
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
+      localReader,
       detectTextDirection,
       shouldTranslateText,
       extractBlockText,
@@ -375,6 +482,207 @@
   // Guard against double injection in the same extension world
   if (window.__translateCraftExtensionLoaded) return;
   window.__translateCraftExtensionLoaded = true;
+
+  const reader = window.speechSynthesis && window.SpeechSynthesisUtterance
+    ? localReader(window.speechSynthesis, window.SpeechSynthesisUtterance) : null;
+  if (reader) {
+    window.speechSynthesis.getVoices();
+    window.addEventListener("pagehide", reader.stop);
+  }
+
+  const rates = [1, 1.25, 1.5, 0.5, 0.75, 0.9];
+  const practicePrefs = { order: "both", rounds: "2", gap: "auto" };
+  let practiceWrites = Promise.resolve();
+  let practiceRevision = 0;
+  function savePractice(payload, note) {
+    ++practiceRevision;
+    practiceWrites = practiceWrites.then(async () => {
+      const body = await payload;
+      const saved = await safeSendMessage({ type: "TC_PRACTICE", body });
+      if (!saved?.prefs) note.textContent = "未连接训练库，本次更改未保存";
+    });
+  }
+  let speechRate = 1;
+  let rateRevision = 0;
+  let rateWrite = Promise.resolve();
+  function displayRate(rate) {
+    speechRate = rate;
+    for (const rec of state.elementsById.values()) {
+      if (rec.speed) rec.speed.textContent = rate + "×";
+    }
+  }
+  async function refreshRate() {
+    for (const rec of state.elementsById.values()) rec.refreshPractice?.();
+    const version = ++rateRevision;
+    await rateWrite;
+    const result = await safeSendMessage({ type: "TC_SPEECH_RATE" });
+    if (version === rateRevision && rates.includes(result?.rate) && result.rate !== speechRate) {
+      displayRate(result.rate);
+    }
+  }
+
+  function addReader(rec, translation) {
+    if (!reader || rec.el.closest("button, a, [role=button]")) return;
+    if (!rateRevision) {
+      refreshRate();
+      window.addEventListener("focus", refreshRate);
+      window.setInterval(() => {
+        if (!document.hidden && document.querySelector('tc-bilingual-block:not([hidden])')) refreshRate();
+      }, 4000);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) refreshRate();
+      });
+    }
+    const host = document.createElement("span");
+    const root = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { display:inline-block; max-width:100%; color:inherit; }
+      button,output,select { font: 12px/1.6 system-ui; }
+      button,output { color:inherit; }
+      button { border:0; background:transparent; cursor:pointer; padding:2px 5px; border-radius:5px; }
+      button:hover,button:focus-visible { background:color-mix(in srgb,currentColor 14%,transparent); }
+      output { margin-inline-start:4px; }
+      .panel { display:flex; flex-wrap:wrap; gap:4px; align-items:center; padding:5px 2px; }
+      .panel[hidden] { display:none; }
+      select { padding:3px; border:1px solid #8888; border-radius:5px; }
+    `;
+    root.append(style);
+    const status = document.createElement("output");
+    status.setAttribute("aria-label", "朗读状态");
+    let panel, pause, skip, observer;
+    const report = (message, phase) => {
+      status.textContent = message;
+      if (pause) {
+        pause.hidden = skip.hidden = phase !== "gap" && phase !== "paused";
+        pause.textContent = phase === "paused" ? "继续" : "暂停";
+      }
+      if (phase && !observer) {
+        observer = new MutationObserver(() => {
+          if (!host.isConnected) reader.stop();
+        });
+        observer.observe(document, {childList:true, subtree:true});
+      } else if (!phase && observer) {
+        observer.disconnect();
+        observer = null;
+      }
+    };
+    function button(label, action, parent = root) {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.textContent = label;
+      el.onclick = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.isTrusted) action();
+      };
+      parent.append(el);
+      return el;
+    }
+    const zh = rec.direction === "zh2en";
+    button("读原文", () => reader.read(rec.text, zh ? "zh-CN" : "en-US", speechRate, report));
+    button("读译文", () => reader.read(translation, zh ? "en-US" : "zh-CN", speechRate, report));
+    button("停止", () => { reader.stop(); report(""); });
+    rec.speed = button(speechRate + "×", () => {
+      reader.stop();
+      const rate = rates[(rates.indexOf(speechRate) + 1) % rates.length];
+      const version = ++rateRevision;
+      displayRate(rate);
+      rateWrite = rateWrite.then(async () => {
+        const result = await safeSendMessage({ type: "TC_SPEECH_RATE", rate });
+        if (version === rateRevision && result?.rate !== rate) report("语速仅本页有效");
+      });
+    });
+    const toggle = button("跟读", () => {
+      if (!panel) buildPractice();
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute("aria-expanded", String(!panel.hidden));
+      if (!panel.hidden) rec.refreshPractice();
+      if (panel.hidden && observer) reader.stop();
+    });
+    toggle.setAttribute("aria-expanded", "false");
+    function buildPractice() {
+      panel = document.createElement("span");
+      panel.className = "panel";
+      panel.hidden = true;
+      panel.addEventListener("click", e => e.stopPropagation());
+      root.append(panel);
+      const material = [zh ? "zh-CN" : "en-US", rec.text, translation]
+        .map(value => value.trim().replace(/\r\n/g, "\n"));
+      const key = safeSendMessage({ type: "TC_PRACTICE_KEY", material });
+      const note = document.createElement("output");
+      note.setAttribute("aria-label", "训练进度");
+      let offset = 0;
+      function select(key, label, values) {
+        const el = document.createElement("select");
+        el.setAttribute("aria-label", label);
+        for (const [value, name] of values) el.add(new Option(name, value));
+        el.value = practicePrefs[key];
+        el.onchange = e => {
+          if (!e.isTrusted) return;
+          if (observer) reader.stop();
+          practicePrefs[key] = el.value;
+          offset = 0;
+          resume.hidden = true;
+          const value = key === "order" || el.value === "auto" ? el.value : Number(el.value);
+          savePractice({prefs: { [key]: value }}, note);
+          rec.refreshPractice();
+        };
+        panel.append(el);
+        return el;
+      }
+      const order = select("order", "顺序", [["both", "原文 → 译文"], ["reverse", "译文 → 原文"],
+        ["source", "只听原文"], ["target", "只听译文"]]);
+      const rounds = select("rounds", "轮数", [1, 2, 3, 5].map(n => [n, n + " 轮"]));
+      const gap = select("gap", "跟读留白", [["auto", "自动留白"], [0, "不留白"],
+        [2, "留白 2 秒"], [4, "留白 4 秒"], [6, "留白 6 秒"]]);
+      function train(start) {
+        const a = { text:rec.text, lang:zh ? "zh-CN" : "en-US", name:"原文" };
+        const b = { text:translation, lang:zh ? "en-US" : "zh-CN", name:"译文" };
+        const sides = { both:[a,b], reverse:[b,a], source:[a], target:[b] }[order.value];
+        const count = Number(rounds.value);
+        const rest = gap.value === "auto" ? "auto" : Number(gap.value);
+        if (!Array.isArray(sides) || ![1,2,3,5].includes(count) || !["auto",0,2,4,6].includes(rest)) return;
+        const selected = order.value;
+        resume.hidden = true;
+        reader.play(sides, speechRate, (message, phase) => {
+          report(message, phase);
+          if (!phase) rec.refreshPractice();
+        }, count, rest, start, done => {
+          note.textContent = `已练 ${done}/${sides.length * count} 项`;
+          const progress = { order: selected, rounds: count, done };
+          savePractice(key.then(key => ({key, progress})), note);
+        });
+      }
+      button("开始训练", () => train(0), panel);
+      const resume = button("继续训练", () => { if (offset) train(offset); }, panel);
+      resume.hidden = true;
+      pause = button("暂停", reader.pauseGap, panel);
+      skip = button("跳过", reader.skip, panel);
+      pause.hidden = skip.hidden = true;
+      panel.append(note);
+      let revision = 0;
+      rec.refreshPractice = async () => {
+        if (panel.hidden || observer || !host.isConnected) return;
+        const version = ++revision;
+        const latest = practiceRevision;
+        await practiceWrites;
+        const data = await safeSendMessage({type:"TC_PRACTICE", body:{ key: await key }});
+        if (!data?.prefs || latest !== practiceRevision || version !== revision || observer) return;
+        for (const [name, field] of Object.entries({order, rounds, gap})) {
+          if (data.prefs[name] != null) field.value = practicePrefs[name] = String(data.prefs[name]);
+        }
+        const p = data.progress;
+        const total = Number(rounds.value) * (["both","reverse"].includes(order.value) ? 2 : 1);
+        const done = p && p.order === order.value && p.rounds === Number(rounds.value) ? p.done : 0;
+        offset = done < total ? done : 0;
+        resume.hidden = !offset;
+        note.textContent = done ? (done === total ? "上次训练已完成" : `已练 ${done}/${total} 项`) : "";
+      };
+    }
+    root.append(status);
+    rec.wrap.appendChild(host);
+  }
 
   function safeSendMessage(payload) {
     try {
@@ -612,6 +920,7 @@
     rec.status = "done";
     rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming", "tc-is-error");
     renderInlineCodeSafe(rec.wrap, translation, document);
+    addReader(rec, translation);
     rec.el.setAttribute("data-tc-translated", "1");
     applyElementPresentation(rec);
     state.pageMemCache.set(`${rec.direction || state.resolvedDirection}::${rec.text}`, translation);
@@ -975,6 +1284,7 @@
   }
 
   function stopPageTranslation() {
+    reader?.stop();
     state.active = false;
     state.queuedIds.clear();
     if (state.flushTimer) {
@@ -1071,6 +1381,7 @@
       const rec = state.elementsById.get(existingId);
       if (rec.status === "done") {
         const isHidden = candidate.getAttribute("data-tc-mode") === "original";
+        if (!isHidden) reader?.stop();
         rec.singlePinned = isHidden;
         candidate.setAttribute(
           "data-tc-mode",

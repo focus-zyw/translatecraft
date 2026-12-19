@@ -1,0 +1,181 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const source = fs.readFileSync(require.resolve("../translatecraft/static/speech.js"), "utf8");
+const chunks = vm.runInThisContext(`(() => { ${source}; return speechChunks; })()`);
+
+test("speech omits fenced source code and link URLs", () => {
+  const text = "## 文档\n[说明](https://example.com)\n```js\nprivate()\n```\nUse `save`.";
+  assert.deepEqual(chunks(text), ["文档 说明 Use save ."]);
+  assert.deepEqual(chunks("~~~\ncode\n~~~"), []);
+});
+
+test("long speech chunks stay bounded and preserve surrogate pairs", () => {
+  const text = "A".repeat(184) + "🌍" + "中文".repeat(670);
+  const parts = chunks(text);
+  assert.equal(parts.join(""), text);
+  assert.ok(parts.every(p => p.length <= 440 && !/[\uD800-\uDBFF]$/.test(p)));
+});
+
+function fixture(sample = "Hello", nextCard) {
+  const elements = {};
+  const requests = [];
+  const controls = [];
+  const played = [];
+  function el(id) {
+    return elements[id] ||= {
+      value: "1", options: [{}, {}], classList: { toggle() {} }, append() {},
+      addEventListener(name, cb) { this[name] = cb; },
+    };
+  }
+  const context = vm.createContext({
+    AbortController, Blob, URL, setTimeout, clearTimeout,
+    document: { getElementById: el, addEventListener() {} },
+    window: { addEventListener() {}, confirm() { return true; } },
+    Audio: class {
+      constructor(src) { this.src = src; }
+      play() { played.push(this); return Promise.resolve(); }
+      pause() {}
+      removeAttribute() {}
+      load() {}
+    },
+    fetch(url, opts) {
+      if (!opts) return Promise.resolve({ json: () => ({ azure: true }) });
+      if (url !== "/api/speech") {
+        controls.push({ url, body: JSON.parse(opts.body) });
+        return Promise.resolve({ ok: true });
+      }
+      return new Promise(resolve => requests.push({
+        ...JSON.parse(opts.body), signal: opts.signal,
+        finish() { resolve({ ok: true, blob: async () => new Blob(["sound"]) }); },
+      }));
+    },
+  });
+  const player = vm.runInContext(source + "\ncreateSpeechPlayer", context)(translated => ({
+    text: translated ? "译文" : sample, lang: translated ? "zh-CN" : "en-US",
+  }), nextCard);
+  return { player, el, requests, played, controls };
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("switching tracks discards late audio and speed changes do not synthesize again", async () => {
+  const { player, el, requests, played } = fixture();
+  player.speak();
+  player.speak(true);
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests[1].lang, "zh-CN");
+  requests[1].finish();
+  requests[0].finish();
+  await tick();
+  assert.equal(played.length, 1);
+  el("speech-speed").value = "0.75";
+  el("speech-speed").change();
+  assert.equal(played[0].playbackRate, 0.75);
+  player.speak(true);
+  await tick();
+  assert.equal(requests.length, 2);
+  assert.equal(played.length, 2);
+  player.stop();
+  assert.equal(el("speech-stop").disabled, true);
+});
+
+test("cloud voice never activates by default and uses a separate cache", async () => {
+  const { player, el, requests } = fixture();
+  player.speak();
+  assert.equal(requests[0].provider, "local");
+  requests[0].finish();
+  await tick();
+  el("speech-provider").value = "azure";
+  el("speech-provider").change();
+  player.speak();
+  assert.equal(requests[1].provider, "azure");
+  player.stop();
+});
+
+test("warmup sends no text, cloud prefetch stays one chunk ahead and stops", async () => {
+  const { player, el, requests, controls } = fixture("A short sentence. ".repeat(90));
+  el("speech-provider").value = "azure";
+  el("speech-provider").change();
+  assert.deepEqual(controls, [{ url: "/api/speech/warm", body: {} }]);
+  assert.equal(requests.length, 0);
+  player.speak();
+  assert.equal(requests.length, 1);
+  requests[0].finish();
+  await tick();
+  assert.equal(requests.length, 2);
+  requests[1].finish();
+  await tick();
+  assert.equal(requests.length, 2);
+  player.stop();
+  assert.equal(requests[1].signal.aborted, true);
+});
+
+test("listening review preloads only the next local source, never an Azure card", async () => {
+  for (const provider of ["local", "azure"]) {
+    const { player, el, requests } = fixture("First", () => ({ text: "下一条", lang: "zh-CN" }));
+    player.move(true);
+    el("speech-provider").value = provider;
+    player.speak();
+    requests[0].finish();
+    await tick();
+    assert.equal(requests.length, provider === "local" ? 2 : 1);
+    if (provider === "local") {
+      assert.equal(requests[1].lang, "zh-CN");
+      assert.equal(requests[1].text, "下一条");
+    }
+    player.move(false);
+    assert.equal(requests.at(-1).signal.aborted, true);
+  }
+});
+
+test("old status responses cannot overwrite a new speed selection", async () => {
+  const { player, el, controls } = fixture();
+  const speed = el("speech-speed");
+  speed.options = [{value: "1"}, {value: "0.75"}];
+  const old = player.rateListener();
+  speed.value = "0.75";
+  speed.change();
+  await tick();
+  old(1);
+  assert.equal(speed.value, "0.75");
+  assert.deepEqual(controls, [{ url: "/api/speech/rate", body: { rate: 0.75 } }]);
+  player.rateListener()(1);
+  assert.equal(speed.value, "1");
+});
+
+test("training alternates both languages, counts rounds and reuses complete audio", async () => {
+  const { el, requests, played } = fixture();
+  el("practice-order").value = "both";
+  el("practice-rounds").value = "2";
+  el("practice-gap").value = "0";
+  el("practice-start").click();
+  for (let i = 0; i < 4; i++) {
+    if (i < 2) requests[i].finish();
+    await tick();
+    assert.equal(played.length, i + 1);
+    assert.match(el("speech-info").textContent, i % 2 ? /译文/ : /原文/);
+    played[i].onended();
+  }
+  assert.equal(requests.length, 2);
+  assert.equal(el("speech-stop").disabled, true);
+  assert.match(el("speech-info").textContent, /训练完成.*2/);
+});
+
+test("cloud failure during pause waits for resume, then replays locally", async () => {
+  const { el, requests, played, player } = fixture();
+  el("speech-provider").value = "azure";
+  player.speak();
+  requests[0].finish();
+  await tick();
+  await el("speech-pause").click();
+  played[0].onerror();
+  assert.equal(requests.length, 1);
+  await el("speech-pause").click();
+  assert.equal(requests[1].provider, "local");
+  assert.equal(requests[0].signal.aborted, true);
+  requests[1].finish();
+  await tick();
+  assert.equal(played.length, 2);
+  player.stop();
+});

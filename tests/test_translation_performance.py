@@ -1,0 +1,187 @@
+"""Deterministic contention tests. Timeouts are deadlock guards, not speed assertions."""
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import tempfile
+from threading import Event
+import unittest
+from unittest.mock import Mock
+
+from translatecraft.cache import TranslationResult
+from translatecraft.codex_worker import CodexWorker, TurnCancelled, WorkerStreamError
+from translatecraft.config import AppConfig
+from translatecraft.engine import TranslationEngine
+
+
+class TranslationPerformanceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.config = AppConfig(glossary_path=root / "glossary.json", db_path=root / "cache.db",
+                                batch_concurrency=2)
+        self.workers = []
+
+        def factory(gear, model, effort):
+            worker = CodexWorker("unused", model, effort, gear, root)
+            worker.warmed = True
+            worker.warmup = Mock()
+            worker.is_alive = lambda: not worker.closed
+            worker._run_turn = Mock(side_effect=self.run_turn)
+            self.workers.append(worker)
+            return worker
+
+        self.engine = TranslationEngine(self.config, worker_factory=factory)
+        self.addCleanup(self.engine.close)
+        self.pool = ThreadPoolExecutor(8)
+        self.addCleanup(self.pool.shutdown)
+        self.started, self.release = Event(), Event()
+        self.addCleanup(self.release.set)
+
+    def run_turn(self, prompt, on_delta, is_cancelled):
+        if on_delta:
+            on_delta("首")
+        if "blocked" in prompt:
+            self.started.set()
+            self.assertTrue(self.release.wait(5))
+        return "首字", {}
+
+    def start_blocked(self, **kwargs):
+        future = self.pool.submit(self.engine.translate, "blocked", **kwargs)
+        self.assertTrue(self.started.wait(2))
+        return future
+
+    def test_interactive_uses_warm_spare_before_primary_finishes(self):
+        self.engine._ensure_pool_slot(0)
+        self.engine._ensure_pool_slot(1)
+        first = self.start_blocked()
+        partials = []
+        second = self.pool.submit(self.engine.translate, "second", on_delta=partials.append)
+        self.assertEqual(second.result(2).translation, "首字")
+        self.assertEqual(partials, ["首"])
+        self.assertFalse(first.done())
+        self.release.set()
+        first.result(2)
+        self.assertEqual([w.user_turns for w in self.workers], [1, 1])
+
+    def test_identical_requests_share_live_progress_and_one_turn(self):
+        first = self.start_blocked(record_history=False)
+        listeners = [Event() for _ in range(7)]
+        followers = [
+            self.pool.submit(self.engine.translate, " blocked ", on_delta=lambda text, e=e: e.set())
+            for e in listeners
+        ]
+        self.assertTrue(all(e.wait(2) for e in listeners))
+        self.release.set()
+        self.assertTrue(all(f.result(2) == first.result(2) for f in followers))
+        self.assertEqual([w.user_turns for w in self.workers], [1])
+        self.assertEqual(len(self.engine.history()), 1)
+        self.assertTrue(self.engine.translate("blocked").cached)
+        self.engine.translate("blocked", bypass_cache=True)
+        self.assertEqual(self.workers[0].user_turns, 2)
+
+    def test_cancel_one_listener_keeps_producer_alive(self):
+        first = self.start_blocked()
+        cancel = Event()
+        follower = self.pool.submit(self.engine.translate, "blocked", on_delta=lambda _: cancel.set(),
+                                    is_cancelled=cancel.is_set)
+        with self.assertRaises(TurnCancelled):
+            follower.result(2)
+        self.release.set()
+        self.assertEqual(first.result(2).translation, "首字")
+        self.assertFalse(self.workers[0].closed)
+
+    def test_cancel_producer_allows_listener_to_take_over(self):
+        cancel = Event()
+        first = self.start_blocked(is_cancelled=cancel.is_set)
+        follower = self.pool.submit(self.engine.translate, "blocked", on_delta=lambda _: cancel.set())
+        self.assertTrue(cancel.wait(2))
+        self.release.set()
+        with self.assertRaises(TurnCancelled):
+            first.result(2)
+        self.assertEqual(follower.result(2).translation, "首字")
+        self.assertEqual(len(self.workers), 2)
+        self.assertFalse(self.engine._pending)
+
+    def test_queue_cancellation_releases_ticket_without_exceeding_limit(self):
+        self.config.batch_concurrency = 1
+        first = self.start_blocked()
+        waiting, cancel = Event(), Event()
+
+        def cancelled():
+            if self.engine._pool_queue:
+                waiting.set()
+            return cancel.is_set()
+
+        queued = self.pool.submit(self.engine.translate, "other", is_cancelled=cancelled)
+        self.assertTrue(waiting.wait(2))
+        cancel.set()
+        with self.assertRaises(TurnCancelled):
+            queued.result(2)
+        self.assertEqual(len(self.workers), 1)
+        self.release.set()
+        first.result(2)
+        self.assertEqual(self.pool.submit(self.engine.translate, "next").result(2).translation, "首字")
+
+    def test_shared_failure_retries_once_then_releases_slot_and_key(self):
+        original = self.run_turn
+
+        def fail(prompt, on_delta, is_cancelled):
+            original(prompt, on_delta, is_cancelled)
+            raise WorkerStreamError("offline")
+
+        self.run_turn = fail
+        first = self.start_blocked()
+        joined = Event()
+        second = self.pool.submit(self.engine.translate, "blocked", on_delta=lambda _: joined.set())
+        self.assertTrue(joined.wait(2))
+        self.release.set()
+        for future in (first, second):
+            with self.assertRaisesRegex(WorkerStreamError, "offline"):
+                future.result(2)
+        self.assertEqual(len(self.workers), 2)
+        self.assertFalse(self.engine._busy_slots)
+        self.assertFalse(self.engine._pending)
+        self.run_turn = original
+        self.assertFalse(self.engine.translate("blocked").cached)
+
+    def test_same_text_different_directions_do_not_share_work(self):
+        first = self.start_blocked(direction_override="en2zh")
+        distinct = Event()
+        second = self.pool.submit(self.engine.translate, "blocked", direction_override="zh2en",
+                                  on_delta=lambda _: distinct.set())
+        self.assertTrue(distinct.wait(2))
+        self.assertEqual(len(self.workers), 2)
+        self.release.set()
+        self.assertNotEqual(first.result(2).direction, second.result(2).direction)
+
+    def test_bulk_hits_deduplicate_and_promote_to_memory(self):
+        store = self.engine.store
+        fp = self.engine.glossary.snapshot().fingerprint
+        items = [{"id": str(i), "text": f"word {i % 40}"} for i in range(60)]
+        for item in items[:40]:
+            text = item["text"]
+            store.put_cached(fp, TranslationResult(text, "en2zh", 1, "m", text, text))
+        store._conn.execute("UPDATE translation_cache SET updated_at = 0")
+        store._conn.commit()
+        queries = []
+        store._conn.set_trace_callback(queries.append)
+        results = self.engine.translate_batch(items, "en2zh")
+        self.assertEqual([r["translation"] for r in results], [i["text"] for i in items])
+        self.assertEqual(sum(q.startswith("SELECT") for q in queries), 1)
+        self.assertEqual(queries.count("COMMIT"), 1)
+        queries.clear()
+        self.assertEqual(self.engine.translate_batch(items, "en2zh"), results)
+        self.assertEqual(queries, [])
+        self.assertFalse(self.workers)
+
+    def test_each_segment_gets_first_preview_even_in_same_burst(self):
+        def stream(prompt, on_delta, is_cancelled):
+            on_delta("@@0@@ A")
+            on_delta("@@0@@ A\n@@1@@ B")
+            return "@@0@@ A\n@@1@@ B", {}
+
+        self.run_turn = stream
+        partials = []
+        self.engine.translate_batch([{"text": "one"}, {"text": "two"}], "en2zh", on_partial=partials.append)
+        self.assertEqual([p["text"] for p in partials], ["A", "B"])

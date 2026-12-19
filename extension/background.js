@@ -198,6 +198,41 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "TC_PRACTICE_KEY") {
+    const bytes = new TextEncoder().encode(JSON.stringify(msg.material));
+    crypto.subtle.digest("SHA-256", bytes).then(buffer =>
+      sendResponse(Array.from(new Uint8Array(buffer), n => n.toString(16).padStart(2, "0")).join(""))
+    ).catch(() => sendResponse(null));
+    return true;
+  }
+
+  if (msg.type === "TC_PRACTICE") {
+    getSettings().then(async ({ port }) => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/practice`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(msg.body), signal: AbortSignal.timeout(3000),
+      });
+      return response.ok ? response.json() : null;
+    }).then(sendResponse).catch(() => sendResponse(null));
+    return true;
+  }
+
+  if (msg.type === "TC_SPEECH_RATE") {
+    getSettings().then(async ({ port }) => {
+      const write = msg.rate !== undefined;
+      if (write && ![0.5, 0.75, 0.9, 1, 1.25, 1.5].includes(msg.rate)) return null;
+      const response = await fetch(`http://127.0.0.1:${port}/api/speech/rate`, {
+        method: write ? "POST" : "GET",
+        headers: { "Content-Type": "application/json" },
+        body: write ? JSON.stringify({ rate: msg.rate }) : undefined,
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!response.ok) return null;
+      return response.json();
+    }).then(sendResponse).catch(() => sendResponse(null));
+    return true;
+  }
+
   if (msg.type === "TC_GET_SETTINGS") {
     getSettings().then((settings) => sendResponse({ ok: true, settings }));
     return true;

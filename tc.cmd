@@ -10,7 +10,7 @@ if exist "%APP_DIR%.venv\Scripts\python.exe" (
     "%APP_DIR%.venv\Scripts\python.exe" -m translatecraft %*
     exit /b %ERRORLEVEL%
 )
-where py >nul 2>&1
+py -3 --version >nul 2>&1
 if %ERRORLEVEL%==0 (
     py -3 -m translatecraft %*
     exit /b %ERRORLEVEL%

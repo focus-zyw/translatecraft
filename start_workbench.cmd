@@ -6,12 +6,12 @@ if exist "%~dp0.venv\Scripts\python.exe" (
     "%~dp0.venv\Scripts\python.exe" -m translatecraft --web
     exit /b %ERRORLEVEL%
 )
-where py >nul 2>&1
+py -3 --version >nul 2>&1
 if %ERRORLEVEL%==0 (
     py -3 -m translatecraft --web
     exit /b %ERRORLEVEL%
 )
-where python >nul 2>&1
+python --version >nul 2>&1
 if %ERRORLEVEL%==0 (
     python -m translatecraft --web
     exit /b %ERRORLEVEL%

@@ -1,0 +1,61 @@
+"""Local training preferences and completed sides. No text, audio, URLs or keys."""
+
+from contextlib import closing
+from hashlib import sha256
+import json
+import re
+import sqlite3
+
+from . import speech_config
+
+
+OPTIONS = {"order": ("both", "reverse", "source", "target"),
+           "rounds": (1, 2, 3, 5), "gap": ("auto", 0, 2, 4, 6)}
+
+
+def material_id(lang, source, target):
+    parts = [lang, *(s.strip().replace("\r\n", "\n") for s in (source, target))]
+    return sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def total(order, rounds):
+    return rounds * (2 if order in ("both", "reverse") else 1)
+
+
+def _validate(values):
+    if not isinstance(values, dict) or not values or not values.keys() <= OPTIONS.keys():
+        raise ValueError("无效训练设置")
+    for name, value in values.items():
+        if type(value) not in (int, str) or value not in OPTIONS[name]:
+            raise ValueError("无效训练参数")
+
+
+def exchange(body):
+    if not isinstance(body, dict) or not body.keys() <= {"key", "prefs", "progress"}:
+        raise ValueError("无效训练请求")
+    key = body.get("key")
+    if key is not None and (not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key)):
+        raise ValueError("无效训练标识")
+    if "prefs" in body:
+        _validate(body["prefs"])
+    if "progress" in body:
+        item = body["progress"]
+        if not key or not isinstance(item, dict) or set(item) != {"order", "rounds", "done"}:
+            raise ValueError("无效训练记录")
+        _validate({"order": item["order"], "rounds": item["rounds"]})
+        if type(item["done"]) is not int or not 0 <= item["done"] <= total(item["order"], item["rounds"]):
+            raise ValueError("无效训练进度")
+
+    path = speech_config.RATE_FILE.with_name("practice.sqlite3")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=0.5)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        for name, value in body.get("prefs", {}).items():
+            db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (name, json.dumps(value)))
+        if "progress" in body:
+            db.execute("INSERT OR REPLACE INTO progress VALUES (?,?)", (key, json.dumps(item)))
+            db.execute("DELETE FROM progress WHERE rowid IN (SELECT rowid FROM progress ORDER BY rowid DESC LIMIT -1 OFFSET 500)")
+        prefs = {k: json.loads(v) for k, v in db.execute("SELECT name, value FROM settings")}
+        row = db.execute("SELECT data FROM progress WHERE key=?", (key,)).fetchone() if key else None
+        return {"prefs": prefs, "progress": json.loads(row[0]) if row else None}

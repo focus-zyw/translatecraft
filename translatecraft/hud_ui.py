@@ -7,12 +7,17 @@ import ctypes
 from pathlib import Path
 import queue
 import re
+import sqlite3
 import threading
 import time
 import tkinter as tk
 from tkinter import font as tkfont
 
+from . import practice
 from .engine import TranslationEngine
+from .desktop_speech import DesktopSpeech
+from .speech import azure_available, warm_azure
+from .speech_config import RATES, load_rate, save_rate
 from .cache import TranslationResult
 from .config import AppConfig
 from .prompts import detect_direction, parse_gear2_output
@@ -55,7 +60,7 @@ from .win32_integration import (
 
 HUD_WIDTH = 564
 HUD_MIN_HEIGHT = 230
-HUD_MAX_HEIGHT = 660
+HUD_MAX_HEIGHT = 700
 HUD_MAX_HEIGHT_TUTOR = 900
 
 TUTOR_QUICK_ASKS: tuple[tuple[str, str], ...] = (
@@ -94,6 +99,11 @@ class GhostHudApp:
         self.on_open_workbench = on_open_workbench
 
         self._ui_queue: queue.Queue[tuple[str, object]] = queue.Queue()
+        self._speech = DesktopSpeech(self._ui_queue)
+        self._speech_provider = "local"
+        self._speech_rate = load_rate() or 1
+        self._rate_timer = None
+        self._editor_snapshot = ""
         self._visible = False
         self._pinned = False
         self._source_expanded = False
@@ -116,6 +126,8 @@ class GhostHudApp:
         except ValueError:
             self._selection_vk = ord("Q")
         self._toast_after_id: str | None = None
+        self._focus_after_id: str | None = None
+        self._exit_after_id: str | None = None
         self._copy_reset_after_id: str | None = None
         self._badge_img = None
 
@@ -400,7 +412,7 @@ class GhostHudApp:
             text="编辑",
             icon="edit",
             icon_size=13,
-            command=lambda: self._set_source_expanded(True),
+            command=self._toggle_source_expanded,
             font=self.font_small,
             bg_parent=BG_SHEET,
             fill=BG_ELEVATED,
@@ -657,6 +669,56 @@ class GhostHudApp:
         # --- Row 4b: Reading Tutor Panel (hidden until Alt+A / 解读) ---
         self._build_tutor_panel()
 
+        bar = tk.Frame(self.outer, bg=BG_HOUSING)
+        bar.pack(fill="x", pady=(8, 0))
+
+        def control(text, command, tooltip, parent=bar):
+            button = HudPillButton(parent, text=text, command=command, tooltip=tooltip,
+                                   font=self.font_small, pad_x=8)
+            button.pack(side="left", padx=(0, 5))
+            return button
+
+        control("读原文", lambda: self._speak(False), "朗读当前原文")
+        control("读译文", lambda: self._speak(True), "朗读译文，精修时读第一版")
+        control("停止", self._stop_speech, "停止朗读")
+        self.rate_btn = control(f"{self._speech_rate:g}×", self._cycle_rate, "切换语速并同步到工作台和扩展")
+        self.voice_btn = control("本机", self._cycle_provider, "切换到 Azure 后，朗读文本会发送到微软云端")
+        self.practice_btn = control("跟读", self._toggle_practice, "展开双语跟读和听力循环")
+        self.speech_label = tk.Label(bar, bg=BG_HOUSING, fg=INK_SECONDARY,
+                                     font=self.font_small, wraplength=135, justify="left")
+        self.speech_label.pack(side="left", fill="x", expand=True)
+        self.practice_bar = tk.Frame(self.outer, bg=BG_HOUSING)
+        self.practice_options = {}
+        self._practice_buttons = {}
+        self._training = False
+
+        def option(key, choices, tooltip):
+            def cycle():
+                self._stop_speech()
+                value = self.practice_options[key]
+                keys = list(choices)
+                value = keys[(keys.index(value) + 1) % len(keys)]
+                self.practice_options[key] = value
+                button.configure_state(text=choices[value])
+                self._refresh_practice({key: value})
+
+            self.practice_options[key] = next(iter(choices))
+            button = control(next(iter(choices.values())), cycle, tooltip, self.practice_bar)
+            self._practice_buttons[key] = (button, choices)
+            return button
+
+        self.order_btn = option("order", {"both": "原文→译文", "reverse": "译文→原文",
+                                           "source": "只听原文", "target": "只听译文"}, "循环切换训练顺序")
+        self.rounds_btn = option("rounds", {n: f"{n} 轮" for n in (2, 3, 5, 1)}, "切换训练轮数")
+        self.gap_btn = option("gap", {"auto": "自动留白", 0: "不留白", 2: "留白 2 秒",
+                                      4: "留白 4 秒", 6: "留白 6 秒"}, "自动留白约等于每段时长，限制在 2 至 20 秒")
+        self.train_btn = control("开始训练", self._start_practice, "按当前顺序循环播放，不录音", self.practice_bar)
+        self.resume_btn = control("继续", lambda: self._start_practice(True), "从未完成的原文或译文继续", self.practice_bar)
+        self.resume_btn.pack_forget()
+        self.gap_controls = tk.Frame(self.practice_bar, bg=BG_HOUSING)
+        self.pause_gap_btn = control("暂停", self._speech.pause_gap, "暂停或继续跟读留白", self.gap_controls)
+        self.skip_gap_btn = control("跳过", self._speech.skip_gap, "跳过本次跟读留白", self.gap_controls)
+
         # --- Row 5: Accessible Footer Bar ---
         self.footer = tk.Frame(self.outer, bg=BG_HOUSING)
         self.footer.pack(fill="x", pady=(10, 0))
@@ -681,6 +743,123 @@ class GhostHudApp:
         self.toast_lbl.pack(side="right")
 
         self._show_gear1_panel()
+
+    def _stop_speech(self):
+        self._speech.stop()
+        self._training = False
+        self.gap_controls.pack_forget()
+        self.speech_label.configure(text="")
+        self._refresh_practice()
+
+    def _practice_material(self):
+        source, target = self._tutor_context()
+        direction = self._effective_direction if source == self._current_source else detect_direction(source, override="auto")
+        lang = "zh-CN" if direction == "zh2en" else "en-US"
+        return source, target, lang, practice.material_id(lang, source, target)
+
+    def _refresh_practice(self, patch=None):
+        if self._training or not self.practice_bar.winfo_manager():
+            return 0
+        key = self._practice_material()[-1]
+        self.resume_btn.pack_forget()
+        try:
+            data = practice.exchange({"key": key, **({"prefs": patch} if patch else {})})
+        except (OSError, sqlite3.Error, ValueError):
+            self.speech_label.configure(text="训练记录不可用")
+            return 0
+        for name, value in data["prefs"].items():
+            if value != self.practice_options[name]:
+                self.practice_options[name] = value
+                button, choices = self._practice_buttons[name]
+                button.configure_state(text=choices[value])
+        saved = data["progress"]
+        if saved and all(saved[name] == self.practice_options[name] for name in ("order", "rounds")):
+            done = saved["done"]
+            total = practice.total(saved["order"], saved["rounds"])
+            if 0 < done < total:
+                self.resume_btn.configure_state(text=f"继续 {done}/{total}")
+                self.resume_btn.pack(side="left")
+                return done
+        return 0
+
+    def _toggle_practice(self):
+        if self.practice_bar.winfo_manager():
+            self._stop_speech()
+            self.practice_bar.pack_forget()
+        else:
+            self.practice_bar.pack(fill="x", pady=(6, 0), before=self.footer)
+            self._refresh_practice()
+        self.practice_btn.configure_state(active=bool(self.practice_bar.winfo_manager()))
+        self._apply_dwm_and_position(reposition=False)
+
+    def _start_practice(self, resume=False):
+        self._refresh_rate()
+        self._stop_speech()
+        source, target, lang, key = self._practice_material()
+        if not source:
+            self.speech_label.configure(text="请先输入原文")
+            return
+        if not target and self.practice_options["order"] != "source":
+            self.speech_label.configure(text="请先翻译或选只听原文")
+            return
+        offset = self._refresh_practice() if resume else 0
+        if resume and not offset:
+            return
+        options = self.practice_options.copy()
+        def checkpoint(done):
+            item = dict(order=options["order"], rounds=options["rounds"], done=done)
+            try:
+                practice.exchange({"key": key, "progress": item})
+            except (OSError, sqlite3.Error, ValueError):
+                self._ui_queue.put(("practice_error", None))
+        self.resume_btn.pack_forget()
+        self._training = True
+        checkpoint(offset)
+        self._speech.practice(source, target, lang, self._speech_provider, self._speech_rate,
+                              offset=offset, checkpoint=checkpoint, **options)
+
+    def _refresh_rate(self):
+        rate = load_rate()
+        if rate and rate != self._speech_rate:
+            self._speech_rate = rate
+            self.rate_btn.configure_state(text=f"{rate:g}×")
+
+    def _cycle_rate(self):
+        self._stop_speech()
+        self._refresh_rate()
+        self._speech_rate = RATES[(RATES.index(self._speech_rate) + 1) % len(RATES)]
+        self.rate_btn.configure_state(text=f"{self._speech_rate}×")
+        try:
+            save_rate(self._speech_rate)
+        except OSError:
+            self.speech_label.configure(text="语速未能同步到本机")
+
+    def _cycle_provider(self):
+        self._stop_speech()
+        if self._speech_provider == "local":
+            if not azure_available():
+                self.speech_label.configure(text="请先配置 Azure 语音")
+                return
+            self._speech_provider = "azure"
+            warm_azure()
+            self.speech_label.configure(text="云端朗读将预取下一段")
+        else:
+            self._speech_provider = "local"
+        self.voice_btn.configure_state(text="Azure 云端" if self._speech_provider == "azure" else "本机")
+
+    def _speak(self, translated):
+        self._refresh_rate()
+        self._stop_speech()
+        source, target = self._tutor_context()
+        text = target if translated else source
+        if not text:
+            self.speech_label.configure(text="请先翻译当前原文" if translated else "请先输入原文")
+            return
+        direction = self._effective_direction
+        if source != self._current_source:
+            direction = detect_direction(source, override="auto")
+        lang = "zh-CN" if (direction == "zh2en") != translated else "en-US"
+        self._speech.start(text, lang, self._speech_provider, self._speech_rate)
 
     def _build_tutor_panel(self) -> None:
         self.tutor_frame = tk.Frame(
@@ -823,7 +1002,7 @@ class GhostHudApp:
             widget.bind("<ButtonPress-1>", self._start_drag)
             widget.bind("<B1-Motion>", self._on_drag)
 
-        self.source_preview_lbl.bind("<Button-1>", lambda _e: self._set_source_expanded(True))
+        self.source_preview_lbl.bind("<Button-1>", lambda _e: self._toggle_source_expanded())
         self.source_text.bind("<KeyRelease>", self._on_source_modified)
 
         for info in self._variant_cards:
@@ -908,12 +1087,30 @@ class GhostHudApp:
             while True:
                 kind, payload = self._ui_queue.get_nowait()
                 self._handle_queue_event(kind, payload)
+                if kind == "quit":
+                    return
         except queue.Empty:
             pass
         self.root.after(16, self._poll_queue)
 
     def _handle_queue_event(self, kind: str, payload: object) -> None:
-        if kind == "status":
+        if kind == "practice_error":
+            self._show_toast("训练进度未保存", color=STATUS_WARN)
+        elif kind in ("speech", "speech_gap", "speech_end"):
+            token, message, *extra = payload
+            if token == self._speech.generation:
+                if kind == "speech_gap":
+                    self.pause_gap_btn.configure_state(text="继续" if extra[0] else "暂停")
+                    self.gap_controls.pack(side="left")
+                else:
+                    self.gap_controls.pack_forget()
+                self.speech_label.configure(text=message)
+                if kind == "speech_end":
+                    self._training = False
+                    self._refresh_practice()
+                if self._visible:
+                    self._apply_dwm_and_position(reposition=False)
+        elif kind == "status":
             state, detail = payload  # type: ignore[misc]
             self._render_status(str(state), str(detail))
         elif kind == "hotkey_selection":
@@ -974,9 +1171,18 @@ class GhostHudApp:
         parent_hwnd = ctypes.windll.user32.GetParent(hwnd)
         apply_win11_rounded_dark_window(parent_hwnd or hwnd)
 
+    def _watch_rate(self):
+        self._rate_timer = None
+        if self._visible:
+            self._refresh_rate()
+            self._refresh_practice()
+            self._rate_timer = self.root.after(2000, self._watch_rate)
+
     def show(self, focus_input: bool = False) -> None:
         reposition = not self._visible
         self._visible = True
+        if self._rate_timer is None:
+            self._watch_rate()
         self._shown_at = time.monotonic()
         self.root.deiconify()
         self.root.lift()
@@ -989,7 +1195,14 @@ class GhostHudApp:
             self.outer.focus_set()
 
     def hide(self) -> None:
+        self._stop_speech()
+        if self._rate_timer is not None:
+            self.root.after_cancel(self._rate_timer)
+            self._rate_timer = None
         self._visible = False
+        if self._focus_after_id is not None:
+            self.root.after_cancel(self._focus_after_id)
+            self._focus_after_id = None
         self._cancel_pending()
         self._cancel_tutor()
         self.root.withdraw()
@@ -997,9 +1210,11 @@ class GhostHudApp:
     def _on_focus_out(self, _event: tk.Event) -> None:
         if not self._visible or self._pinned:
             return
-        self.root.after(80, self._check_focus_loss)
+        if self._focus_after_id is None:
+            self._focus_after_id = self.root.after(80, self._check_focus_loss)
 
     def _check_focus_loss(self) -> None:
+        self._focus_after_id = None
         if not self._visible or self._pinned:
             return
         if time.monotonic() - self._shown_at < 0.45:
@@ -1082,6 +1297,8 @@ class GhostHudApp:
             self._show_toast("未检测到新选区，已回退翻译剪贴板", color=STATUS_WARN)
 
     def _open_input_hud(self, prefill_warning: str = "") -> None:
+        self._stop_speech()
+        self._current_result = None
         self._current_direction = "auto"
         self._set_source_expanded(True)
         self.source_text.delete("1.0", "end")
@@ -1119,6 +1336,9 @@ class GhostHudApp:
 
     def _on_source_modified(self, _event: tk.Event | None = None) -> None:
         raw = self.source_text.get("1.0", "end").strip()
+        if raw != self._editor_snapshot:
+            self._stop_speech()
+            self._editor_snapshot = raw
         self.char_count_lbl.configure(text=f"{len(raw)} 字 · Enter 翻译 · Shift+Enter 换行")
         if raw:
             self._current_direction = "auto"
@@ -1174,6 +1394,7 @@ class GhostHudApp:
         if not cleaned:
             return
 
+        self._stop_speech()
         self._current_source = cleaned
         self._current_gear = gear
         self._current_result = None
@@ -1573,6 +1794,9 @@ class GhostHudApp:
         next_idx = max(0, min(len(records) - 1, self._history_cursor + delta))
         self._history_cursor = next_idx
         rec = records[next_idx]
+        self._stop_speech()
+        self._cancel_pending()
+        self._set_source_expanded(False)
         self._current_source = str(rec["source_text"])
         self._current_gear = int(rec["gear"])
         self._effective_direction = str(rec["direction"])
@@ -1672,7 +1896,7 @@ class GhostHudApp:
     def _tutor_context(self) -> tuple[str, str]:
         source = (
             self.source_text.get("1.0", "end").strip()
-            if self._source_expanded and not self._current_source
+            if self._source_expanded
             else self._current_source
         )
         translation = ""
@@ -1841,7 +2065,16 @@ class GhostHudApp:
         self._render_tutor(scroll_end=mode != "analyze")
 
     def _quit_immediately(self) -> None:
+        self._stop_speech()
+        self._visible = False
         self._cancel_pending()
+        self._cancel_tutor()
+        for timer in (self._focus_after_id, self._exit_after_id, self._toast_after_id, self._copy_reset_after_id):
+            if timer is not None:
+                try:
+                    self.root.after_cancel(timer)
+                except tk.TclError:
+                    pass
         try:
             self.root.quit()
             self.root.destroy()
@@ -1853,5 +2086,5 @@ class GhostHudApp:
     def run(self, auto_exit_ms: int | None = None) -> None:
         self.root.after(16, self._poll_queue)
         if auto_exit_ms is not None:
-            self.root.after(auto_exit_ms, self.post_quit)
+            self._exit_after_id = self.root.after(auto_exit_ms, self.post_quit)
         self.root.mainloop()

@@ -36,6 +36,7 @@ class TranslationStore:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS translation_cache (
@@ -78,6 +79,17 @@ class TranslationStore:
 
                 CREATE INDEX IF NOT EXISTS idx_records_updated
                     ON translation_records(updated_at DESC, id DESC);
+
+                CREATE TABLE IF NOT EXISTS review_round (
+                    position INTEGER PRIMARY KEY,
+                    record_id INTEGER UNIQUE NOT NULL REFERENCES translation_records(id) ON DELETE CASCADE,
+                    grade TEXT NOT NULL CHECK(grade IN ('pending','known','retry'))
+                );
+                CREATE TRIGGER IF NOT EXISTS remove_unstarred_review
+                AFTER UPDATE OF starred ON translation_records WHEN NEW.starred = 0
+                BEGIN
+                    DELETE FROM review_round WHERE record_id = NEW.id;
+                END;
                 """
             )
             self._conn.commit()
@@ -100,21 +112,34 @@ class TranslationStore:
         glossary_fp: str,
     ) -> TranslationResult | None:
         """Look up a persisted translation result in SQLite (returns ``cached=True, duration_ms=0``)."""
-        key = self._cache_hash(text, gear, direction, glossary_fp)
-        now = int(time.time())
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM translation_cache WHERE cache_key = ?",
-                (key,),
-            ).fetchone()
-            if row is None:
-                return None
-            self._conn.execute(
-                "UPDATE translation_cache SET updated_at = ? WHERE cache_key = ?",
-                (now, key),
-            )
-            self._conn.commit()
+        pair = (direction, text.strip())
+        return self.get_cached_many([pair], gear, glossary_fp).get(pair)
 
+    def get_cached_many(
+        self, pairs: list[tuple[str, str]], gear: int, glossary_fp: str,
+    ) -> dict[tuple[str, str], TranslationResult]:
+        """Fetch unique (direction, text) pairs and refresh recency in bounded transactions."""
+        keys = list(dict.fromkeys(self._cache_hash(t, gear, d, glossary_fp) for d, t in pairs))
+        hits = {}
+        for start in range(0, len(keys), 500):
+            chunk = keys[start:start + 500]
+            params = ",".join("?" for _ in chunk)
+            with self._lock, self._conn:
+                rows = self._conn.execute(
+                    f"SELECT * FROM translation_cache WHERE cache_key IN ({params})", chunk
+                ).fetchall()
+                now = int(time.time())
+                if any(row["updated_at"] != now for row in rows):
+                    self._conn.execute(
+                        f"UPDATE translation_cache SET updated_at = ? WHERE cache_key IN ({params})",
+                        [now, *chunk],
+                    )
+            for row in rows:
+                hits[(row["direction"], row["source_text"])] = self._cached_result(row)
+        return hits
+
+    @staticmethod
+    def _cached_result(row: sqlite3.Row) -> TranslationResult:
         naming = tuple(json.loads(row["naming_json"] or "[]"))
         variants = tuple(json.loads(row["variants_json"] or "[]"))
         return TranslationResult(
@@ -176,10 +201,10 @@ class TranslationStore:
             self._conn.execute(
                 """
                 DELETE FROM translation_cache
-                WHERE cache_key NOT IN (
-                    SELECT cache_key FROM translation_cache
-                    ORDER BY updated_at DESC
-                    LIMIT ?
+                WHERE rowid IN (
+                    SELECT rowid FROM translation_cache
+                    ORDER BY updated_at DESC, rowid DESC
+                    LIMIT -1 OFFSET ?
                 )
                 """,
                 (self._max_cache_entries,),
@@ -275,6 +300,7 @@ class TranslationStore:
         query: str = "",
         starred_only: bool = False,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[dict]:
         """Query Translation Records with optional substring search and starred filter."""
         clauses: list[str] = []
@@ -293,12 +319,45 @@ class TranslationStore:
             SELECT * FROM translation_records
             {where_sql}
             ORDER BY updated_at DESC, id DESC
-            LIMIT ?
+            LIMIT ? OFFSET ?
         """
         params.append(max(1, min(200, int(limit))))
+        params.append(max(0, int(offset)))
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_dict(r) for r in rows]
+
+    def load_review(self) -> list[dict]:
+        """Read current translations without keeping a second copy of the text."""
+        with self._lock:
+            rows = self._conn.execute("""
+                SELECT r.id, r.source_text, r.translation, r.direction, r.gear, q.grade
+                FROM review_round q JOIN translation_records r ON r.id = q.record_id
+                WHERE r.starred = 1 ORDER BY q.position
+            """).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_review(self, cards: list[dict]) -> None:
+        if not isinstance(cards, list) or len(cards) > 50:
+            raise ValueError("Invalid review size")
+        seen = set()
+        pending = False
+        for card in cards:
+            if not isinstance(card, dict):
+                raise ValueError("Invalid card")
+            key, grade = card.get("id"), card.get("grade")
+            if type(key) is not int or not 0 < key < 2**63 or key in seen:
+                raise ValueError("Invalid record id")
+            if grade not in ("pending", "known", "retry") or (pending and grade != "pending"):
+                raise ValueError("Invalid grade order")
+            pending = grade == "pending"
+            seen.add(key)
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM review_round")
+            self._conn.executemany("""
+                INSERT INTO review_round(position, record_id, grade)
+                SELECT ?, id, ? FROM translation_records WHERE id = ? AND starred = 1
+            """, [(i, c["grade"], c["id"]) for i, c in enumerate(cards)])
 
     def set_starred(self, record_id: int, starred: bool) -> bool:
         """Toggle favorite status on a Translation Record."""

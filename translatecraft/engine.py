@@ -9,8 +9,8 @@ import threading
 import time
 
 from .cache import TranslationCache, TranslationResult
-from .codex_worker import CancelCheck, CodexWorker, DeltaCallback, WorkerStreamError
-from .config import AppConfig, HotReloadGlossary, resolve_codex_path
+from .codex_worker import CancelCheck, CodexWorker, DeltaCallback, TurnCancelled, WorkerStreamError, check_cancelled
+from .config import AppConfig, GlossarySnapshot, HotReloadGlossary, resolve_codex_path
 from .storage import TranslationStore
 from .prompts import (
     TUTOR_GEAR,
@@ -33,6 +33,40 @@ from .prompts import (
 )
 
 StatusCallback = Callable[[str, str], None]
+
+
+class _PendingTranslation:
+    """Share cumulative text, never run another client's callback on the producer thread."""
+
+    def __init__(self) -> None:
+        self.changed = threading.Condition()
+        self.latest = ""
+        self.done = False
+        self.result: TranslationResult | None = None
+        self.error: BaseException | None = None
+
+    def publish(self, text: str) -> None:
+        with self.changed:
+            self.latest = text
+            self.changed.notify_all()
+
+    def follow(
+        self, on_delta: DeltaCallback | None, is_cancelled: CancelCheck | None,
+    ) -> TranslationResult | None:
+        seen = ""
+        while True:
+            check_cancelled(is_cancelled)
+            with self.changed:
+                if self.latest == seen:
+                    if self.done:
+                        if self.error is not None:
+                            raise self.error
+                        return self.result
+                    self.changed.wait(0.1 if is_cancelled else None)
+                    continue
+                seen = self.latest
+            if on_delta is not None:
+                on_delta(seen)
 
 
 class TranslationEngine:
@@ -58,12 +92,17 @@ class TranslationEngine:
         self._worker_factory = worker_factory
 
         self._state_lock = threading.Lock()
+        self._pending: dict[tuple[str, int, str, str], _PendingTranslation] = {}
+        self._closed = False
+        self._warming: list[CodexWorker] = []
         self._gear1_worker: CodexWorker | None = None
         self._gear1_boot_lock = threading.Lock()
         self._aux_workers: list[CodexWorker | None] = [None] * 5
         self._aux_boot_locks: list[threading.Lock] = [threading.Lock() for _ in range(5)]
         self._aux_idle_timer: threading.Timer | None = None
-        self._pool_rr = 0
+        self._pool_ready = threading.Condition(self._state_lock)
+        self._busy_slots: set[int] = set()
+        self._pool_queue: list[object] = []
         self._gear2_worker: CodexWorker | None = None
         self._gear2_boot_lock = threading.Lock()
         self._gear2_idle_timer: threading.Timer | None = None
@@ -114,15 +153,37 @@ class TranslationEngine:
             sandbox_dir=worker_sandbox,
         )
 
-    def _spawn_warmed_worker(self, gear: int, slot: int = 0) -> CodexWorker:
+    def _warm_and_swap(self, gear: int, slot: int = 0) -> tuple[CodexWorker, CodexWorker | None]:
+        """Keep the worker visible to close() throughout warmup and publication."""
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("翻译引擎已关闭")
         snap = self.glossary.snapshot()
         worker = self._create_worker(gear, slot=slot)
         try:
+            with self._state_lock:
+                if self._closed:
+                    raise RuntimeError("翻译引擎已关闭")
+                self._warming.append(worker)
             worker.warmup(snap.format_summary())
+            with self._state_lock:
+                if self._closed:
+                    raise RuntimeError("翻译引擎已关闭")
+                self._warming.remove(worker)
+                if slot:
+                    old = self._aux_workers[slot - 1]
+                    self._aux_workers[slot - 1] = worker
+                else:
+                    attr = self._WORKER_ATTRS[gear]
+                    old = getattr(self, attr)
+                    setattr(self, attr, worker)
+                return worker, old
         except Exception:
+            with self._state_lock:
+                if worker in self._warming:
+                    self._warming.remove(worker)
             worker.close()
             raise
-        return worker
 
     def start_background_warmup(self) -> None:
         """Start warming Gear 1 in a daemon thread so initial boot never blocks UI."""
@@ -152,10 +213,7 @@ class TranslationEngine:
             if not force_new and current is not None and current.is_alive() and current.warmed:
                 return current
 
-            old_worker = current
-            new_worker = self._spawn_warmed_worker(gear)
-            with self._state_lock:
-                setattr(self, attr, new_worker)
+            new_worker, old_worker = self._warm_and_swap(gear)
 
             if old_worker is not None and old_worker is not new_worker:
                 threading.Thread(
@@ -174,17 +232,14 @@ class TranslationEngine:
     def rotate_gear1_now(self) -> None:
         """Proactively warm a fresh Gear 1 worker in the background and swap it in."""
         with self._state_lock:
-            if self._rotating:
+            if self._closed or self._rotating:
                 return
             self._rotating = True
 
         def _rotate() -> None:
             try:
                 self._emit_status("warming", "后台换血预热中...")
-                fresh = self._spawn_warmed_worker(gear=1)
-                with self._state_lock:
-                    old = self._gear1_worker
-                    self._gear1_worker = fresh
+                _, old = self._warm_and_swap(gear=1)
                 self._emit_status("ready", "1档热备")
                 if old is not None:
                     self._retire_worker(old)
@@ -202,6 +257,8 @@ class TranslationEngine:
 
     def _reset_gear2_idle_timer(self) -> None:
         with self._state_lock:
+            if self._closed:
+                return
             if self._gear2_idle_timer is not None:
                 self._gear2_idle_timer.cancel()
             timer = threading.Timer(self.config.gear2_idle_seconds, self._reap_idle_gear2)
@@ -219,6 +276,8 @@ class TranslationEngine:
 
     def _reset_tutor_idle_timer(self) -> None:
         with self._state_lock:
+            if self._closed:
+                return
             if self._tutor_idle_timer is not None:
                 self._tutor_idle_timer.cancel()
             timer = threading.Timer(self.config.gear2_idle_seconds, self._reap_idle_tutor)
@@ -261,6 +320,7 @@ class TranslationEngine:
     ) -> tuple[str, dict]:
         last_error: Exception | None = None
         for attempt in range(2):
+            check_cancelled(is_cancelled)
             try:
                 worker = self._ensure_worker(TUTOR_GEAR, force_new=attempt > 0)
                 raw_output, usage = worker.send_turn(prompt, on_delta=on_delta, is_cancelled=is_cancelled)
@@ -347,18 +407,29 @@ class TranslationEngine:
 
     def _reset_aux_idle_timer(self) -> None:
         with self._state_lock:
+            if self._closed:
+                return
             if self._aux_idle_timer is not None:
                 self._aux_idle_timer.cancel()
-            timer = threading.Timer(self.config.batch_idle_seconds, self._reap_idle_aux_workers)
+            timer = threading.Timer(self.config.batch_idle_seconds, self._reap_idle_aux_workers,
+                                    kwargs={"timed": True})
             timer.daemon = True
             timer.start()
             self._aux_idle_timer = timer
 
-    def _reap_idle_aux_workers(self) -> None:
+    def _reap_idle_aux_workers(self, *, timed: bool = False) -> None:
         with self._state_lock:
-            stale = [w for w in self._aux_workers if w is not None]
-            for idx in range(len(self._aux_workers)):
-                self._aux_workers[idx] = None
+            # Timed cleanup must not retire a slot during a translation. Explicit
+            # model changes still retire all old sessions after their current turn.
+            if timed and threading.current_thread() is not self._aux_idle_timer:
+                return
+            if not timed and self._aux_idle_timer is not None:
+                self._aux_idle_timer.cancel()
+            stale = []
+            for idx, worker in enumerate(self._aux_workers):
+                if worker is not None and (not timed or idx + 1 not in self._busy_slots):
+                    stale.append(worker)
+                    self._aux_workers[idx] = None
             self._aux_idle_timer = None
         for worker in stale:
             self._retire_worker(worker)
@@ -373,10 +444,7 @@ class TranslationEngine:
                 current = self._aux_workers[aux_idx]
             if not force_new and current is not None and current.is_alive() and current.warmed:
                 return current
-            old_worker = current
-            new_worker = self._spawn_warmed_worker(gear=1, slot=slot)
-            with self._state_lock:
-                self._aux_workers[aux_idx] = new_worker
+            new_worker, old_worker = self._warm_and_swap(gear=1, slot=slot)
             if old_worker is not None and old_worker is not new_worker:
                 threading.Thread(
                     target=self._retire_worker,
@@ -407,6 +475,35 @@ class TranslationEngine:
             if slot == 0:
                 self._emit_status("error", str(exc))
 
+    def _reserve_slot(self, preferred: int, is_cancelled: CancelCheck | None) -> int:
+        """Share Gear 1 capacity across HTTP requests, including cold starts."""
+        ticket = object()
+        with self._pool_ready:
+            self._pool_queue.append(ticket)
+        try:
+            while True:
+                # Callbacks may perform socket I/O. Never call them under the state lock.
+                check_cancelled(is_cancelled)
+                with self._pool_ready:
+                    if self._closed:
+                        raise RuntimeError("翻译引擎已关闭")
+                    if self._pool_queue[0] is ticket:
+                        count = max(1, min(6, self.config.batch_concurrency))
+                        workers = [self._gear1_worker, *self._aux_workers[:count - 1]]
+                        free = [i for i in range(count) if i not in self._busy_slots]
+                        if free:
+                            warm = [i for i in free if workers[i] is not None
+                                    and workers[i].warmed and workers[i].is_alive()]
+                            choices = warm or free
+                            slot = preferred if preferred in choices else choices[0]
+                            self._busy_slots.add(slot)
+                            return slot
+                    self._pool_ready.wait(0.1 if is_cancelled else None)
+        finally:
+            with self._pool_ready:
+                self._pool_queue.remove(ticket)
+                self._pool_ready.notify_all()
+
     def _run_pool_turn_with_recovery(
         self,
         preferred_slot: int,
@@ -414,72 +511,28 @@ class TranslationEngine:
         on_delta: DeltaCallback | None,
         is_cancelled: CancelCheck | None,
     ) -> tuple[str, dict]:
-        """Run a Gear 1 batch turn, preferring any immediately idle warm worker first."""
-        concurrency = max(1, min(6, self.config.batch_concurrency))
-        last_error: Exception | None = None
-
-        for attempt in range(2):
-            force_new = attempt > 0
-            try:
-                if not force_new:
-                    # Fast path: grab any already-warm idle worker in 0ms without blocking!
-                    with self._state_lock:
-                        candidates: list[tuple[int, CodexWorker]] = []
-                        if self._gear1_worker is not None and self._gear1_worker.is_alive() and self._gear1_worker.warmed:
-                            candidates.append((0, self._gear1_worker))
-                        for idx in range(concurrency - 1):
-                            w = self._aux_workers[idx]
-                            if w is not None and w.is_alive() and w.warmed:
-                                candidates.append((idx + 1, w))
-
-                    for slot_id, warm_w in candidates:
-                        res_pair: tuple[str, dict] | None = None
-                        if hasattr(warm_w, "try_send_turn"):
-                            res_pair = warm_w.try_send_turn(
-                                prompt,
-                                on_delta=on_delta,
-                                is_cancelled=is_cancelled,
-                            )
-                        elif not warm_w.lock.locked():
-                            res_pair = warm_w.send_turn(
-                                prompt,
-                                on_delta=on_delta,
-                                is_cancelled=is_cancelled,
-                            )
-                        if res_pair is not None:
-                            raw_out, usage = res_pair
-                            if slot_id == 0:
-                                self._maybe_schedule_rotation(warm_w)
-                            elif warm_w.user_turns >= self.config.max_turns_before_rotate:
-                                threading.Thread(
-                                    target=self._ensure_pool_slot,
-                                    args=(slot_id, True),
-                                    daemon=True,
-                                ).start()
-                            return raw_out, usage
-
-                slot = preferred_slot % concurrency
-                worker = self._ensure_pool_slot(slot, force_new=force_new)
-                raw_output, usage = worker.send_turn(
-                    prompt,
-                    on_delta=on_delta,
-                    is_cancelled=is_cancelled,
-                )
+        slot = self._reserve_slot(preferred_slot, is_cancelled)
+        try:
+            for attempt in range(2):
+                check_cancelled(is_cancelled)
+                try:
+                    worker = self._ensure_pool_slot(slot, force_new=attempt > 0)
+                    result = worker.send_turn(prompt, on_delta=on_delta, is_cancelled=is_cancelled)
+                except WorkerStreamError:
+                    if attempt:
+                        raise
+                    continue
                 if slot == 0:
                     self._maybe_schedule_rotation(worker)
                 elif worker.user_turns >= self.config.max_turns_before_rotate:
-                    threading.Thread(
-                        target=self._ensure_pool_slot,
-                        args=(slot, True),
-                        daemon=True,
-                    ).start()
-                return raw_output, usage
-            except WorkerStreamError as exc:
-                last_error = exc
-                if attempt == 0:
-                    continue
-                raise
-        raise WorkerStreamError(str(last_error or "Unknown pool worker error"))
+                    threading.Thread(target=self._ensure_pool_slot, args=(slot, True), daemon=True).start()
+                return result
+        finally:
+            with self._pool_ready:
+                self._busy_slots.remove(slot)
+                self._pool_ready.notify_all()
+            if slot:
+                self._reset_aux_idle_timer()
 
     def translate(
         self,
@@ -492,6 +545,7 @@ class TranslationEngine:
         record_history: bool = True,
     ) -> TranslationResult:
         """Translate ``text`` using Gear 1 (fast) or Gear 2 (3-variant polish)."""
+        check_cancelled(is_cancelled)
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("待翻译内容不能为空")
@@ -499,22 +553,66 @@ class TranslationEngine:
         direction = detect_direction(cleaned, override=direction_override)
         glossary_snap = self.glossary.snapshot()
 
-        if not bypass_cache:
-            cached = self.cache.get(cleaned, gear, direction, glossary_snap.fingerprint)
-            if cached is not None:
-                if record_history:
-                    self._record_history(cached)
-                return cached
-            if self.store is not None:
-                disk_cached = self.store.get_cached(
-                    cleaned, gear, direction, glossary_snap.fingerprint
-                )
-                if disk_cached is not None:
-                    self.cache.put(glossary_snap.fingerprint, disk_cached)
-                    if record_history:
-                        self._record_history(disk_cached)
-                    return disk_cached
+        if bypass_cache:
+            result = self._translate_uncached(cleaned, gear, direction, glossary_snap, on_delta, is_cancelled)
+        else:
+            result = self._translate_shared(cleaned, gear, direction, glossary_snap, on_delta, is_cancelled)
+        if record_history:
+            self._record_history(result)
+        return result
 
+    def _translate_shared(
+        self, text: str, gear: int, direction: str, glossary: GlossarySnapshot,
+        on_delta: DeltaCallback | None, is_cancelled: CancelCheck | None,
+    ) -> TranslationResult:
+        key = self.cache.make_key(text, gear, direction, glossary.fingerprint)
+        while True:
+            check_cancelled(is_cancelled)
+            with self._state_lock:
+                cached = self.cache.get(*key)
+                if cached is not None:
+                    return cached
+                pending = self._pending.get(key)
+                if pending is None:
+                    pending = self._pending[key] = _PendingTranslation()
+                    break
+            shared = pending.follow(on_delta, is_cancelled)
+            if shared is not None:
+                return shared
+            # A cancelled producer releases its key for another client to take over.
+
+        def publish(text: str) -> None:
+            pending.publish(text)
+            if on_delta is not None:
+                on_delta(text)
+
+        result = None
+        error = None
+        try:
+            result = self.store.get_cached(*key) if self.store is not None else None
+            if result is None:
+                result = self._translate_uncached(text, gear, direction, glossary, publish, is_cancelled)
+            else:
+                self.cache.put(glossary.fingerprint, result)
+            return result
+        except TurnCancelled:
+            raise
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            with self._state_lock:
+                del self._pending[key]
+            with pending.changed:
+                pending.result = result
+                pending.error = error
+                pending.done = True
+                pending.changed.notify_all()
+
+    def _translate_uncached(
+        self, cleaned: str, gear: int, direction: str, glossary_snap: GlossarySnapshot,
+        on_delta: DeltaCallback | None, is_cancelled: CancelCheck | None,
+    ) -> TranslationResult:
         markdown_mode = is_markdown_text(cleaned)
         protected_text, code_blocks = protect_code_fences(cleaned) if markdown_mode else (cleaned, [])
         short_concept = gear == 1 and not markdown_mode and is_short_concept(cleaned, direction)
@@ -605,8 +703,6 @@ class TranslationEngine:
         self.cache.put(glossary_snap.fingerprint, result)
         if self.store is not None:
             self.store.put_cached(glossary_snap.fingerprint, result)
-        if record_history:
-            self._record_history(result)
         return result
 
     def translate_batch(
@@ -659,37 +755,33 @@ class TranslationEngine:
                 if on_item is not None:
                     on_item(payload)
 
-        # 1. Serve L1 RAM & L2 SQLite cache hits immediately (0ms)
+        # Group before lookup so duplicate segments cost one probe and one history write.
         for entry in normalized:
-            if is_cancelled is not None and is_cancelled():
-                break
-            cached: TranslationResult | None = None
-            if not bypass_cache:
-                cached = self.cache.get(entry["text"], 1, entry["direction"], glossary_snap.fingerprint)
-                if cached is None and self.store is not None:
-                    cached = self.store.get_cached(
-                        entry["text"], 1, entry["direction"], glossary_snap.fingerprint
-                    )
-                    if cached is not None:
-                        self.cache.put(glossary_snap.fingerprint, cached)
-            if cached is not None:
-                if record_history:
-                    self._record_history(cached)
-                _emit_group(
-                    [entry],
-                    translation=cached.translation,
-                    direction=cached.direction,
-                    model=cached.model,
-                    cached=True,
-                    duration_ms=0,
-                )
-            else:
-                dedup_groups.setdefault((entry["direction"], entry["text"]), []).append(entry)
+            dedup_groups.setdefault((entry["direction"], entry["text"]), []).append(entry)
+
+        def emit_cached(pair: tuple[str, str], hit: TranslationResult) -> None:
+            if record_history:
+                self._record_history(hit)
+            _emit_group(dedup_groups.pop(pair), hit.translation, hit.direction, hit.model, True, 0)
+
+        if not bypass_cache:
+            for pair in list(dedup_groups):
+                check_cancelled(is_cancelled)
+                direction, text = pair
+                hit = self.cache.get(text, 1, direction, glossary_snap.fingerprint)
+                if hit is not None:
+                    emit_cached(pair, hit)
+            if dedup_groups and self.store is not None:
+                hits = self.store.get_cached_many(list(dedup_groups), 1, glossary_snap.fingerprint)
+                for pair in list(dedup_groups):
+                    check_cancelled(is_cancelled)
+                    if pair in hits:
+                        self.cache.put(glossary_snap.fingerprint, hits[pair])
+                        emit_cached(pair, hits[pair])
 
         if not dedup_groups:
             return [results_by_pos[i] for i in range(len(normalized)) if i in results_by_pos]
 
-        self._reset_aux_idle_timer()
         concurrency = max(1, min(4, self.config.batch_concurrency))
 
         # 2. Pack up to max_batch_items (15) per turn so per-turn initiation cost (~1.7s) is amortized,
@@ -735,9 +827,9 @@ class TranslationEngine:
                     now = time.perf_counter()
                     if now - last_p[0] < 0.06:
                         return
-                    last_p[0] = now
                     preview = partial_raw.split("NAMING:")[0].strip()
                     if preview:
+                        last_p[0] = now
                         for entry in grp:
                             on_partial({"id": entry["id"], "text": preview})
 
@@ -786,7 +878,7 @@ class TranslationEngine:
             )
 
             emitted_indices: set[int] = set()
-            last_partial_ts = [0.0]
+            last_partial_ts: dict[int, float] = {}
             t0 = time.perf_counter()
 
             def _store_and_emit(local_idx: int, translated_text: str) -> None:
@@ -831,8 +923,8 @@ class TranslationEngine:
                     and 0 <= active[0] < len(shard)
                 ):
                     now = time.perf_counter()
-                    if now - last_partial_ts[0] >= 0.06:
-                        last_partial_ts[0] = now
+                    if active[0] not in last_partial_ts or now - last_partial_ts[active[0]] >= 0.06:
+                        last_partial_ts[active[0]] = now
                         _, grp = shard[active[0]]
                         for entry in grp:
                             on_partial({"id": entry["id"], "text": active[1]})
@@ -929,10 +1021,11 @@ class TranslationEngine:
         query: str = "",
         starred_only: bool = False,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[dict]:
         """Return Translation Records newest-first with optional search and favorite filter."""
         if self.store is not None:
-            return self.store.list_records(query=query, starred_only=starred_only, limit=limit)
+            return self.store.list_records(query=query, starred_only=starred_only, limit=limit, offset=offset)
 
         q = query.strip().lower()
         with self._state_lock:
@@ -946,7 +1039,8 @@ class TranslationEngine:
                 if q in str(x.get("source_text", "")).lower()
                 or q in str(x.get("translation", "")).lower()
             ]
-        return items[: max(1, limit)]
+        start = max(0, offset)
+        return items[start : start + max(1, limit)]
 
     def set_history_starred(self, record_id: int, starred: bool) -> bool:
         """Star or unstar a Translation Record."""
@@ -1010,8 +1104,15 @@ class TranslationEngine:
         on_delta: DeltaCallback | None,
         is_cancelled: CancelCheck | None,
     ) -> tuple[str, dict]:
+        if gear == 1:
+            try:
+                return self._run_pool_turn_with_recovery(0, prompt, on_delta, is_cancelled)
+            except WorkerStreamError as exc:
+                self._emit_status("error", str(exc))
+                raise
         last_error: Exception | None = None
         for attempt in range(2):
+            check_cancelled(is_cancelled)
             force_new = attempt > 0
             if gear == 2 and force_new is False:
                 with self._state_lock:
@@ -1025,8 +1126,6 @@ class TranslationEngine:
                     on_delta=on_delta,
                     is_cancelled=is_cancelled,
                 )
-                if gear == 1:
-                    self._maybe_schedule_rotation(worker)
                 return raw_output, usage
             except WorkerStreamError as exc:
                 last_error = exc
@@ -1039,6 +1138,10 @@ class TranslationEngine:
     def close(self) -> None:
         """Shutdown all active CLI workers and idle timers."""
         with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._pool_ready.notify_all()
             if self._gear2_idle_timer is not None:
                 self._gear2_idle_timer.cancel()
                 self._gear2_idle_timer = None
@@ -1050,7 +1153,7 @@ class TranslationEngine:
                 self._tutor_idle_timer = None
             workers = [
                 w
-                for w in (self._gear1_worker, self._gear2_worker, self._tutor_worker, *self._aux_workers)
+                for w in (self._gear1_worker, self._gear2_worker, self._tutor_worker, *self._aux_workers, *self._warming)
                 if w is not None
             ]
             self._gear1_worker = None

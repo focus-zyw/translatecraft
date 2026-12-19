@@ -10,13 +10,17 @@ import mimetypes
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
+import time
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
-from . import __version__
+from . import __version__, practice
 from .engine import TranslationEngine
+from .speech import SpeechError, azure_available, synthesize, warm_azure
+from .speech_config import load_rate, save_rate
 from .config import AppConfig
 from .win32_integration import (
     generate_tray_icon_file,
@@ -182,11 +186,22 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             self._send_file(STATIC_DIR / rel)
             return
+        if path == "/api/speech/rate":
+            self._send_json({"rate": load_rate()})
+            return
+        if path == "/api/speech":
+            self._send_json({"azure": azure_available()})
+            return
+        if path == "/api/review":
+            store = self.server.engine.store
+            self._send_json({"persistent": store is not None, "cards": store.load_review() if store else []})
+            return
         if path == "/api/status":
             state, detail = self.server.engine.status_snapshot()
             self._send_json(
                 {
                     "state": state,
+                    "speech_rate": load_rate(),
                     "detail": detail,
                     "version": __version__,
                     "gear1_model": self.server.config.gear1_model,
@@ -225,15 +240,20 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/history":
             query = (qs.get("q") or [""])[0]
             starred_only = (qs.get("starred") or ["0"])[0] in ("1", "true", "yes")
-            self._send_json(
-                {
-                    "items": self.server.engine.history(
-                        query=query,
-                        starred_only=starred_only,
-                        limit=50,
-                    )
-                }
+            pages = qs.get("page", ["1"])
+            raw_page = pages[0]
+            if (len(pages) != 1 or len(raw_page) > 9 or not raw_page.isascii()
+                    or not raw_page.isdecimal() or int(raw_page) < 1):
+                self._send_json({"error": "Invalid page"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            page = int(raw_page)
+            size = 50
+            items = self.server.engine.history(
+                query=query, starred_only=starred_only, limit=size + 1, offset=(page - 1) * size,
             )
+            self._send_json({
+                "items": items[:size], "page": page, "page_size": size, "has_more": len(items) > size,
+            })
             return
         self.send_error(HTTPStatus.NOT_FOUND, "Endpoint not found")
 
@@ -242,15 +262,21 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         parsed_url = urlparse(self.path)
         path = parsed_url.path
-        qs = parse_qs(parsed_url.query)
         if path == "/api/history":
-            raw_id = (qs.get("id") or [""])[0].strip()
-            if raw_id.isdigit():
-                deleted = self.server.engine.delete_history_item(int(raw_id))
-                self._send_json({"deleted": deleted, "id": int(raw_id)})
-            else:
+            if not parsed_url.query:
                 self.server.engine.clear_history(keep_starred=True)
                 self._send_json({"cleared": True})
+                return
+            qs = parse_qs(parsed_url.query, keep_blank_values=True)
+            ids = qs.get("id", [])
+            if (set(qs) != {"id"} or len(ids) != 1 or len(ids[0]) > 19
+                    or not ids[0].isascii() or not ids[0].isdecimal()
+                    or not 0 < int(ids[0]) < 2**63):
+                self._send_json({"error": "Invalid record id"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            record_id = int(ids[0])
+            deleted = self.server.engine.delete_history_item(record_id)
+            self._send_json({"deleted": deleted, "id": record_id})
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -260,6 +286,105 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         qs = parse_qs(parsed_url.query)
+        if path == "/api/practice":
+            body = self._read_json_body()
+            if not self.headers.get("Origin") or self.headers.get_content_type() != "application/json":
+                self._send_json({"error": "仅限工作台和扩展"}, status=HTTPStatus.FORBIDDEN)
+                return
+            try:
+                self._send_json(practice.exchange(body))
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except (OSError, sqlite3.Error):
+                self._send_json({"error": "训练记录不可用"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        if path == "/api/speech/rate":
+            origin = self.headers.get("Origin", "")
+            body = self._read_json_body()
+            if (not origin or self.headers.get_content_type() != "application/json"
+                    or set(body) != {"rate"}):
+                self._send_json({"error": "仅允许同步语速"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                save_rate(body["rate"])
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            except OSError:
+                self._send_json({"error": "无法保存语速"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            self._send_json(body)
+            return
+        if path in ("/api/speech", "/api/speech/warm"):
+            # Only an explicit same-origin workbench action can use the local
+            # synthesizer or spend Azure quota. Extension origins are excluded.
+            body = self._read_json_body()
+            origin = self.headers.get("Origin")
+            if (origin not in self._allowed_origins() or origin != f"http://{self.headers.get('Host')}"
+                    or self.headers.get_content_type() != "application/json"):
+                self._send_json({"error": "仅限本机工作台调用"}, status=HTTPStatus.FORBIDDEN)
+                return
+            if path == "/api/speech/warm":
+                warm_azure()
+                self._send_json({"ok": True})
+                return
+            streaming = body.get("stream") is True and body.get("provider") == "azure"
+            started = False
+
+            def send_audio(data):
+                nonlocal started
+                if not started:
+                    started = True
+                    self.protocol_version = "HTTP/1.1"
+                    self.close_connection = True
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "audio/mpeg")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("Connection", "close")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+
+            try:
+                if streaming:
+                    synthesize(body.get("text"), body.get("lang"), "azure", on_audio=send_audio)
+                    try:
+                        self.wfile.write(b"0\r\n\r\n")
+                    except OSError:
+                        pass
+                    return
+                mime, audio = synthesize(body.get("text"), body.get("lang"), body.get("provider", "local"))
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            except SpeechError as exc:
+                if started:
+                    return  # Leave the chunked response incomplete so clients reject it.
+                self._send_json({"error": str(exc)}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(audio)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(audio)
+            except OSError:
+                pass  # Stopped or switched tracks during synthesis.
+            return
+        if path == "/api/review":
+            store = self.server.engine.store
+            body = self._read_json_body()
+            if store is None:
+                self._send_json({"error": "未启用本地记录"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            try:
+                store.save_review(body.get("cards"))
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json({"ok": True})
+            return
         if path == "/api/warmup":
             body = self._read_json_body()
             warm_pool = (qs.get("pool") or ["0"])[0] in ("1", "true") or bool(body.get("pool"))
@@ -343,7 +468,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
-    def _open_ndjson_stream(self) -> tuple[Callable[[dict], None], threading.Event]:
+    def _open_ndjson_stream(self) -> tuple[Callable[[dict], None], Callable[[], bool]]:
         self.send_response(int(HTTPStatus.OK))
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -353,8 +478,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
 
         write_lock = threading.Lock()
         client_disconnected = threading.Event()
+        last_write = time.monotonic()
 
         def _write_event(obj: dict) -> None:
+            nonlocal last_write
             if client_disconnected.is_set():
                 return
             line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
@@ -362,10 +489,17 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 try:
                     self.wfile.write(line)
                     self.wfile.flush()
+                    last_write = time.monotonic()
                 except OSError:
                     client_disconnected.set()
 
-        return _write_event, client_disconnected
+        def disconnected() -> bool:
+            # A silent model produces no writes to detect an aborted fetch.
+            if time.monotonic() - last_write >= 1.0:
+                _write_event({"type": "ping"})
+            return client_disconnected.is_set()
+
+        return _write_event, disconnected
 
     def _handle_analyze_stream(self) -> None:
         body = self._read_json_body()
@@ -388,7 +522,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 translation=translation,
                 direction_override=direction,
                 on_delta=lambda partial: write_event({"type": "delta", "text": partial}),
-                is_cancelled=disconnected.is_set,
+                is_cancelled=disconnected,
                 bypass_cache=bool(body.get("bypass_cache", False)),
             )
             write_event(
@@ -428,7 +562,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 translation=translation,
                 history=history,
                 on_delta=lambda partial: write_event({"type": "delta", "text": partial}),
-                is_cancelled=disconnected.is_set,
+                is_cancelled=disconnected,
             )
             write_event(
                 {
@@ -457,34 +591,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "待翻译内容不能为空"}, status=HTTPStatus.BAD_REQUEST)
             return
 
-        self.send_response(int(HTTPStatus.OK))
-        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("X-Accel-Buffering", "no")
-        self._send_cors_headers()
-        self.end_headers()
-
-        write_lock = threading.Lock()
-        client_disconnected = threading.Event()
-
-        def _write_event(obj: dict) -> None:
-            if client_disconnected.is_set():
-                return
-            line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
-            with write_lock:
-                try:
-                    self.wfile.write(line)
-                    self.wfile.flush()
-                except OSError:
-                    client_disconnected.set()
-
+        _write_event, disconnected = self._open_ndjson_stream()
         try:
             res = self.server.engine.translate(
                 text,
                 gear=gear,
                 direction_override=direction,
                 on_delta=lambda partial: _write_event({"type": "delta", "gear": gear, "text": partial}),
-                is_cancelled=client_disconnected.is_set,
+                is_cancelled=disconnected,
                 bypass_cache=bypass_cache,
             )
             _write_event(
@@ -529,34 +643,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "待翻译段落不能为空"}, status=HTTPStatus.BAD_REQUEST)
             return
 
-        self.send_response(int(HTTPStatus.OK))
-        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("X-Accel-Buffering", "no")
-        self._send_cors_headers()
-        self.end_headers()
-
-        write_lock = threading.Lock()
-        client_disconnected = threading.Event()
-
-        def _write_event(obj: dict) -> None:
-            if client_disconnected.is_set():
-                return
-            line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
-            with write_lock:
-                try:
-                    self.wfile.write(line)
-                    self.wfile.flush()
-                except OSError:
-                    client_disconnected.set()
-
+        _write_event, disconnected = self._open_ndjson_stream()
         try:
             done_items = self.server.engine.translate_batch(
                 items,
                 direction_override=direction,
                 on_item=lambda item_res: _write_event({"type": "item", "item": item_res}),
                 on_partial=lambda part_res: _write_event({"type": "partial", "partial": part_res}),
-                is_cancelled=client_disconnected.is_set,
+                is_cancelled=disconnected,
                 bypass_cache=bypass_cache,
                 record_history=False,
             )
