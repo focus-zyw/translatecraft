@@ -17,7 +17,7 @@ import time
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
-from . import __version__, practice
+from . import __version__, learning, practice
 from .engine import TranslationEngine
 from .speech import SpeechError, azure_available, synthesize, warm_azure
 from .speech_config import load_rate, save_rate
@@ -137,8 +137,11 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self._send_cors_headers()
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            self.close_connection = True  # Tab closed while a refresh was in flight.
 
     def _send_file(self, path: Path, content_type: str | None = None) -> None:
         if not path.is_file():
@@ -173,6 +176,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         qs = parse_qs(parsed_url.query)
+        if path == "/api/learning":
+            self._learning()
+            return
         if path in ("/", "/index.html"):
             self._send_file(STATIC_DIR / "index.html", "text/html")
             return
@@ -280,12 +286,27 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
+    def _learning(self, goal=None):
+        try:
+            self._send_json(learning.summary(self.server.engine.store, goal))
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+        except (OSError, sqlite3.Error):
+            self._send_json({"error": "学习记录暂不可用"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+
     def do_POST(self) -> None:  # noqa: N802
         if not self._verify_same_origin():
             return
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         qs = parse_qs(parsed_url.query)
+        if path == "/api/learning":
+            body = self._read_json_body()
+            if self.headers.get("Origin") not in self._allowed_origins() or self.headers.get_content_type() != "application/json":
+                self._send_json({"error": "仅限本机工作台"}, status=HTTPStatus.FORBIDDEN)
+            else:
+                self._learning(body.get("goal") if body.get("goal") is not None else 0)
+            return
         if path == "/api/practice":
             body = self._read_json_body()
             if not self.headers.get("Origin") or self.headers.get_content_type() != "application/json":

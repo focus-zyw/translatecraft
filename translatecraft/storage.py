@@ -80,6 +80,9 @@ class TranslationStore:
                 CREATE INDEX IF NOT EXISTS idx_records_updated
                     ON translation_records(updated_at DESC, id DESC);
 
+                CREATE TABLE IF NOT EXISTS daily_reviews (
+                    day TEXT PRIMARY KEY, known INTEGER NOT NULL, retry INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS review_round (
                     position INTEGER PRIMARY KEY,
                     record_id INTEGER UNIQUE NOT NULL REFERENCES translation_records(id) ON DELETE CASCADE,
@@ -353,11 +356,29 @@ class TranslationStore:
             pending = grade == "pending"
             seen.add(key)
         with self._lock, self._conn:
+            previous = dict(self._conn.execute("SELECT record_id,grade FROM review_round"))
             self._conn.execute("DELETE FROM review_round")
             self._conn.executemany("""
                 INSERT INTO review_round(position, record_id, grade)
                 SELECT ?, id, ? FROM translation_records WHERE id = ? AND starred = 1
             """, [(i, c["grade"], c["id"]) for i, c in enumerate(cards)])
+            graded = [grade for key, grade in self._conn.execute("SELECT record_id,grade FROM review_round")
+                      if previous.get(key) == "pending" and grade != "pending"]
+            if graded:
+                self._conn.execute("""
+                    INSERT INTO daily_reviews VALUES(date('now','localtime'),?,?)
+                    ON CONFLICT(day) DO UPDATE SET known=known+excluded.known, retry=retry+excluded.retry
+                """, (graded.count("known"), graded.count("retry")))
+            if cards and all(card["grade"] == "known" for card in cards):
+                self._conn.execute("DELETE FROM review_round")
+
+    def learning_counts(self):
+        with self._lock:
+            reviews = {day: (known, retry) for day, known, retry in
+                       self._conn.execute("SELECT day,known,retry FROM daily_reviews")}
+            favorites = self._conn.execute("SELECT count(*) FROM translation_records WHERE starred=1").fetchone()[0]
+            pending = self._conn.execute("SELECT count(*) FROM review_round WHERE grade != 'known'").fetchone()[0]
+            return reviews, favorites, pending
 
     def set_starred(self, record_id: int, starred: bool) -> bool:
         """Toggle favorite status on a Translation Record."""

@@ -815,7 +815,8 @@
       return;
     }
     const version = ++reviewVersion;
-    const body = JSON.stringify({ cards: snapshot.map(({ id, grade }) => ({ id, grade })) });
+    // The store records the last grade before clearing a completed round.
+    const body = JSON.stringify({ cards: cards.map(({ id, grade }) => ({ id, grade })) });
     reviewSave.textContent = "正在保存…";
     // Serialize quick successive grades so an older write cannot overwrite a newer one.
     saveQueue = saveQueue.then(async () => {
@@ -1110,9 +1111,68 @@
     }
   }
 
+  const learning = document.getElementById("panel-learning");
+  const learn = key => document.getElementById("learn-" + key);
+  let learnVersion = 0;
+  let goalDirty = false;
+  let savingGoal = false;
+  async function refreshLearning(goal) {
+    if (savingGoal) return;
+    const version = ++learnVersion;
+    const write = goal !== undefined;
+    const input = learn("goal");
+    if (write) savingGoal = input.disabled = true;
+    try {
+      const response = await fetch("/api/learning", write ? {
+        method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({goal})
+      } : {cache: "no-store"});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (version !== learnVersion) return;
+      const today = data.days.at(-1);
+      if (write) goalDirty = false;
+      if (!goalDirty && (write || document.activeElement !== input)) input.value = data.goal;
+      learn("count").textContent = today.total + " / " + data.goal + " 项";
+      learn("meter").max = data.goal;
+      learn("meter").value = today.total;
+      learn("detail").textContent = "跟读 " + today.practice + " · 记住了 " + today.known + " · 还要练 " + today.retry;
+      const left = Math.max(0, data.goal - today.total);
+      learn("status").textContent = (write ? "已保存 · " : "") + (left ? "今天还差 " + left + " 项" : "今日目标已达成");
+      learn("stats").textContent = "连续学习 " + data.streak + " 天 · 累计 " + data.lifetime + " 项";
+      learn("saved").textContent = "收藏 " + data.favorites + " 条 · 本轮待练 " + data.pending + " 条";
+      learn("week").textContent = "近七天 · " + data.days.reduce((s,d) => s+d.total, 0) + " 项";
+      const peak = Math.max(1, ...data.days.map(d => d.total));
+      learn("chart").replaceChildren(...data.days.map((day, index) => {
+        const col = document.createElement("div");
+        const bar = document.createElement("i");
+        bar.style.height = (day.total / peak * 76 + 2) + "px";
+        col.title = day.day + " · 训练 " + day.practice + " · 复习 " + (day.known + day.retry);
+        col.append(String(day.total), bar, index === 6 ? "今天" : day.day.slice(5).replace("-", "/"));
+        return col;
+      }));
+    } catch {
+      if (version === learnVersion) learn("status").textContent = write ? "目标未保存，请重试" : "无法读取学习记录";
+    } finally {
+      if (write) savingGoal = input.disabled = false;
+    }
+  }
+  learn("goal").addEventListener("input", () => { goalDirty = true; });
+  learn("form").addEventListener("submit", e => {
+    e.preventDefault();
+    refreshLearning(learn("goal").valueAsNumber);
+  });
+  learn("review").addEventListener("click", () => selectTab("history"));
+  learn("train").addEventListener("click", () => {
+    const panel = document.getElementById("practice");
+    panel.open = true;
+    panel.scrollIntoView({block:"center"});
+  });
+  setInterval(() => { if (!document.hidden && !learning.hidden) refreshLearning(); }, 5000);
+
   function selectTab(tabName) {
     setShelfCollapsed(false, true);
     const tabs = [
+      { key: "learning", tab: document.getElementById("tab-learning"), panel: learning, hint: "三端训练与收藏复习 · 本机统计" },
       { key: "glossary", tab: els.tabGlossary, panel: els.panelGlossary, hint: "改动直接写入 glossary.json，悬浮窗与工作台即时同步" },
       { key: "history", tab: els.tabHistory, panel: els.panelHistory, hint: "支持关键词检索与星标收藏，点击任意记录一键回填" },
       { key: "settings", tab: els.tabSettings, panel: els.panelSettings, hint: "直接持久化至 config.json，模型配置支持在线热切换" },
@@ -1129,6 +1189,7 @@
       }
     }
     if (tabName === "history") refreshHistory();
+    if (tabName === "learning") refreshLearning();
     if (tabName === "settings") refreshSettings();
   }
 
@@ -1227,6 +1288,7 @@
 
   els.tabGlossary.addEventListener("click", () => selectTab("glossary"));
   els.tabHistory.addEventListener("click", () => selectTab("history"));
+  document.getElementById("tab-learning").addEventListener("click", () => selectTab("learning"));
   if (els.tabSettings) {
     els.tabSettings.addEventListener("click", () => selectTab("settings"));
   }
@@ -1234,6 +1296,7 @@
   const tabOrder = [
     { key: "glossary", el: els.tabGlossary },
     { key: "history", el: els.tabHistory },
+    { key: "learning", el: document.getElementById("tab-learning") },
     { key: "settings", el: els.tabSettings },
   ].filter((t) => Boolean(t.el));
 

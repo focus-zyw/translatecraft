@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 
-from . import speech_config
+from . import learning, speech_config
 
 
 OPTIONS = {"order": ("both", "reverse", "source", "target"),
@@ -54,6 +54,15 @@ def exchange(body):
         for name, value in body.get("prefs", {}).items():
             db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (name, json.dumps(value)))
         if "progress" in body:
+            learning.init(db)
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            old = db.execute("SELECT data FROM progress WHERE key=?", (key,)).fetchone()
+            previous = json.loads(old[0]) if old else {}
+            same = all(previous.get(k) == item[k] for k in ("order", "rounds"))
+            if same and item["done"] == previous["done"] + 1:
+                db.execute("""INSERT INTO daily_practice VALUES(date('now','localtime'),1)
+                              ON CONFLICT(day) DO UPDATE SET count=count+1""")
             db.execute("INSERT OR REPLACE INTO progress VALUES (?,?)", (key, json.dumps(item)))
             db.execute("DELETE FROM progress WHERE rowid IN (SELECT rowid FROM progress ORDER BY rowid DESC LIMIT -1 OFFSET 500)")
         prefs = {k: json.loads(v) for k, v in db.execute("SELECT name, value FROM settings")}
