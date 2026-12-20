@@ -1,0 +1,281 @@
+"""Personal materials and immutable revisions, independent of cache and history."""
+import sqlite3
+import time
+
+from . import ecdict, pronunciation
+
+KINDS = {"final": "定稿", "word": "生词", "sentence": "例句", "expression": "表达",
+         "grammar": "语法点", "mistake": "错题"}
+STUDY = {"grammar", "mistake"}
+
+_MATERIALS = """
+CREATE TABLE IF NOT EXISTS personal_materials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    source_text TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    current_version INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(kind, source_text, direction, topic)
+);
+"""
+SCHEMA = _MATERIALS + """
+CREATE INDEX IF NOT EXISTS idx_material_recent ON personal_materials(kind, updated_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS material_schedule (
+    material_id INTEGER PRIMARY KEY REFERENCES personal_materials(id) ON DELETE CASCADE,
+    introduced TEXT NOT NULL,
+    last_day TEXT NOT NULL,
+    rating TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    interval_days INTEGER NOT NULL,
+    due INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_material_due ON material_schedule(due);
+CREATE TABLE IF NOT EXISTS material_origins (
+    material_id INTEGER NOT NULL REFERENCES personal_materials(id) ON DELETE CASCADE,
+    channel TEXT NOT NULL CHECK(channel IN ('web','hud','extension')),
+    PRIMARY KEY(material_id, channel)
+);
+CREATE TABLE IF NOT EXISTS material_versions (
+    material_id INTEGER NOT NULL REFERENCES personal_materials(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    generated TEXT NOT NULL,
+    model TEXT NOT NULL,
+    gear INTEGER NOT NULL,
+    variant TEXT NOT NULL,
+    restored_from INTEGER,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(material_id, version)
+);
+CREATE TABLE IF NOT EXISTS material_details (
+    material_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    context TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    us TEXT NOT NULL,
+    uk TEXT NOT NULL,
+    PRIMARY KEY(material_id, version),
+    FOREIGN KEY(material_id, version) REFERENCES material_versions(material_id, version) ON DELETE CASCADE
+);
+"""
+
+_VERSIONS = """SELECT v.*, d.context, d.notes, d.us, d.uk
+               FROM material_versions v LEFT JOIN material_details d USING(material_id, version)"""
+_FIELDS = ("context", "notes", "us", "uk")
+
+
+def initialize(db):
+    """Upgrade the former sentence-only unique constraint without renumbering revisions."""
+    db.executescript(SCHEMA)
+    db.execute("""INSERT OR IGNORE INTO material_origins(material_id,channel)
+                  SELECT id,'web' FROM personal_materials m WHERE NOT EXISTS
+                  (SELECT 1 FROM material_origins WHERE material_id=m.id)""")
+    db.commit()
+    if any(r[1] == "topic" for r in db.execute("PRAGMA table_info(personal_materials)")):
+        return
+    db.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if any(r[1] == "topic" for r in db.execute("PRAGMA table_info(personal_materials)")):
+                return
+            db.execute(_MATERIALS.replace("personal_materials", "materials_upgrade"))
+            cols = "id,kind,source_text,direction,created_at,updated_at,current_version"
+            db.execute(f"INSERT INTO materials_upgrade({cols}) SELECT {cols} FROM personal_materials")
+            db.execute("""UPDATE sqlite_sequence SET seq=max(seq,coalesce(
+                       (SELECT seq FROM sqlite_sequence WHERE name='personal_materials'),0))
+                       WHERE name='materials_upgrade'""")
+            db.execute("DROP TABLE personal_materials")
+            db.execute("ALTER TABLE materials_upgrade RENAME TO personal_materials")
+            db.execute("CREATE INDEX idx_material_recent ON personal_materials(kind, updated_at DESC, id DESC)")
+            if db.execute("PRAGMA foreign_key_check(material_versions)").fetchone():
+                raise sqlite3.IntegrityError("材料版本关联异常")
+    finally:
+        db.execute("PRAGMA foreign_keys=ON")
+
+
+class Conflict(Exception):
+    """Another editor changed or removed this material."""
+
+
+def _text(data, key, maximum=100000, optional=False):
+    value = data.get(key, "")
+    if (not isinstance(value, str) or len(value) > maximum or "\x00" in value
+            or not optional and not value.strip()):
+        raise ValueError(f"字段 {key} 为空或过长（最多 {maximum} 字）")
+    return value
+
+
+def _number(data, key, minimum=1):
+    value = data.get(key)
+    if type(value) is not int or not minimum <= value <= 2**63 - 1:
+        raise ValueError("无效的材料编号或版本")
+    return value
+
+
+def _identity(data, kind):
+    direction = data.get("direction") if kind == "final" else data.get("direction", "en2zh")
+    if kind != "final":
+        source = _text(data, "source_text", 200 if kind == "word" else 10000)
+        if direction != "en2zh" or not any(c.isascii() and c.isalpha() for c in source):
+            raise ValueError("请填写英文原文。")
+        if kind in STUDY:
+            return source, direction, _text(data, "topic", 2200, optional=True).strip()
+        return " ".join(source.split()), direction, ""
+    if direction not in ("zh2en", "en2zh"):
+        raise ValueError("无效的翻译方向")
+    return _text(data, "source_text").strip(), direction, ""
+
+
+def _find(db, data, kind):
+    if "id" in data:
+        return db.execute("SELECT * FROM personal_materials WHERE kind=? AND id=?",
+                          (kind, _number(data, "id"))).fetchone()
+    return db.execute("SELECT * FROM personal_materials WHERE kind=? AND source_text=? AND direction=? AND topic=?",
+                      (kind, *_identity(data, kind))).fetchone()
+
+
+def _detail(db, row):
+    if row is None:
+        return None
+    versions = db.execute(_VERSIONS + " WHERE v.material_id=? ORDER BY v.version DESC",
+                          (row["id"],))
+    origins = db.execute("SELECT channel FROM material_origins WHERE material_id=? ORDER BY channel", (row["id"],))
+    return {**dict(row), "versions": [dict(v) for v in versions], "origins": [r[0] for r in origins]}
+
+
+def _search(db, data, kind):
+    q = _text(data, "query", 500, optional=True).strip()
+    offset = _number(data, "offset", 0) if "offset" in data else 0
+    items = db.execute("""
+        SELECT m.id, m.direction, m.updated_at, m.current_version, m.topic,
+               (SELECT group_concat(channel) FROM material_origins WHERE material_id=m.id) AS channels,
+               substr(m.source_text,1,160) AS source_text, substr(v.content,1,160) AS content
+        FROM personal_materials m JOIN material_versions v
+        ON v.material_id=m.id AND v.version=m.current_version
+        WHERE m.kind=? AND (?='' OR instr(lower(m.source_text),lower(?)) OR instr(lower(m.topic),lower(?)) OR
+            EXISTS (SELECT 1 FROM material_versions h LEFT JOIN material_details d USING(material_id, version)
+                    WHERE h.material_id=m.id AND (instr(lower(h.content),lower(?))
+                    OR instr(lower(h.generated),lower(?)) OR instr(lower(d.context),lower(?))
+                    OR instr(lower(d.notes),lower(?)) OR instr(d.us,?) OR instr(d.uk,?))))
+        ORDER BY m.updated_at DESC, m.id DESC LIMIT 21 OFFSET ?
+    """, (kind, *([q] * 9), offset)).fetchall()
+    return {"items": [dict(row) for row in items[:20]], "has_more": len(items) > 20}
+
+
+def capture_data(data):
+    """Prepare the restricted quick-save payload outside the database lock."""
+    if not isinstance(data, dict) or set(data) - {"kind", "english", "chinese"}:
+        raise ValueError("无效的收藏内容")
+    kind = data.get("kind")
+    if kind not in ("word", "expression", "sentence"):
+        raise ValueError("请选择生词、表达或例句")
+    english = _text(data, "english", 10000).strip()
+    chinese = _text(data, "chinese", 10000, optional=True).strip()
+    if not any(c.isascii() and c.isalpha() for c in english):
+        raise ValueError("请选择英文内容")
+    us = ""
+    if kind == "word":
+        try:
+            entry = pronunciation.lookup(english)
+        except ValueError:
+            raise ValueError("请选择一个英文单词，短语请收藏为表达") from None
+        except OSError:
+            entry = {"readings": [], "meaning": ecdict.lookup(english)}
+        if entry["readings"]:
+            us = entry["readings"][0]["ipa"]
+        chinese = chinese or entry["meaning"]
+    elif kind == "expression" and not chinese:
+        chinese = ecdict.lookup(english)
+    return dict(action="save", base=0, kind=kind, source_text=english, content=chinese,
+                us=us, direction="en2zh")
+
+
+def capture(db, data, channel):
+    """One transaction. A duplicate can record its channel but never replace a user's revision."""
+    row = _find(db, data, data["kind"])
+    if row:
+        db.execute("INSERT OR IGNORE INTO material_origins VALUES(?,?)", (row["id"], channel))
+        return False
+    exchange(db, data, channel)
+    return True
+
+
+def exchange(db, data, channel="web"):
+    """Caller owns the connection lock and transaction."""
+    action = data.get("action")
+    kind = data.get("kind", "final")
+    if not isinstance(kind, str) or kind not in KINDS:
+        raise ValueError("无效的材料类型")
+    if action == "search":
+        return _search(db, data, kind)
+    if action not in ("get", "save", "restore", "delete"):
+        raise ValueError("未知材料操作")
+    row = _find(db, data, kind)
+    if action == "get":
+        return {"material": _detail(db, row)}
+    base = _number(data, "base", 0)
+    if (row is None and ("id" in data or action != "save" or base)) or (row and row["current_version"] != base):
+        raise Conflict("材料已被更新或删除，请复制当前修改后重新打开。")
+    if action == "delete":
+        db.execute("DELETE FROM personal_materials WHERE id=?", (row["id"],))
+        return {"deleted": True}
+
+    now = time.time_ns() // 1_000_000
+    previous = _number(data, "version") if action == "restore" else base
+    origin = None
+    if previous:
+        origin = db.execute(_VERSIONS + " WHERE v.material_id=? AND v.version=?",
+                            (row["id"], previous)).fetchone()
+        if origin is None:
+            raise ValueError("找不到所选版本")
+    content = origin["content"] if action == "restore" else _text(data, "content", optional=kind != "final")
+    details = (None,) * len(_FIELDS)
+    if kind != "final":
+        generated, model, gear, variant = "", "", 0, KINDS[kind]
+        if kind in STUDY:
+            if origin and (action == "restore" or "generated" not in data):
+                generated, model = origin["generated"], origin["model"]
+            else:
+                generated = _text(data, "generated", optional=True)
+                model = _text(data, "model", 256, optional=True)
+        if action == "restore":
+            details = tuple(origin[k] for k in _FIELDS)
+        else:
+            details = tuple(_text(data, k, 500 if k in ("us", "uk") else 10000, optional=True)
+                            if k in ("notes", "context") or kind == "word" else "" for k in _FIELDS)
+    elif origin and (action == "restore" or "generated" not in data):
+        generated, model, gear, variant = (origin[k] for k in ("generated", "model", "gear", "variant"))
+    else:
+        generated = _text(data, "generated")
+        model = _text(data, "model", 256, optional=True)
+        gear = _number(data, "gear")
+        if gear not in (1, 2):
+            raise ValueError("无效的翻译档位")
+        variant = _text(data, "variant", 160)
+
+    if row is None:
+        source, direction, topic = _identity(data, kind)
+        mid = db.execute("""INSERT INTO personal_materials(kind,source_text,direction,topic,created_at,updated_at)
+                            VALUES(?,?,?,?,?,?)""", (kind, source, direction, topic, now, now)).lastrowid
+        db.execute("INSERT INTO material_origins VALUES(?,?)", (mid, channel))
+    else:
+        mid = row["id"]
+        if action == "save":
+            db.execute("INSERT OR IGNORE INTO material_origins VALUES(?,?)", (mid, channel))
+        current = db.execute(_VERSIONS + " WHERE v.material_id=? AND v.version=?", (mid, base)).fetchone()
+        keys = ("content", "generated", "model", "gear", "variant", *_FIELDS)
+        if tuple(current[k] for k in keys) == (content, generated, model, gear, variant, *details):
+            return {"material": _detail(db, row), "unchanged": True}
+    db.execute("""INSERT INTO material_versions
+        (material_id,version,content,generated,model,gear,variant,restored_from,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
+        (mid, base + 1, content, generated, model, gear, variant, previous if action == "restore" else None, now))
+    if kind != "final":
+        db.execute("INSERT INTO material_details(material_id,version,context,notes,us,uk) VALUES(?,?,?,?,?,?)",
+                   (mid, base + 1, *details))
+    db.execute("UPDATE personal_materials SET current_version=?, updated_at=? WHERE id=?", (base + 1, now, mid))
+    return {"material": _detail(db, _find(db, {"id": mid}, kind))}

@@ -142,8 +142,31 @@ async function injectAllOpenWebTabs() {
   }
 }
 
+const materialNames = { word: "生词本", sentence: "例句本", expression: "表达库" };
+
+async function collectMaterial(kind, english, chinese = "") {
+  if (!Object.hasOwn(materialNames, kind) || typeof english !== "string" || typeof chinese !== "string" ||
+      !/[a-z]/i.test(english)) return "请选择英文内容";
+  if (english.length > 10000 || chinese.length > 10000) return "选文过长，请分段收藏";
+  try {
+    const { port } = await getSettings();
+    const response = await fetch(`http://127.0.0.1:${port}/api/materials/collect`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, english, chinese }), signal: AbortSignal.timeout(8000),
+    });
+    const result = await response.json();
+    return response.ok && result.saved ? "已收藏至" + materialNames[kind] : result.error || "收藏失败，请更新桌面服务";
+  } catch {
+    return "收藏未确认，请检查本机服务后重试";
+  }
+}
+
 function registerContextMenus() {
   chrome.contextMenus.removeAll(() => {
+    for (const [kind, name] of Object.entries(materialNames)) {
+      chrome.contextMenus.create({ id: "tc-collect-" + kind, title: "收藏选文到" + name,
+        contexts: ["selection"], documentUrlPatterns: ["http://*/*", "https://*/*"] });
+    }
     chrome.contextMenus.create({
       id: "tc-toggle-page",
       title: "TranslateCraft：双语翻译 / 还原当前网页 (Alt+A)",
@@ -163,14 +186,25 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 chrome.runtime.onStartup.addListener(registerContextMenus);
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+function handleContextMenu(info, tab) {
   if (!tab || !tab.id) return;
+  if (String(info.menuItemId).startsWith("tc-collect-")) {
+    const kind = info.menuItemId.slice("tc-collect-".length);
+    return collectMaterial(kind, info.selectionText).then(async message => {
+      const reply = await sendToTabWithAutoInject(tab.id, { type: "TC_COLLECTION_STATUS", message });
+      if (!reply.ok) {
+        chrome.action.setTitle({ tabId: tab.id, title: message });
+        chrome.action.setBadgeText({ tabId: tab.id, text: message.startsWith("已收藏") ? "✓" : "!" });
+      }
+    });
+  }
   if (info.menuItemId === "tc-toggle-page") {
     sendToTabWithAutoInject(tab.id, { type: "TC_TOGGLE_PAGE" });
   } else if (info.menuItemId === "tc-toggle-mode") {
     sendToTabWithAutoInject(tab.id, { type: "TC_TOGGLE_MODE" });
   }
-});
+}
+chrome.contextMenus.onClicked.addListener(handleContextMenu);
 
 chrome.commands.onCommand.addListener((command) => {
   if (command === "toggle-page-translate") {
@@ -182,6 +216,11 @@ chrome.commands.onCommand.addListener((command) => {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg.type !== "string") return false;
+
+  if (msg.type === "TC_COLLECT" && _sender.tab) {
+    collectMaterial(msg.kind, msg.english, msg.chinese).then(sendResponse);
+    return true;
+  }
 
   if (msg.type === "TC_TAB_ACTION" && typeof msg.tabId === "number" && msg.payload) {
     sendToTabWithAutoInject(msg.tabId, msg.payload).then(sendResponse);
@@ -253,7 +292,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === "TC_OPEN_WORKBENCH") {
     getSettings().then((settings) => {
-      chrome.tabs.create({ url: `http://127.0.0.1:${settings.port}/` });
+      chrome.tabs.create({ url: `http://127.0.0.1:${settings.port}/${msg.materials ? "#materials" : ""}` });
       sendResponse({ ok: true });
     });
     return true;

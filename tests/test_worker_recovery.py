@@ -84,7 +84,7 @@ class WorkerRecoveryTests(unittest.TestCase):
 
                 worker._stdout.get = get
                 with ThreadPoolExecutor(1) as pool:
-                    future = pool.submit(self.engine.translate, "hello", is_cancelled=cancelled.is_set)
+                    future = pool.submit(self.engine.translate, "hello!", is_cancelled=cancelled.is_set)
                     try:
                         self.assertTrue(waiting.wait(2))
                         cancelled.set()
@@ -102,7 +102,7 @@ class WorkerRecoveryTests(unittest.TestCase):
         failed._stdout.put(None)
         healthy._run_turn = Mock(return_value=("你好", {}))
         self.factory.side_effect = [failed, healthy]
-        self.assertEqual(self.engine.translate("hello").translation, "你好")
+        self.assertEqual(self.engine.translate("hello!").translation, "你好")
         self.assertTrue(failed.closed)
         self.engine.translate("another sentence")
         self.assertEqual(healthy.user_turns, 2)

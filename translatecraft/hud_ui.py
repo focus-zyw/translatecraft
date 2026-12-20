@@ -91,12 +91,14 @@ class GhostHudApp:
         icon_path: Path | None = None,
         on_exit_request: Callable[[], None] | None = None,
         on_open_workbench: Callable[[], None] | None = None,
+        on_open_materials: Callable[[], None] | None = None,
     ) -> None:
         self.config = config
         self.engine = engine
         self.icon_path = icon_path
         self.on_exit_request = on_exit_request
         self.on_open_workbench = on_open_workbench
+        self.on_open_materials = on_open_materials
 
         self._ui_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self._speech = DesktopSpeech(self._ui_queue)
@@ -684,6 +686,22 @@ class GhostHudApp:
         self.rate_btn = control(f"{self._speech_rate:g}×", self._cycle_rate, "切换语速并同步到工作台和扩展")
         self.voice_btn = control("本机", self._cycle_provider, "切换到 Azure 后，朗读文本会发送到微软云端")
         self.practice_btn = control("跟读", self._toggle_practice, "展开双语跟读和听力循环")
+        self.collect_btn = control("收藏", self._toggle_collect, "收藏到工作台个人材料库")
+        self.collect_bar = tk.Frame(self.outer, bg=BG_HOUSING)
+        self._collect_version = 0
+        self._collecting = False
+        self.collect_version_btn = control("第 1 版", self._cycle_collect_version, "切换要收藏的译文版本",
+                                           self.collect_bar)
+        self.collect_version_btn.pack_forget()
+        for kind, name in (("word", "生词本"), ("sentence", "例句本"), ("expression", "表达库")):
+            control(name, lambda k=kind: self._collect(k), "优先收录选中的英文，否则收录当前英文和对应中文",
+                    self.collect_bar)
+        if self.on_open_materials:
+            control("打开材料库", lambda: threading.Thread(target=self.on_open_materials, daemon=True).start(),
+                    "在工作台中管理个人材料", self.collect_bar)
+        self.collect_note = tk.Label(self.collect_bar, bg=BG_HOUSING, fg=INK_SECONDARY, font=self.font_small, wraplength=140,
+                                     text="优先收录英文选区")
+        self.collect_note.pack(side="left")
         self.speech_label = tk.Label(bar, bg=BG_HOUSING, fg=INK_SECONDARY,
                                      font=self.font_small, wraplength=135, justify="left")
         self.speech_label.pack(side="left", fill="x", expand=True)
@@ -750,6 +768,63 @@ class GhostHudApp:
         self.gap_controls.pack_forget()
         self.speech_label.configure(text="")
         self._refresh_practice()
+
+    def _toggle_collect(self):
+        if self.collect_bar.winfo_manager():
+            self.collect_bar.pack_forget()
+        else:
+            self.collect_bar.pack(fill="x", pady=(6, 0), before=self.footer)
+        self.collect_btn.configure_state(active=bool(self.collect_bar.winfo_manager()))
+        self._apply_dwm_and_position(reposition=False)
+
+    def _cycle_collect_version(self):
+        res = self._current_result
+        if res and res.variants:
+            self._collect_version = (self._collect_version + 1) % len(res.variants)
+            self.collect_version_btn.configure_state(text=f"第 {self._collect_version + 1} 版")
+
+    def _collection_pair(self) -> tuple[str, str]:
+        source, target = self._tutor_context()
+        res = self._current_result
+        matches = res is not None and source == res.source_text.strip()
+        direction = res.direction if matches else detect_direction(source, override=self._current_direction)
+        if matches and res.variants:
+            target = str(res.variants[self._collect_version]["text"])
+        english, chinese = (source, target) if direction == "en2zh" else (target, source)
+        selection = self.source_text if direction == "en2zh" and self._source_expanded else None
+        if matches and direction == "zh2en" and res.gear == 1:
+            selection = self.gear1_text
+        if selection is not None and selection.tag_ranges("sel"):
+            excerpt = selection.get("sel.first", "sel.last").strip()
+            if excerpt and excerpt != english:
+                return excerpt, ""
+        return english, chinese
+
+    def _collect(self, kind):
+        if self._collecting:
+            return
+        store = self.engine.store
+        if not store or not store.db_path:
+            self.collect_note.configure(text="临时模式无法收藏", fg=STATUS_WARN)
+            return
+        english, chinese = self._collection_pair()
+        if not english:
+            self.collect_note.configure(text="请先输入或译出英文", fg=STATUS_WARN)
+            return
+        self._collecting = True
+        self.collect_note.configure(text="正在收藏…", fg=INK_SECONDARY)
+
+        def worker():
+            try:
+                created = store.collect_material(dict(kind=kind, english=english, chinese=chinese), "hud")
+                feedback = ("已收藏" if created else "已有条目，已保留", STATUS_OK)
+            except ValueError as exc:
+                feedback = (str(exc), STATUS_WARN)
+            except (OSError, sqlite3.Error):
+                feedback = ("保存失败，请重试", STATUS_WARN)
+            self._ui_queue.put(("collected", feedback))
+
+        threading.Thread(target=worker, name="tc-collect", daemon=True).start()
 
     def _practice_material(self):
         source, target = self._tutor_context()
@@ -1094,7 +1169,11 @@ class GhostHudApp:
         self.root.after(16, self._poll_queue)
 
     def _handle_queue_event(self, kind: str, payload: object) -> None:
-        if kind == "practice_error":
+        if kind == "collected":
+            self._collecting = False
+            message, color = payload
+            self.collect_note.configure(text=message, fg=color)
+        elif kind == "practice_error":
             self._show_toast("训练进度未保存", color=STATUS_WARN)
         elif kind in ("speech", "speech_gap", "speech_end"):
             token, message, *extra = payload
@@ -1723,6 +1802,13 @@ class GhostHudApp:
 
     def _render_result(self, result: TranslationResult) -> None:
         self._current_result = result
+        self._collect_version = 0
+        self.collect_version_btn.pack_forget()
+        if len(result.variants) > 1:
+            self.collect_version_btn.configure_state(text="第 1 版")
+            self.collect_version_btn.pack(side="left", padx=(0, 5), before=self.collect_bar.pack_slaves()[0])
+        if not self._collecting:
+            self.collect_note.configure(text="优先收录英文选区", fg=INK_SECONDARY)
         self._last_streaming_text = ""
         badge = "0ms 缓存命中" if result.cached else f"{result.duration_ms / 1000:.2f}s"
         md_tag = " · MD" if result.is_markdown else ""

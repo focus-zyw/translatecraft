@@ -14,6 +14,14 @@ dependencies = [
     "Pillow>=10.0.0",
 ]
 
+[project.optional-dependencies]
+grammar = ["spacy>=3.8,<3.9"]
+phonetics = ["spacy>=3.8,<3.9", "misaki[en]==0.9.4"]
+syntax = [
+    "spacy>=3.8,<3.9", "benepar==0.2.0", "torch>=2.6,<2.10",
+    "transformers>=4.38,<4.46", "protobuf<6", "sentencepiece==0.2.0",
+]
+
 [project.scripts]
 translatecraft = "translatecraft.__main__:main"
 
@@ -24,4 +32,4 @@ translatecraft-gui = "translatecraft.__main__:main"
 include = ["translatecraft*"]
 
 [tool.setuptools.package-data]
-translatecraft = ["static/*"]
+translatecraft = ["static/*", "data/*"]

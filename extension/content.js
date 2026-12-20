@@ -521,9 +521,22 @@
     }
   }
 
+  let collectionNotice;
+  function notifyCollection(message) {
+    collectionNotice?.remove();
+    const notice = document.createElement("tc-collection-status");
+    collectionNotice = notice;
+    notice.setAttribute("translate", "no");
+    notice.setAttribute("role", "status");
+    notice.style.cssText = "position:fixed;bottom:75px;right:20px;z-index:2147483647;background:#172438;color:white;font:14px/1.6 system-ui;padding:10px 15px;border-radius:8px;pointer-events:none";
+    notice.textContent = message;
+    document.documentElement.append(notice);
+    setTimeout(() => notice.remove(), 3200);
+  }
+
   function addReader(rec, translation) {
-    if (!reader || rec.el.closest("button, a, [role=button]")) return;
-    if (!rateRevision) {
+    if (rec.el.closest("button, a, [role=button]") || !rec.wrap.attachShadow) return;
+    if (reader && !rateRevision) {
       refreshRate();
       window.addEventListener("focus", refreshRate);
       window.setInterval(() => {
@@ -580,6 +593,21 @@
       return el;
     }
     const zh = rec.direction === "zh2en";
+    function addCollection() {
+      const save = button("收藏例句", async () => {
+        save.disabled = true;
+        const message = await safeSendMessage({ type: "TC_COLLECT", kind: "sentence",
+          english: zh ? translation : rec.text, chinese: zh ? rec.text : translation });
+        save.disabled = false;
+        notifyCollection(message || "收藏未确认，请检查扩展和本机服务");
+      });
+      save.title = "保存本段原文和译文至本机例句本，不保存网址";
+    }
+    if (!reader) {
+      addCollection();
+      rec.wrap.appendChild(host);
+      return;
+    }
     button("读原文", () => reader.read(rec.text, zh ? "zh-CN" : "en-US", speechRate, report));
     button("读译文", () => reader.read(translation, zh ? "en-US" : "zh-CN", speechRate, report));
     button("停止", () => { reader.stop(); report(""); });
@@ -601,6 +629,7 @@
       if (panel.hidden && observer) reader.stop();
     });
     toggle.setAttribute("aria-expanded", "false");
+    addCollection();
     function buildPractice() {
       panel = document.createElement("span");
       panel.className = "panel";
@@ -696,12 +725,16 @@
     }
   }
 
-  const MAX_CONCURRENT_PORTS = 2;
-  const MAX_WAVE_ITEMS = 24;
-  const MAX_WAVE_CHARS = 7200;
+  const MAX_CONCURRENT_PORTS = 1;
+  const MAX_WAVE_ITEMS = 15;
+  const MAX_WAVE_CHARS = 3800;
 
   const state = {
     active: false, // whether bilingual page translation is currently turned on
+    roundItems: 0,
+    roundChars: 0,
+    paused: false,
+    moreBtn: null,
     settings: {
       port: 18765,
       direction: "auto",
@@ -790,7 +823,18 @@
       pill.hidden = true;
     });
 
-    pill.append(dot, text, modeBtn, toggleBtn, closeBtn);
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "tc-pill-btn";
+    more.textContent = "继续翻译";
+    more.title = "继续翻译当前视口附近的内容，每轮最多 15 段或 3800 字符";
+    more.addEventListener("click", () => {
+      if (!state.active || !state.paused) return;
+      resetRound();
+      scanAndObserve(pickContentRoot(document), true);
+    });
+    state.moreBtn = more;
+    pill.append(dot, text, modeBtn, toggleBtn, more, closeBtn);
     (document.body || document.documentElement).appendChild(pill);
     state.pillEl = pill;
     return pill;
@@ -810,6 +854,7 @@
     const toggleBtn = pill.querySelectorAll(".tc-pill-btn")[1];
 
     pill.hidden = false;
+    state.moreBtn.hidden = !state.paused;
     const isBusy = stats.loading > 0 && !state.lastError;
     if (isBusy) {
       pill.classList.add("is-busy");
@@ -826,6 +871,9 @@
     } else if (stats.loading > 0) {
       dot.className = "tc-pill-dot";
       text.textContent = `双语翻译中 ${stats.done}/${stats.total}`;
+    } else if (state.paused) {
+      dot.className = "tc-pill-dot is-done";
+      text.textContent = `已暂停 · 已译 ${stats.done} 段`;
     } else if (stats.total === 0) {
       dot.className = "tc-pill-dot is-done";
       text.textContent = "未发现需译段落（可在弹窗切方向）";
@@ -926,6 +974,12 @@
     state.pageMemCache.set(`${rec.direction || state.resolvedDirection}::${rec.text}`, translation);
   }
 
+  function resetRound() {
+    state.roundItems = 0;
+    state.roundChars = 0;
+    state.paused = false;
+  }
+
   function enqueueRecord(rec, immediate = false) {
     if (!rec || rec.status === "done" || rec.status === "loading" || rec.status === "queued") {
       return;
@@ -936,6 +990,7 @@
       updateFloatingPill();
       return;
     }
+    if (state.paused && !rec.singlePinned) return;
     rec.status = "queued";
     rec.wrap.classList.remove("tc-is-error", "tc-is-streaming");
     rec.wrap.classList.add("tc-is-loading");
@@ -1041,11 +1096,29 @@
         rec.status = "loading";
         continue;
       }
-      if (
-        waveGroups.size >= MAX_WAVE_ITEMS ||
-        (waveGroups.size > 0 && charBudget + rec.text.length > MAX_WAVE_CHARS)
-      ) {
+      if (rec.text.length > MAX_WAVE_CHARS) {
+        state.queuedIds.delete(rec.id);
+        rec.status = "error";
+        rec.wrap.classList.remove("tc-is-loading");
+        rec.wrap.textContent = "段落过长，请选中部分文字翻译";
+        continue;
+      }
+      // Count across all scroll and mutation callbacks, including failed requests.
+      if (!rec.singlePinned && (state.paused || state.roundItems >= MAX_WAVE_ITEMS ||
+          state.roundChars + rec.text.length > MAX_WAVE_CHARS)) {
+        state.paused = true;
+        state.queuedIds.delete(rec.id);
+        rec.status = "idle";
+        rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
+        rec.wrap.textContent = "";
+        continue;
+      }
+      if (waveGroups.size >= MAX_WAVE_ITEMS || charBudget + rec.text.length > MAX_WAVE_CHARS) {
         break;
+      }
+      if (!rec.singlePinned) {
+        state.roundItems++;
+        state.roundChars += rec.text.length;
       }
       waveGroups.set(key, { leadRec: rec, dir, text: rec.text, members: [rec] });
       allWaveRecs.push(rec);
@@ -1055,6 +1128,7 @@
       rec.status = "loading";
     }
 
+    updateFloatingPill();
     if (!waveGroups.size) return;
 
     const membersByLeadId = new Map();
@@ -1147,10 +1221,6 @@
       bypassCache: false,
     });
 
-    // If more items are already queued and a second concurrent port slot is free, dispatch immediately
-    if (state.queuedIds.size > 0 && state.activePorts.size < MAX_CONCURRENT_PORTS) {
-      scheduleFlush(15);
-    }
   }
 
   function markBatchError(batch, message) {
@@ -1166,6 +1236,7 @@
         e.stopPropagation();
         rec.wrap.onclick = null;
         state.lastError = "";
+        rec.singlePinned = true;
         enqueueRecord(rec, true);
       };
     });
@@ -1224,10 +1295,10 @@
   }
 
   function startPageTranslation() {
+    resetRound();
     state.active = true;
     state.pillDismissed = false;
     state.lastError = "";
-    safeSendMessage({ type: "TC_PREWARM_POOL" });
 
     if (!state.intersectionObserver) {
       state.intersectionObserver = new IntersectionObserver(
@@ -1460,6 +1531,11 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg.type !== "string") return false;
+    if (msg.type === "TC_COLLECTION_STATUS") {
+      notifyCollection(msg.message);
+      sendResponse({ ok: true });
+      return false;
+    }
     if (msg.type === "TC_GET_PAGE_STATE") {
       sendResponse(getStats());
       return false;

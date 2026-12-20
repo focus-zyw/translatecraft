@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
+from importlib.util import find_spec
 import urllib.error
 import urllib.request
 
@@ -145,6 +147,49 @@ class TutorEngineTests(unittest.TestCase):
             self.assertTrue(all(w.closed for w in workers))
 
 
+class LocalGrammarTests(unittest.TestCase):
+    @unittest.skipUnless(find_spec("benepar") and find_spec("en_core_web_sm"), "optional syntax parser")
+    def test_nested_clause_spans(self):
+        import nltk
+        from translatecraft.grammar import analyze, parse_tree
+
+        try:
+            nltk.data.find("models/benepar_en3")
+        except LookupError:
+            self.skipTest("English constituency model not installed")
+        text = "The book that the professor who teaches physics recommended is fascinating."
+        tokens = analyze(text)[0]["tokens"]
+        root = parse_tree(tokens)
+        self.assertEqual((root["label"], root["start"], root["end"]), ("S", 0, len(tokens)))
+
+        def clauses(node):
+            if node["label"] == "SBAR":
+                yield node["start"], node["end"]
+            for child in node["children"]:
+                yield from clauses(child)
+
+        self.assertEqual(list(clauses(root)), [(2, 9), (5, 8)])
+
+    @unittest.skipUnless(find_spec("en_core_web_sm") and find_spec("spacy"), "optional English parser")
+    def test_layers_and_roles(self):
+        from translatecraft.grammar import analyze
+
+        first, second = analyze(EN_SENTENCE + " The old system does not work.")
+        tokens = first["tokens"]
+        self.assertEqual("".join(t["text"] + t["space"] for t in tokens), EN_SENTENCE)
+        self.assertEqual([(t["text"], t["role"]) for t in tokens if not t["level"]], [
+            ("The", "subject"), ("scheduler", "subject"), ("retries", "verb"),
+            ("jobs", "object"), (".", "punct"),
+        ])
+        by_word = {t["text"]: t for t in tokens}
+        self.assertEqual(by_word["whose"]["role"], "relative")
+        self.assertEqual(by_word["unless"]["role"], "adverbial")
+        self.assertGreater(by_word["explicitly"]["level"], by_word["unless"]["level"])
+        self.assertEqual([t["level"] for t in tokens if t["text"] == ","], [1, 1, 1])
+        self.assertEqual([t["text"] for t in second["tokens"] if not t["level"]],
+                         ["The", "system", "does", "not", "work", "."])
+
+
 class TutorApiTests(unittest.TestCase):
     def _post_stream(self, url: str, payload: dict) -> list[dict]:
         req = urllib.request.Request(
@@ -155,6 +200,41 @@ class TutorApiTests(unittest.TestCase):
         )
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             return [json.loads(line) for line in resp.read().decode("utf-8").splitlines() if line.strip()]
+
+    def test_local_grammar(self):
+        from translatecraft.grammar import Unavailable
+
+        with tempfile.TemporaryDirectory() as tmp, patch("translatecraft.grammar.analyze") as parse:
+            engine = _make_engine(tmp)
+            server = WorkbenchServer(engine.config, engine, port=0, icon_path=Path(tmp) / "tc.ico")
+            url = server.start() + "/api/grammar"
+            try:
+                parse.return_value = [{"tokens": []}]
+                payload = {"text": "这是中文。", "translation": EN_SENTENCE}
+                self.assertEqual(self._post_stream(url, payload), [{"sentences": parse.return_value}])
+                parse.assert_called_once_with(EN_SENTENCE)
+                with patch("translatecraft.grammar.parse_tree") as tree:
+                    tree.return_value = {"label": "S"}
+                    self.assertEqual(self._post_stream(url, dict(payload, tree_index=0)),
+                                     [{"tree": tree.return_value}])
+                    for index in (-1, 1, True, "0"):
+                        with self.assertRaises(urllib.error.HTTPError) as ctx:
+                            self._post_stream(url, dict(payload, tree_index=index))
+                        self.assertEqual(ctx.exception.code, 400)
+                    tree.assert_called_once_with([])
+                    tree.side_effect = Unavailable("missing")
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        self._post_stream(url, dict(payload, tree_index=0))
+                    self.assertEqual(ctx.exception.code, 503)
+                    self.assertEqual(self._post_stream(url, payload), [{"sentences": parse.return_value}])
+                parse.side_effect = Unavailable("missing")
+                for text, code in [("", 400), ("中文", 400), ("a" * 6001, 400), ("Hello", 503)]:
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        self._post_stream(url, {"text": text})
+                    self.assertEqual(ctx.exception.code, code)
+            finally:
+                server.stop()
+                engine.close()
 
     def test_analyze_and_ask_streams(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tc_tutor_api_") as tmp:

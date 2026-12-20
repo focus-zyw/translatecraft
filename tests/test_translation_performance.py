@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from translatecraft.cache import TranslationResult
 from translatecraft.codex_worker import CodexWorker, TurnCancelled, WorkerStreamError
@@ -15,6 +15,10 @@ from translatecraft.engine import TranslationEngine
 
 class TranslationPerformanceTests(unittest.TestCase):
     def setUp(self):
+        # These tests exercise Codex contention with single-word fixtures.
+        dictionary = patch("translatecraft.ecdict.lookup", return_value="")
+        dictionary.start()
+        self.addCleanup(dictionary.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)

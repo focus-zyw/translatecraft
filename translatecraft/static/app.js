@@ -106,6 +106,15 @@
     historyList: document.getElementById("history-list"),
     clearHistoryBtn: document.getElementById("clear-history-btn"),
     settingsForm: document.getElementById("settings-form"),
+    fallbackEnabled: document.getElementById("fallback-enabled"),
+    agyEnabled: document.getElementById("agy-enabled"),
+    fallbackUrl: document.getElementById("fallback-url"),
+    fallbackModel: document.getElementById("fallback-model"),
+    fallbackKey: document.getElementById("fallback-key"),
+    fallbackClear: document.getElementById("fallback-clear"),
+    fallbackClearRow: document.getElementById("fallback-clear-row"),
+    fallbackTest: document.getElementById("fallback-test"),
+    fallbackResult: document.getElementById("fallback-test-result"),
     setHkSel: document.getElementById("set-hk-sel"),
     setHkInp: document.getElementById("set-hk-inp"),
     setG1Model: document.getElementById("set-g1-model"),
@@ -188,6 +197,7 @@
   }
 
   function updateDirectionUI() {
+    if (grammar.key && grammar.direction !== state.direction) clearGrammar();
     const src = els.sourceInput.value.trim();
     if (state.direction !== "auto" && src !== state.lockedForText) {
       // Automatically revert to smart auto-detection whenever user enters/pastes new content
@@ -218,9 +228,11 @@
       syncTutorContext();
       discardActiveTranslation();
       state.lastResult = null;
+      proof.resetResults();
       state.lastStreamRaw = "";
       els.gear1View.hidden = els.gear2View.hidden = true;
       els.upgradeGear2Btn.hidden = els.errorBanner.hidden = true;
+      finals.reset();
       els.copyPrimaryBtn.disabled = els.swapIoBtn.disabled = els.exportMdBtn.disabled = true;
       els.emptyState.hidden = false;
       els.latencyBadge.textContent = "待命";
@@ -232,6 +244,7 @@
       els.regenerateBtn.disabled = !trimmed && !state.lastResult;
     }
     updateDirectionUI();
+    proof.checkInput();
     speech.stop();
     if (state.sourcePreview) {
       renderSourcePreview();
@@ -412,7 +425,9 @@
       copyBtn.textContent = "复制此版";
       copyBtn.addEventListener("click", () => copyToClipboard(v.text, `版本 ${v.index}`));
 
-      head.append(titleGroup, copyBtn);
+      head.append(titleGroup);
+      if (!streaming && v.text) head.append(finals.variantButton(state.lastResult, v));
+      head.append(copyBtn);
 
       const body = document.createElement("div");
       body.className = "variant-body md-root";
@@ -423,6 +438,12 @@
       );
 
       card.append(head, body);
+      if (!streaming) {
+        const panel = document.createElement("div");
+        panel.className = "proof-panel";
+        panel.hidden = true;
+        card.append(panel);
+      }
       els.variantList.appendChild(card);
     }
 
@@ -434,8 +455,13 @@
     }
   }
 
+  const finals = createMaterialLibrary(text => speech.speakWord(text), word => pronunciation.wordDetails(word),
+    (container, markdown) => MD.renderMarkdown(container, markdown, { streaming: false, onCopyCode: handleCopyCodeBlock }));
+
   function renderResult(res) {
+    proof.resetResults();
     state.lastResult = res;
+    finals.bind(res);
     speech.sync();
     state.lastStreamRaw = "";
     els.errorBanner.hidden = true;
@@ -479,6 +505,7 @@
       els.upgradeGear2Btn.hidden = true;
       renderGear2Cards(res.variants || [], res.note || "", false);
     }
+    proof.checkResults(res);
     syncTutorContext();
   }
 
@@ -498,6 +525,8 @@
     state.abortController = controller;
     state.userAborted = false;
     state.lastResult = null;
+    pronunciation.sync();
+    proof.resetResults();
     speech.stop();
     state.lastStreamRaw = "";
 
@@ -512,6 +541,7 @@
     els.submitLabel.textContent = state.gear === 1 ? "高速翻译中…" : "三版精修中…";
     els.latencyBadge.textContent = bypassCache ? `${state.gear}档 · 强制重译中` : `${state.gear}档 · 流式响应中`;
     els.copyPrimaryBtn.disabled = true;
+    finals.reset();
     els.exportMdBtn.disabled = true;
 
     if (state.gear === 1) {
@@ -666,6 +696,7 @@
   }
 
   function renderGlossary() {
+    proof.refresh();
     const terms = state.glossary.terms || {};
     const dnt = state.glossary.do_not_translate || [];
     const entries = Object.entries(terms);
@@ -1060,6 +1091,11 @@
 
   function readSettingsFormSnapshot() {
     return {
+      fallback_enabled: els.fallbackEnabled.checked,
+      antigravity_enabled: els.agyEnabled.checked,
+      fallback_url: els.fallbackUrl.value.trim(),
+      fallback_model: els.fallbackModel.value.trim(),
+      fallback_clear_key: els.fallbackClear.checked,
       hotkey_selection: els.setHkSel ? els.setHkSel.value.trim() : "",
       hotkey_input: els.setHkInp ? els.setHkInp.value.trim() : "",
       gear1_model: els.setG1Model ? els.setG1Model.value.trim() : "",
@@ -1073,7 +1109,56 @@
     if (!els.settingsDirtyBadge || !state.savedSettings) return;
     const cur = readSettingsFormSnapshot();
     const dirty = Object.keys(state.savedSettings).some((k) => cur[k] !== state.savedSettings[k]);
-    els.settingsDirtyBadge.hidden = !dirty;
+    els.settingsDirtyBadge.hidden = !dirty && !els.fallbackKey.value;
+  }
+
+  let testRevision = 0;
+  function resetFallbackTest() {
+    testRevision++;
+    els.fallbackResult.textContent = "";
+  }
+
+  async function testFallback() {
+    const revision = ++testRevision;
+    const { fallback_url, fallback_model, fallback_clear_key } = readSettingsFormSnapshot();
+    if (!fallback_url || !fallback_model) {
+      els.fallbackResult.textContent = "请先填写 API 地址和模型名称";
+      (!fallback_url ? els.fallbackUrl : els.fallbackModel).focus();
+      return;
+    }
+    els.fallbackTest.disabled = true;
+    els.fallbackTest.textContent = "测试中…";
+    els.fallbackResult.textContent = "";
+    try {
+      const resp = await fetch("/api/settings/test-fallback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fallback_url, fallback_model, fallback_clear_key,
+          fallback_key: els.fallbackKey.value.trim() }),
+      });
+      const data = await resp.json();
+      if (revision !== testRevision) return;
+      els.fallbackResult.textContent = resp.ok && data.ok
+        ? `连接成功 · ${fallback_model} · ${data.duration_ms} ms`
+        : data.error || `测试失败 (HTTP ${resp.status})`;
+    } catch {
+      if (revision === testRevision) els.fallbackResult.textContent = "测试失败，请检查工作台服务是否运行";
+    } finally {
+      els.fallbackTest.disabled = false;
+      els.fallbackTest.textContent = "测试连接";
+    }
+  }
+
+  function showFallbackSettings(cfg) {
+    resetFallbackTest();
+    els.fallbackEnabled.checked = Boolean(cfg.fallback_enabled);
+    els.agyEnabled.checked = Boolean(cfg.antigravity_enabled);
+    els.fallbackUrl.value = cfg.fallback_url || "";
+    els.fallbackModel.value = cfg.fallback_model || "";
+    els.fallbackKey.value = "";
+    els.fallbackKey.placeholder = cfg.fallback_has_key ? "已保存，留空保留" : "无需鉴权可留空";
+    els.fallbackClearRow.hidden = !cfg.fallback_has_key;
+    els.fallbackClear.checked = false;
   }
 
   async function refreshSettings() {
@@ -1081,6 +1166,7 @@
       const resp = await fetch("/api/settings");
       if (!resp.ok) return;
       const cfg = await resp.json();
+      showFallbackSettings(cfg);
       if (els.setHkSel) els.setHkSel.value = cfg.hotkey_selection || "Alt+Q";
       if (els.setHkInp) els.setHkInp.value = cfg.hotkey_input || "Alt+Shift+Q";
       if (els.setG1Model) els.setG1Model.value = cfg.gear1_model || state.models.g1;
@@ -1258,6 +1344,7 @@
     state.lockedForText = src;
     state.effectiveDirection = state.direction;
     updateDirectionUI();
+    proof.checkInput();
     if (src) runTranslate(false);
   });
 
@@ -1332,6 +1419,10 @@
   }
 
   if (els.settingsForm) {
+    els.fallbackTest.addEventListener("click", testFallback);
+    for (const field of [els.fallbackUrl, els.fallbackModel, els.fallbackKey, els.fallbackClear]) {
+      field.addEventListener("input", resetFallbackTest);
+    }
     els.settingsForm.addEventListener("input", updateSettingsDirtyState);
     els.settingsForm.addEventListener("change", updateSettingsDirtyState);
     els.settingsForm.addEventListener("submit", async (e) => {
@@ -1341,7 +1432,7 @@
         const resp = await fetch("/api/settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ ...payload, fallback_key: els.fallbackKey.value.trim() }),
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
@@ -1350,7 +1441,8 @@
         }
         state.models.g1 = payload.gear1_model || state.models.g1;
         state.models.g2 = payload.gear2_model || state.models.g2;
-        state.savedSettings = { ...payload };
+        showFallbackSettings(data.settings);
+        state.savedSettings = readSettingsFormSnapshot();
         updateSettingsDirtyState();
         els.modelTelemetry.textContent =
           state.gear === 1 ? `1档：${state.models.g1}` : `2档：${state.models.g2}`;
@@ -1409,7 +1501,7 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (review.open) return;
+    if (document.querySelector("dialog[open]")) return;
     if (e.key === "Escape" && tutor.controller) {
       e.preventDefault();
       abortTutor();
@@ -1488,8 +1580,157 @@
     return { source, translation: translation.trim() };
   }
 
+  const grammar = {
+    button: document.getElementById("grammar-btn"),
+    panel: document.getElementById("grammar-panel"),
+    status: document.getElementById("grammar-status"),
+    text: document.getElementById("grammar-text"),
+    legend: document.getElementById("grammar-legend"),
+    core: document.getElementById("grammar-core"),
+    next: document.getElementById("grammar-next"),
+    all: document.getElementById("grammar-all"),
+    sentences: [], level: 0, max: 0, key: "", controller: null,
+  };
+  const roleNames = {
+    subject: "主语", verb: "谓语", object: "宾语", complement: "补语 / 表语",
+    relative: "定语从句 / 后置定语", adverbial: "状语从句", modifier: "修饰语",
+    nominal: "名词性从句", emphasis: "强调句后半部分",
+  };
+
+  const saveGrammar = document.getElementById("grammar-save");
+  const saveAnalysis = document.getElementById("tutor-save");
+  grammar.collect = (tokens, topic, content, context) => {
+    const sentence = tokens.map(t => t.text + t.space).join("").trim();
+    finals.collect("grammar", sentence, { topic, content, context });
+  };
+  saveGrammar.onclick = () => {
+    const picker = document.getElementById("syntax-sentence");
+    const { tokens, structure, clauses } = grammar.sentences[picker.selectedIndex];
+    const lines = [];
+    function outline(node, depth) {
+      const phrase = tokens.slice(node.start, node.end).map(t => t.text + t.space).join("").trim();
+      lines.push("  ".repeat(depth) + node.label + " · " + phrase);
+      node.children.forEach(child => outline(child, depth + 1));
+    }
+    structure.children.forEach(child => outline(child, 0));
+    grammar.collect(tokens, "本地结构分析", lines.join("\n"),
+      ["中文语法结构树", ...clauses.map(c => c.label + " · " + c.role + " · " + c.omission)].join("\n"));
+  };
+  const syntax = createSyntaxTree(grammar, els.sourceInput, showGrammarLevel);
+  const clauseView = createClauseView(grammar, syntax);
+  grammar.clearClause = clauseView.clear;
+
+  function clearGrammar() {
+    saveGrammar.disabled = true;
+    clauseView.reset();
+    syntax.reset();
+    grammar.controller?.abort();
+    grammar.controller = null;
+    grammar.key = "";
+    grammar.sentences = [];
+    grammar.button.disabled = false;
+    grammar.panel.hidden = true;
+    grammar.text.replaceChildren();
+    grammar.legend.replaceChildren();
+  }
+
+  function showGrammarLevel(level) {
+    clauseView.reset();
+    syntax.clearSelection();
+    grammar.level = level;
+    grammar.core.disabled = level === 0;
+    grammar.next.disabled = grammar.all.disabled = level >= grammar.max;
+    grammar.status.textContent = grammar.max === 0 ? "全文已是主干" :
+      `${level === 0 ? "主干" : level === grammar.max ? "全文" : "部分展开"} · 已展开 ${level} / ${grammar.max} 层`;
+    grammar.text.replaceChildren();
+    grammar.legend.replaceChildren();
+    const roles = new Set();
+    for (const [index, sentence] of grammar.sentences.entries()) {
+      const { tokens } = sentence;
+      const line = document.createElement("p");
+      const links = clauseView.prepare(sentence, index, line);
+      let previous, skipped = false;
+      for (const [i, token] of tokens.entries()) {
+        if (token.level > level) {
+          skipped = true;
+          continue;
+        }
+        if (previous) {
+          const gap = /^[,.;:!?%)]$/.test(token.text) ? "" : " ";
+          line.append(skipped ? gap : previous.space);
+        }
+        skipped = false;
+        const word = document.createElement("span");
+        word.textContent = token.text;
+        word.dataset.index = i;
+        const link = links[i];
+        const role = link?.kind || token.role;
+        if (roleNames[role]) {
+          roles.add(role);
+          word.dataset.role = role;
+          word.title = `${link?.label || roleNames[role]} · ${token.lemma} · ${token.pos} · ${token.dep} → ${token.head}`;
+          if (link) {
+            word.className = "clause-word";
+            word.onclick = link.select;
+          }
+        }
+        line.append(word);
+        previous = token;
+      }
+      grammar.text.append(line);
+    }
+    for (const [role, name] of Object.entries(roleNames)) {
+      if (!roles.has(role)) continue;
+      const label = document.createElement("span");
+      label.dataset.role = role;
+      label.textContent = name;
+      grammar.legend.append(label);
+    }
+  }
+
+  grammar.core.onclick = () => showGrammarLevel(0);
+  grammar.next.onclick = () => showGrammarLevel(grammar.level + 1);
+  grammar.all.onclick = () => showGrammarLevel(grammar.max);
+  grammar.button.onclick = async () => {
+    const { source, translation } = syncTutorContext();
+    if (!source) {
+      els.sourceInput.focus();
+      showToast("请先输入英文，或将中文译成英文");
+      return;
+    }
+    clearGrammar();
+    const controller = new AbortController();
+    grammar.controller = controller;
+    grammar.direction = state.direction;
+    grammar.key = JSON.stringify([source, translation, state.direction]);
+    grammar.panel.hidden = false;
+    grammar.button.disabled = grammar.core.disabled = grammar.next.disabled = grammar.all.disabled = true;
+    grammar.status.textContent = "正在本地分析，首次加载模型可能需要几秒…";
+    try {
+      const response = await fetch("/api/grammar", {
+        method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: source, translation, direction: state.direction }),
+      });
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      if (!response.ok || !data.sentences?.length) throw new Error(data.error || "未识别到英文句子");
+      grammar.sentences = data.sentences;
+      grammar.max = Math.max(...data.sentences.flatMap(s => s.tokens.map(t => t.level)));
+      showGrammarLevel(grammar.max);
+      syntax.prepare({ text: source, translation, direction: state.direction });
+      saveGrammar.disabled = false;
+    } catch (error) {
+      if (!controller.signal.aborted) grammar.status.textContent = error.message;
+    } finally {
+      if (grammar.controller === controller) grammar.button.disabled = false;
+    }
+  };
+
   function syncTutorContext() {
+    pronunciation.sync();
     const { source, translation } = currentTutorContext();
+    if (grammar.key && grammar.key !== JSON.stringify([source, translation, state.direction])) clearGrammar();
     if (source !== tutor.contextKey) {
       if (tutor.controller) {
         tutor.controller.abort();
@@ -1506,7 +1747,7 @@
       tutorEls.error.hidden = true;
     }
     if (!source) {
-      tutorEls.context.textContent = "上下文：尚未输入原文。翻译后点「语法拆解」，或直接在下方就原文提问。";
+      tutorEls.context.textContent = "输入英文或翻译中文后，可进行本地结构分析或 AI 精讲。";
     } else {
       const flat = source.replace(/\s+/g, " ");
       const preview = flat.length > 160 ? `${flat.slice(0, 157)}…` : flat;
@@ -1562,6 +1803,7 @@
     }
     tutorEls.error.hidden = true;
     tutorEls.analysisCard.hidden = false;
+    saveAnalysis.hidden = true;
     renderSkeleton(tutorEls.analysis);
     setTutorBusy(true, "语法拆解中…");
     tutorEls.sheet.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1576,6 +1818,11 @@
       if (tutor.controller !== controller) return;
       if (res) {
         MD.renderMarkdown(tutorEls.analysis, res.markdown, { streaming: false, onCopyCode: handleCopyCodeBlock });
+        saveAnalysis.hidden = !res.markdown || !/[a-z]/i.test(res.target_text || "");
+        saveAnalysis.onclick = () => finals.collect("grammar", res.target_text, {
+          topic: "AI 语法精讲", content: "长难句拆解", context: "AI 语法精讲",
+          generated: res.markdown, model: res.model,
+        });
         tutorEls.latency.textContent = `拆解 · ${formatTutorLatency(res)}`;
       }
     } catch (err) {
@@ -1611,7 +1858,7 @@
     return body;
   }
 
-  async function runTutorAsk(question) {
+  async function runTutorAsk(question, proofText = "", mistake = null) {
     const q = String(question || "").trim();
     if (!q) {
       tutorEls.question.focus();
@@ -1624,7 +1871,8 @@
       return;
     }
     tutorEls.error.hidden = true;
-    tutorEls.question.value = "";
+    const english = state.effectiveDirection === "zh2en" && translation ? translation : source;
+    if (!proofText) tutorEls.question.value = "";
     appendTutorMessage("user", q);
     const answerBody = appendTutorMessage("ai", "");
     answerBody.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1635,7 +1883,8 @@
     try {
       const res = await streamTutor(
         "/api/ask/stream",
-        { context: source, translation, question: q, history: tutor.history.slice(-6) },
+        { context: proofText || source, translation: proofText ? "" : translation,
+          question: q, history: proofText ? [] : tutor.history.slice(-6) },
         controller,
         (partial) => {
           lastPartial = partial;
@@ -1645,6 +1894,19 @@
       if (tutor.controller !== controller) return;
       const answer = res.answer;
       MD.renderMarkdown(answerBody, answer, { streaming: false, onCopyCode: handleCopyCodeBlock });
+      if (answer && (mistake || /[a-z]/i.test(english))) {
+        const save = document.createElement("button");
+        save.type = "button";
+        save.className = "btn-subtle save-study";
+        save.setAttribute("aria-haspopup", "dialog");
+        save.textContent = mistake ? "连同解释加入错题本" : "问答加入语法本";
+        save.onclick = () => {
+          const ai = { generated: answer, model: res.model };
+          if (mistake) finals.collect("mistake", mistake.source, { ...mistake.details, ...ai });
+          else finals.collect("grammar", english, { ...ai, topic: "AI 追问 · " + q, content: q, context: "AI 助教问答" });
+        };
+        answerBody.after(save);
+      }
       if (answer) tutor.history.push({ q, a: answer });
       tutorEls.latency.textContent = `回答 · ${formatTutorLatency(res)}`;
     } catch (err) {
@@ -1677,6 +1939,7 @@
   tutorEls.analyzeBtn.addEventListener("click", (e) => runTutorAnalyze(e.shiftKey));
   tutorEls.stopBtn.addEventListener("click", abortTutor);
   tutorEls.resetBtn.addEventListener("click", () => {
+    clearGrammar();
     abortTutor();
     tutor.contextKey = "\u0000";
     syncTutorContext();
@@ -1696,6 +1959,48 @@
   tutorEls.quickChips.forEach((chip) => {
     chip.addEventListener("click", () => runTutorAsk(chip.dataset.ask));
   });
+
+  const proof = createProofreader({
+    input: els.sourceInput, state, renderResult, showToast,
+    collect: finals.collect,
+    explain(question, excerpt, mistake) {
+      if (tutor.controller) return showToast("请等待当前 AI 回答完成，或先停止回答");
+      runTutorAsk(question, excerpt, mistake);
+    },
+  });
+
+  const pronunciation = setupPronunciation(speech, () => {
+    const { source, translation } = currentTutorContext();
+    return detectClientDirection(source) === "zh2en" ? translation : source;
+  }, finals.collect);
+
+  function collectEnglish(kind) {
+    const { source, translation } = currentTutorContext();
+    const englishSource = state.effectiveDirection === "en2zh";
+    const english = englishSource ? source : translation;
+    const chinese = englishSource ? translation : source;
+    const selection = window.getSelection();
+    const region = selection?.anchorNode?.parentElement?.closest("#grammar-text, .variant-body, #gear1-prose, #source-preview, .syntax-node span");
+    const input = els.sourceInput;
+    const excerpt = region && region.contains(selection.focusNode) ? selection.toString().trim() :
+      englishSource ? input.value.slice(input.selectionStart, input.selectionEnd).trim() : "";
+    const text = excerpt || english;
+    if (!text || !/[a-z]/i.test(text)) return finals.collect(kind, "");
+    if (kind === "word" && /\s/.test(text)) {
+      if (excerpt) return showToast("请选择一个英文单词，短语可用「收录表达」");
+      return finals.collect(kind, "");
+    }
+    const context = kind !== "sentence" && excerpt && excerpt !== english ? (region?.textContent || english) : "";
+    finals.collect(kind, text, {
+      content: text === english ? chinese : "",
+      context: context.length <= 10000 ? context : "",
+    });
+  }
+  for (const kind of ["word", "sentence", "expression"]) {
+    const button = document.getElementById("material-" + kind);
+    button.onmousedown = e => e.preventDefault();
+    button.onclick = () => collectEnglish(kind);
+  }
 
   // Boot
   try {

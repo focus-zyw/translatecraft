@@ -175,6 +175,7 @@ tc-floating-pill.tc-pill.is-busy::after {
   transition: width 180ms ease;
 }
 
+tc-floating-pill .tc-pill-btn[hidden],
 tc-floating-pill.tc-pill[hidden] {
   display: none !important;
 }

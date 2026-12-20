@@ -1,0 +1,491 @@
+// The generated snapshot survives Harper's in-place edits and view changes.
+function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
+  const el = name => document.getElementById("final-" + name);
+  const dialog = el("dialog"), editor = el("editor"), library = el("library");
+  const daily = key => document.getElementById("daily-" + key);
+  let wakeTimer;
+  function leaveDaily() {
+    clearTimeout(wakeTimer);
+    daily("panel").hidden = true;
+  }
+  const field = el("text"), left = el("left"), right = el("right");
+  const originals = new WeakMap();
+  let current, candidate, initial = "", busy = false, page = 0, queryTimer, diffTimer;
+  let generation = 0;
+  const book = name => document.getElementById("material-" + name);
+  const books = {
+    final: ["个人定稿", "定稿", "最终译文"],
+    word: ["生词本", "生词", "中文释义"],
+    sentence: ["例句本", "例句", "中文译文"],
+    expression: ["表达库", "表达", "含义与用法"],
+    grammar: ["语法本", "语法点", "语法要点"],
+    mistake: ["错题本", "错题", "建议改写（可核对后修改）"],
+  };
+  let kind = "final";
+  const fields = ["content", "us", "uk", "context", "notes"];
+  const input = key => key === "content" ? field : el(key);
+  const values = () => Object.fromEntries(fields.map(key => [key, input(key).value]));
+  const snapshot = () => JSON.stringify(values());
+  const isFinal = () => kind === "final";
+  const study = () => kind === "grammar" || kind === "mistake";
+  const contextName = () => ({ grammar: "分析依据与来源", mistake: "问题片段与修改依据",
+    sentence: "来源与场景", word: "来源例句" })[kind] || "使用场景与例句";
+  function describe(v) {
+    if (isFinal()) return v.content;
+    return [v.content, v.us && "美 /" + v.us + "/", v.uk && "英 /" + v.uk + "/",
+      v.context && contextName() + " · " + v.context, v.notes && "笔记 · " + v.notes,
+      study() && v.generated && "AI 讲解 · " + v.generated].filter(Boolean).join("\n");
+  }
+
+  function status(message, error = false) {
+    el("status").textContent = message;
+    el("status").classList.toggle("final-error", error);
+  }
+  function dirty() {
+    return !editor.hidden && snapshot() !== initial;
+  }
+  function canLeave() {
+    return !busy && (!dirty() || confirm("放弃尚未保存的修改？"));
+  }
+  dialog.oncancel = event => { if (!canLeave()) event.preventDefault(); };
+  el("close").onclick = () => { if (canLeave()) dialog.close(); };
+  dialog.onclose = () => {
+    leaveDaily();
+    generation++;
+    clearTimeout(queryTimer);
+    clearTimeout(diffTimer);
+  };
+  window.addEventListener("beforeunload", event => {
+    if (dialog.open && (dirty() || busy)) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  });
+
+  async function request(payload, done, write = false) {
+    if (busy) return;
+    clearTimeout(queryTimer);
+    const token = ++generation;
+    if (!dialog.open) dialog.showModal();
+    status(write ? "正在写入本机…" : "正在读取材料…");
+    busy = write;
+    if (write) editor.inert = daily("panel").inert = true;
+    try {
+      const body = JSON.stringify({ ...payload, kind });
+      if (new Blob([body]).size > 512000) throw new Error("内容超过本机接口容量，请分段保存。");
+      const response = await fetch("/api/materials", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body,
+      });
+      const data = await response.json();
+      if (token !== generation) return;
+      if (!response.ok) throw new Error(data.error || "操作失败");
+      done(data);
+    } catch (error) {
+      if (token === generation) status(error.message, true);
+    } finally {
+      if (write) {
+        editor.inert = daily("panel").inert = false;
+        busy = false;
+      }
+    }
+  }
+
+  const direction = item => item.direction === "zh2en" ? "中 → 英" : "英 → 中";
+  const date = value => new Date(value).toLocaleString("zh-CN", { hour12: false });
+  const sourceNames = { web: "工作台", hud: "悬浮窗", extension: "浏览器扩展" };
+  const origins = channels => channels.map(key => sourceNames[key]).filter(Boolean).join(" / ");
+  function search(next = 0) {
+    leaveDaily();
+    editor.hidden = el("back").hidden = true;
+    library.hidden = false;
+    el("title").textContent = "个人材料库";
+    const name = books[kind][1];
+    book("kinds").querySelectorAll("[data-kind]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.kind === kind)));
+    book("add").hidden = isFinal();
+    book("key").maxLength = kind === "word" ? 200 : 10000;
+    book("key").placeholder = study() ? "输入英文原句，回车后补充详情" : "输入英文" + name + "，回车后补充详情";
+    el("query").placeholder = isFinal() ? "搜索原文、生成稿或历次定稿…" :
+      study() ? "搜索原句、类型、分析、AI 讲解或笔记…" : "搜索" + name + "、释义、例句或笔记…";
+    el("list").replaceChildren();
+    el("prev").disabled = el("next").disabled = true;
+    request({ action: "search", query: el("query").value, offset: next * 20 }, data => {
+      page = next;
+      el("prev").disabled = !page;
+      el("next").disabled = !data.has_more;
+      el("page").textContent = "第 " + (page + 1) + " 页";
+      status(data.items.length ? "按最近修改排序 · 清理互译记录不会删除个人材料" :
+        el("query").value ? "未找到匹配的" + name : isFinal() ? "还没有定稿。翻译完成后，点击「保存定稿」即可收录。" :
+        "还没有" + name + "。可在下方新建，也可从工作台直接收录。");
+      for (const item of data.items) {
+        const button = document.createElement("button");
+        button.type = "button";
+        const meta = document.createElement("small");
+        meta.textContent = [isFinal() ? direction(item) : item.topic || name, origins((item.channels || "").split(",")),
+          "V" + item.current_version, date(item.updated_at)].filter(Boolean).join(" · ");
+        const source = document.createElement("span");
+        source.textContent = item.source_text;
+        const text = document.createElement("strong");
+        text.textContent = item.content;
+        button.append(meta, source, text);
+        button.onclick = () => openEditor({ id: item.id }, null, el("query").value.trim());
+        el("list").append(button);
+      }
+    });
+  }
+  function browse(type) {
+    kind = type;
+    el("query").value = book("key").value = "";
+    search();
+    el("query").focus();
+  }
+  el("open").onclick = () => browse("final");
+  book("open").onclick = () => browse("word");
+  const ratingNames = { again: "忘了", hard: "困难", good: "记住了", easy: "轻松" };
+  const dueDate = seconds => new Date(seconds * 1000).toLocaleString("zh-CN", {
+    month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+  function reviewDaily(score = null) {
+    if (busy) return;
+    clearTimeout(wakeTimer);
+    editor.hidden = library.hidden = true;
+    daily("panel").hidden = el("back").hidden = false;
+    el("title").textContent = "每日复习";
+    el("back").textContent = "返回材料库";
+    if (!score) daily("card").hidden = daily("empty").hidden = true;
+    request(score || { action: "daily" }, data => {
+      const { card, due, new: fresh, reviewed, scheduled, upcoming } = data;
+      status(scheduled ? "已评分 · 上一条下次复习时间为 " + dueDate(scheduled)
+        : "优先复习到期材料，每天最多加入 " + data.limit + " 条新材料。");
+      daily("count").textContent = "今日已练 " + reviewed + " 条 · 到期 " + due + " · 新材料 " + fresh;
+      daily("card").hidden = !card;
+      daily("empty").hidden = !!card;
+      if (!card) {
+        daily("empty").textContent = upcoming ? "当前队列已完成。下次复习时间为 " + dueDate(upcoming)
+          : "还没有材料。返回材料库添加第一条，或从浏览器和悬浮窗收藏英文。";
+        if (upcoming) wakeTimer = setTimeout(() => reviewDaily(), Math.min(86400, upcoming - data.now) * 1000);
+        return;
+      }
+      const prompt = { word: "回忆释义和读音", sentence: "试着翻译这句话", expression: "回忆含义与用法",
+        grammar: "分析句子结构", mistake: "找出问题并尝试修改", final: "试着翻译原文" };
+      daily("prompt").textContent = [books[card.kind][0], card.attempts ? "到期" : "新材料", prompt[card.kind]].join(" · ");
+      daily("source").textContent = card.source_text;
+      daily("source").scrollTop = 0;
+      daily("answer").hidden = daily("ratings").hidden = true;
+      daily("reveal").hidden = false;
+      daily("edit").onclick = () => {
+        leaveDaily();
+        kind = card.kind;
+        openEditor({ id: card.id });
+      };
+      daily("reveal").onclick = () => {
+        daily("text").textContent = [card.topic, card.content || "尚未填写答案，可在材料中补充。",
+          card.us && "美 /" + card.us + "/", card.uk && "英 /" + card.uk + "/", card.context,
+          card.notes && "笔记 · " + card.notes].filter(Boolean).join("\n");
+        daily("ai").replaceChildren();
+        if (card.explanation) renderMarkdown(daily("ai"), card.explanation);
+        daily("reveal").hidden = true;
+        daily("answer").hidden = daily("ratings").hidden = false;
+        daily("answer").scrollTop = 0;
+        daily("ratings").replaceChildren(...Object.entries(ratingNames).map(([rating, name]) => {
+          const button = document.createElement("button"), hint = document.createElement("small");
+          const days = card.intervals[rating];
+          hint.textContent = days ? days + " 天后" : "10 分钟后";
+          button.type = "button";
+          button.className = rating === "good" ? "btn-primary" : "btn-subtle";
+          button.dataset.rating = rating;
+          button.append(name, hint);
+          button.onclick = () => reviewDaily({ action: "rate", id: card.id, base: card.current_version,
+            attempts: card.attempts, rating });
+          return button;
+        }));
+      };
+      queueMicrotask(() => daily("reveal").focus());
+    }, !!score);
+  }
+  book("daily").onclick = document.getElementById("learn-daily").onclick = daily("refresh").onclick = () => reviewDaily();
+  if (location.hash === "#materials") browse("sentence");
+  window.addEventListener("focus", () => {
+    if (dialog.open && !library.hidden && !busy && !el("query").matches(":focus")) search(page);
+  });
+  book("refresh").onclick = () => search();
+  for (const button of book("kinds").querySelectorAll("[data-kind]")) button.onclick = () => browse(button.dataset.kind);
+  book("add").onsubmit = event => {
+    event.preventDefault();
+    collect(kind, book("key").value);
+  };
+  function collect(type, source, details = {}) {
+    if (!source.trim()) {
+      browse(type);
+      book("key").focus();
+      return;
+    }
+    kind = type;
+    el("query").value = book("key").value = "";
+    openEditor({ source_text: study() ? source : source.trim().replace(/\s+/g, " "),
+      direction: "en2zh", topic: details.topic || "" }, { content: "", ...details });
+  }
+  book("speak").onclick = () => speak(current.source_text);
+  for (const button of book("extract").querySelectorAll("button")) {
+    button.onmousedown = e => e.preventDefault();
+    button.onclick = () => {
+      if (dirty()) return status("请先保存例句的修改。", true);
+      const selection = window.getSelection();
+      const text = selection.toString().trim();
+      if (!/[a-z]/i.test(text) || !el("source").contains(selection.anchorNode) ||
+          !el("source").contains(selection.focusNode)) return status("请先在例句中选中英文。", true);
+      if (button.dataset.extract === "word" && /\s/.test(text)) return status("请选择一个词，短语可用「摘录表达」。", true);
+      collect(button.dataset.extract, text, { context: current.source_text });
+    };
+  }
+  book("collect").onclick = () => {
+    if (dirty()) return status("请先保存修改，再收录例句。", true);
+    const en = current.direction === "en2zh";
+    collect("sentence", en ? current.source_text : field.value, {
+      content: en ? field.value : current.source_text, context: "个人定稿 · V" + current.current_version,
+    });
+  };
+  el("prev").onclick = () => search(page - 1);
+  el("next").onclick = () => search(page + 1);
+  el("back").onclick = () => { if (canLeave()) browse(kind); };
+  el("query").oninput = () => {
+    generation++;
+    clearTimeout(queryTimer);
+    queryTimer = setTimeout(() => search(), 180);
+  };
+
+  function openEditor(identity, proposal = null, query = "") {
+    el("back").textContent = "返回" + books[kind][0];
+    editor.hidden = library.hidden = true;
+    el("back").hidden = false;
+    request({ action: "get", ...identity }, data => {
+      if (!data.material && !proposal) throw new Error("材料已被删除，请返回列表。");
+      if (!isFinal() && data.material && proposal) {
+        if (study() && proposal.generated && proposal.generated !== data.material.versions[0].generated) {
+          show(data.material, { ...data.material.versions[0], generated: proposal.generated, model: proposal.model || "" },
+            "已带入新的 AI 讲解，保留原有内容与笔记。确认保存后才会追加版本。");
+          return;
+        }
+        show(data.material, null, "已收录，已打开原条目。修改后可保存新版本。");
+        return;
+      }
+      show(data.material || { ...identity, current_version: 0, versions: [] }, proposal);
+      if (kind === "word" && !data.material && !proposal.us && !proposal.uk) {
+        const token = generation;
+        status("正在本地查询释义和音标，也可直接填写。");
+        wordDetails(identity.source_text).then(details => {
+          if (generation !== token) return;
+          const unchanged = !dirty();
+          for (const key of ["us", "uk", "content"]) {
+            if (!input(key).value) input(key).value = details[key];
+          }
+          if (unchanged) initial = snapshot();
+          status("可核对释义和音标，补充语境后保存。");
+        }).catch(() => {
+          if (generation === token) status("未能自动查词，可手动填写。");
+        });
+      }
+      if (query) {
+        const matches = text => text.toLowerCase().includes(query.toLowerCase());
+        if (matches(current.source_text) || matches(current.topic || "") || matches(describe(draftValues()))) return;
+        const match = current.versions.find(v => matches(describe(v)) || matches(v.generated));
+        if (match) {
+          const generated = isFinal() && !matches(match.content);
+          left.value = generated ? "generated" : String(current.current_version);
+          right.value = String(match.version);
+          compare();
+          status("关键词命中 V" + match.version + (generated ? " 的生成稿" : "") + "，编辑框保留最新版。");
+        }
+      }
+    });
+  }
+  function show(material, proposal, message) {
+    current = material;
+    candidate = proposal;
+    const version = material.current_version;
+    const draft = proposal || material.versions[0];
+    library.hidden = true;
+    editor.hidden = el("back").hidden = false;
+    const [title, name, label] = books[kind];
+    el("title").textContent = version ? title + " · V" + version : "新建" + name;
+    el("meta").textContent = isFinal() ? [direction(material), draft.gear + " 档", draft.variant, draft.model].filter(Boolean).join(" · ") :
+      [material.topic, version ? "最近修改 · " + date(material.updated_at) : ""].filter(Boolean).join(" · ") || "英文原文";
+    el("source").textContent = material.source_text;
+    if (material.origins?.length) el("meta").textContent += " · " + origins(material.origins);
+    book("ai").hidden = !study() || !draft.generated;
+    book("ai-body").replaceChildren();
+    if (!book("ai").hidden) {
+      book("ai-title").textContent = ["AI 中文讲解", draft.model].filter(Boolean).join(" · ");
+      renderMarkdown(book("ai-body"), draft.generated);
+    }
+    el("label").textContent = label;
+    field.rows = isFinal() || kind === "grammar" ? 5 : 2;
+    book("fields").hidden = book("speak").hidden = isFinal();
+    book("ipa").hidden = kind !== "word";
+    book("extract").hidden = kind !== "sentence" || !version;
+    book("context-label").textContent = contextName();
+    el("context").rows = study() ? 4 : 2;
+    book("collect").hidden = !isFinal() || !version || Boolean(proposal);
+    el("versions").hidden = !isFinal() && !version;
+    el("copy").textContent = isFinal() ? "复制译文" : "复制英文";
+    el("delete").textContent = "删除" + name;
+    for (const key of fields) input(key).value = draft[key] || "";
+    initial = snapshot();
+    el("save").textContent = version ? "保存新版本" : "保存" + name;
+    el("delete").hidden = el("export").hidden = !version;
+    left.replaceChildren(new Option("原始生成稿", "generated"));
+    if (!isFinal()) left.replaceChildren();
+    right.replaceChildren(new Option("当前编辑内容", "edit"));
+    for (const v of material.versions) {
+      const title = "V" + v.version + " · " + date(v.created_at) + " · " + v.variant +
+        (v.restored_from ? " · 恢复自 V" + v.restored_from : "");
+      left.add(new Option(title, v.version));
+      right.add(new Option(title, v.version));
+    }
+    if (version && proposal) left.value = String(version);
+    status(message || (version && proposal ? "此原文已有定稿。保存将追加版本，旧稿仍可恢复。" :
+      "保存在本机，与模型缓存和互译记录分开管理。"));
+    compare();
+    dialog.scrollTop = 0;
+  }
+  const revision = select => current.versions.find(v => v.version === Number(select.value));
+  const draftValues = () => ({ ...values(), generated: (candidate || current.versions[0])?.generated });
+  function compare() {
+    clearTimeout(diffTimer);
+    book("correction").hidden = kind !== "mistake" || !field.value;
+    if (!book("correction").hidden) {
+      renderMaterialDiff(document.getElementById("mistake-before"), document.getElementById("mistake-after"),
+        current.source_text, field.value);
+    }
+    const target = revision(right);
+    if (el("versions").hidden) return;
+    if (isFinal()) left.options[0].textContent = target ? "V" + target.version + " 的生成稿" : "原始生成稿";
+    const before = revision(left) ? describe(revision(left)) : (target || candidate || current.versions[0]).generated;
+    const after = describe(target || draftValues());
+    el("restore").hidden = !target || target.version === current.current_version;
+    if (target) el("restore").textContent = "恢复 V" + target.version + " 为新版本";
+    el("diff-note").textContent = renderMaterialDiff(el("before"), el("after"), before, after);
+  }
+  left.onchange = right.onchange = compare;
+  for (const key of fields) input(key).oninput = () => {
+    clearTimeout(diffTimer);
+    right.value = "edit";
+    diffTimer = setTimeout(compare, 140);
+  };
+  function write(action) {
+    const identity = current.id ? { id: current.id } :
+      { source_text: current.source_text, direction: current.direction, topic: current.topic || "" };
+    const payload = { action, ...identity, base: current.current_version };
+    if (action === "save") {
+      if (isFinal() && !field.value.trim()) return status("请输入最终译文。", true);
+      if (isFinal()) Object.assign(payload, candidate, { content: field.value });
+      else Object.assign(payload, values());
+      if (study() && candidate?.generated) Object.assign(payload, { generated: candidate.generated, model: candidate.model || "" });
+    } else if (action === "restore") {
+      const selected = revision(right);
+      if (!selected || !confirm("将 V" + selected.version + " 恢复为新版本，保留全部历史。" +
+             (dirty() ? "未保存的编辑将丢失。" : ""))) return;
+      payload.version = selected.version;
+    } else if (!confirm("永久删除本条" + books[kind][1] + "及全部版本？原互译记录不受影响。")) return;
+    request(payload, data => {
+      if (data.deleted) {
+        queueMicrotask(() => search());
+        return;
+      }
+      const message = data.unchanged ? "内容与最新版本相同，未重复保存。" :
+        (action === "restore" ? "已恢复为 " : "已保存 ") + "V" + data.material.current_version;
+      show(data.material, null, message);
+    }, true);
+  }
+  for (const action of ["save", "restore", "delete"]) el(action).onclick = () => write(action);
+  el("copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(isFinal() ? field.value : current.source_text);
+      status(isFinal() ? "已复制当前编辑内容。" : "已复制英文。");
+    } catch {
+      if (isFinal()) field.select();
+      else window.getSelection().selectAllChildren(el("source"));
+      status("已选中内容，请按 Ctrl+C 复制。");
+    }
+  };
+  el("export").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(current, null, 2)], { type: "application/json" }));
+    a.download = "translatecraft-" + kind + "-" + current.id + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    status("已导出本条材料的所有已保存版本。");
+  };
+
+  function fromResult(res, variant) {
+    kind = "final";
+    openEditor({ source_text: res.source_text, direction: res.direction }, {
+      content: variant?.text ?? res.translation, generated: originals.get(variant || res),
+      gear: res.gear, model: res.model || "", variant: variant ? variant.index + " · " + variant.label : "快速译文",
+    });
+  }
+  return {
+    collect,
+    reset() { el("create").hidden = false; el("create").disabled = true; el("create").onclick = null; },
+    bind(res) {
+      if (!originals.has(res)) originals.set(res, res.translation);
+      for (const v of res.variants || []) if (!originals.has(v)) originals.set(v, v.text);
+      const multi = res.gear === 2 && res.variants?.length;
+      el("create").hidden = Boolean(multi);
+      el("create").disabled = !res.translation;
+      el("create").onclick = () => fromResult(res);
+    },
+    variantButton(res, variant) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn-subtle final-variant";
+      button.textContent = "保存此版";
+      button.onclick = () => fromResult(res, variant);
+      return button;
+    },
+  };
+}
+
+// Word / CJK character diff with a bounded matrix for large Markdown documents.
+function renderMaterialDiff(left, right, a, b) {
+  left.textContent = a;
+  right.textContent = b;
+  if (a === b) return "两侧内容一致";
+  const split = s => s.match(/[a-zA-Z0-9_]+|\s+|./gu) || [];
+  const x = split(a), y = split(b);
+  let start = 0, m = x.length, n = y.length;
+  while (start < m && start < n && x[start] === y[start]) start++;
+  while (m > start && n > start && x[m - 1] === y[n - 1]) { m--; n--; }
+  if ((m - start + 1) * (n - start + 1) > 1200000) {
+    return "长文差异较多，已切换为全文并排对照";
+  }
+  const width = n - start + 1;
+  const lengths = new Uint32Array((m - start + 1) * width);
+  const at = (i, j) => (i - start) * width + j - start;
+  for (let i = m - 1; i >= start; i--) for (let j = n - 1; j >= start; j--) {
+    const k = at(i, j);
+    lengths[k] = x[i] === y[j] ? lengths[k + width + 1] + 1 : Math.max(lengths[k + width], lengths[k + 1]);
+  }
+  left.textContent = right.textContent = x.slice(0, start).join("");
+  function append(parent, tag, word) {
+    const last = parent.lastChild;
+    if (last && last.nodeName === tag.toUpperCase()) last.firstChild.appendData(word);
+    else {
+      const part = document.createElement(tag);
+      part.textContent = word;
+      parent.append(part);
+    }
+  }
+  let i = start, j = start;
+  while (i < m || j < n) {
+    if (i < m && j < n && x[i] === y[j]) {
+      append(left, "span", x[i++]);
+      append(right, "span", y[j++]);
+    } else if (j === n || (i < m && lengths[at(i + 1, j)] >= lengths[at(i, j + 1)])) {
+      append(left, "del", x[i++]);
+    } else append(right, "ins", y[j++]);
+  }
+  const suffix = x.slice(m).join("");
+  left.append(suffix);
+  right.append(suffix);
+  return "左侧删除 · 右侧新增";
+}

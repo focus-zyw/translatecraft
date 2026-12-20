@@ -423,6 +423,12 @@ function createSpeechPlayer(getText, nextCard = () => null) {
     });
   }
 
+  function speakWord(word, lang = "en-US") {
+    stop();
+    current = { lang, parts: [word], provider: provider.value, abort: new AbortController() };
+    playChunk(current, 0);
+  }
+
   function speak(translated = false) {
     stop();
     const item = getText(translated);
@@ -546,7 +552,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   });
 
   return {
-    sync, stop, speak, rateListener,
+    sync, stop, speak, speakWord, rateListener,
     move(reviewing) {
       if (reviewing !== inReview) {
         inReview = reviewing;

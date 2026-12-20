@@ -8,6 +8,7 @@ from pathlib import Path
 import threading
 import time
 
+from . import antigravity, ecdict
 from .cache import TranslationCache, TranslationResult
 from .codex_worker import CancelCheck, CodexWorker, DeltaCallback, TurnCancelled, WorkerStreamError, check_cancelled
 from .config import AppConfig, GlossarySnapshot, HotReloadGlossary, resolve_codex_path
@@ -16,6 +17,7 @@ from .prompts import (
     TUTOR_GEAR,
     build_analyze_prompt,
     build_ask_prompt,
+    build_worker_instructions,
     build_batch_turn_prompt,
     build_gear1_turn_prompt,
     build_gear2_turn_prompt,
@@ -33,6 +35,14 @@ from .prompts import (
 )
 
 StatusCallback = Callable[[str, str], None]
+
+
+def _codex_limited(error: WorkerStreamError) -> bool:
+    message = str(error).lower()
+    return any(marker in message for marker in (
+        "rate limit", "rate_limit", "usage limit", "usage_limit", "quota exceeded",
+        "insufficient_quota", "too many requests", "http 429", "额度已用尽", "请求过于频繁",
+    ))
 
 
 class _PendingTranslation:
@@ -90,6 +100,7 @@ class TranslationEngine:
         self.sandbox_dir = Path.home() / ".translatecraft" / "codex-sandbox"
         self._codex_path: str | None = None
         self._worker_factory = worker_factory
+        self._agy_lock = threading.Lock()
 
         self._state_lock = threading.Lock()
         self._pending: dict[tuple[str, int, str, str], _PendingTranslation] = {}
@@ -329,7 +340,7 @@ class TranslationEngine:
                 return raw_output, usage
             except WorkerStreamError as exc:
                 last_error = exc
-                if attempt == 0:
+                if attempt == 0 and not _codex_limited(exc):
                     continue
                 raise
         raise WorkerStreamError(str(last_error or "Unknown tutor worker error"))
@@ -359,13 +370,13 @@ class TranslationEngine:
 
         prompt = build_analyze_prompt(target, glossary_snap.format_hint_for_text(target))
         t0 = time.perf_counter()
-        raw_output, usage = self._run_tutor_turn(prompt, on_delta, is_cancelled)
+        raw_output, usage, model = self._run_turn(TUTOR_GEAR, prompt, on_delta, is_cancelled)
         markdown = strip_spurious_markdown_fence(target, raw_output).strip()
         result = TranslationResult(
             source_text=target,
             direction="analyze",
             gear=TUTOR_GEAR,
-            model=self.config.gear2_model,
+            model=model,
             raw_output=raw_output,
             translation=markdown,
             duration_ms=int((time.perf_counter() - t0) * 1000),
@@ -396,11 +407,11 @@ class TranslationEngine:
             raise ValueError("问题不能为空")
         prompt = build_ask_prompt(ctx, q, translation=translation, history=history)
         t0 = time.perf_counter()
-        raw_output, usage = self._run_tutor_turn(prompt, on_delta, is_cancelled)
+        raw_output, usage, model = self._run_turn(TUTOR_GEAR, prompt, on_delta, is_cancelled)
         return {
             "question": q,
             "answer": strip_spurious_markdown_fence(q, raw_output).strip(),
-            "model": self.config.gear2_model,
+            "model": model,
             "duration_ms": int((time.perf_counter() - t0) * 1000),
             "usage": usage,
         }
@@ -518,8 +529,8 @@ class TranslationEngine:
                 try:
                     worker = self._ensure_pool_slot(slot, force_new=attempt > 0)
                     result = worker.send_turn(prompt, on_delta=on_delta, is_cancelled=is_cancelled)
-                except WorkerStreamError:
-                    if attempt:
+                except WorkerStreamError as exc:
+                    if attempt or _codex_limited(exc):
                         raise
                     continue
                 if slot == 0:
@@ -533,6 +544,34 @@ class TranslationEngine:
                 self._pool_ready.notify_all()
             if slot:
                 self._reset_aux_idle_timer()
+
+    @staticmethod
+    def _local_translation(text: str, direction: str, glossary: GlossarySnapshot) -> TranslationResult | None:
+        if direction != "en2zh":
+            return None
+        started = time.perf_counter()
+        key = ecdict.normalize(text)
+        if not key:
+            return None
+        if any(key == term.lower() for term in glossary.do_not_translate):
+            translation = text
+        else:
+            translation = next((target for source, target in glossary.terms.items()
+                                if source.lower() == key), "")
+            if not translation:
+                translation = next((source for source, target in glossary.terms.items()
+                                    if target.lower() == key), "")
+        model = "Glossary"
+        if not translation:
+            translation = ecdict.lookup(key)
+            model = "ECDICT"
+        if not translation:
+            return None
+        return TranslationResult(
+            source_text=text, direction=direction, gear=1, model=model,
+            raw_output=translation, translation=translation,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
 
     def translate(
         self,
@@ -553,7 +592,12 @@ class TranslationEngine:
         direction = detect_direction(cleaned, override=direction_override)
         glossary_snap = self.glossary.snapshot()
 
-        if bypass_cache:
+        local = self._local_translation(cleaned, direction, glossary_snap) if gear == 1 and not bypass_cache else None
+        if local is not None:
+            result = local
+            if on_delta is not None:
+                on_delta(result.translation)
+        elif bypass_cache:
             result = self._translate_uncached(cleaned, gear, direction, glossary_snap, on_delta, is_cancelled)
         else:
             result = self._translate_shared(cleaned, gear, direction, glossary_snap, on_delta, is_cancelled)
@@ -641,7 +685,7 @@ class TranslationEngine:
                 delta_cb = on_delta
 
         t0 = time.perf_counter()
-        raw_output, usage = self._run_with_recovery(
+        raw_output, usage, model = self._run_turn(
             gear=gear,
             prompt=prompt,
             on_delta=delta_cb,
@@ -650,7 +694,6 @@ class TranslationEngine:
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
         restored_raw = restore_code_fences(raw_output, code_blocks) if code_blocks else raw_output
-        model = self.config.gear1_model if gear == 1 else self.config.gear2_model
         if gear == 1:
             translation, naming = parse_gear1_output(restored_raw)
             if markdown_mode:
@@ -668,7 +711,6 @@ class TranslationEngine:
                 is_markdown=markdown_mode,
                 usage=usage,
             )
-            self._emit_status("ready", "1档热备")
         else:
             parsed = parse_gear2_output(restored_raw)
             variants = tuple(
@@ -768,6 +810,13 @@ class TranslationEngine:
             for pair in list(dedup_groups):
                 check_cancelled(is_cancelled)
                 direction, text = pair
+                local = self._local_translation(text, direction, glossary_snap)
+                if local is not None:
+                    if record_history:
+                        self._record_history(local)
+                    _emit_group(dedup_groups.pop(pair), local.translation, direction, local.model,
+                                False, local.duration_ms)
+                    continue
                 hit = self.cache.get(text, 1, direction, glossary_snap.fingerprint)
                 if hit is not None:
                     emit_cached(pair, hit)
@@ -835,7 +884,8 @@ class TranslationEngine:
 
                 hint = glossary_snap.format_hint_for_text(txt)
                 prompt = build_gear1_turn_prompt(txt, direction, False, hint, markdown_mode=False)
-                raw_out, _ = self._run_pool_turn_with_recovery(
+                raw_out, _, model = self._run_turn(
+                    gear=1,
                     preferred_slot=slot_id,
                     prompt=prompt,
                     on_delta=_single_delta,
@@ -847,7 +897,7 @@ class TranslationEngine:
                     source_text=txt,
                     direction=direction,
                     gear=1,
-                    model=self.config.gear1_model,
+                    model=model,
                     raw_output=cleaned_out,
                     translation=cleaned_out,
                     duration_ms=elapsed,
@@ -863,7 +913,7 @@ class TranslationEngine:
                     grp,
                     translation=cleaned_out,
                     direction=direction,
-                    model=self.config.gear1_model,
+                    model=model,
                     cached=False,
                     duration_ms=elapsed,
                 )
@@ -877,6 +927,7 @@ class TranslationEngine:
                 glossary_hint=hint,
             )
 
+            model = self.config.gear1_model
             emitted_indices: set[int] = set()
             last_partial_ts: dict[int, float] = {}
             t0 = time.perf_counter()
@@ -891,7 +942,7 @@ class TranslationEngine:
                     source_text=src_txt,
                     direction=direction,
                     gear=1,
-                    model=self.config.gear1_model,
+                    model=model,
                     raw_output=translated_text,
                     translation=translated_text,
                     duration_ms=elapsed,
@@ -907,7 +958,7 @@ class TranslationEngine:
                     grp,
                     translation=translated_text,
                     direction=direction,
-                    model=self.config.gear1_model,
+                    model=model,
                     cached=False,
                     duration_ms=elapsed,
                 )
@@ -929,14 +980,13 @@ class TranslationEngine:
                         for entry in grp:
                             on_partial({"id": entry["id"], "text": active[1]})
 
-            raw_output, _usage = self._run_pool_turn_with_recovery(
+            raw_output, _, model = self._run_turn(
+                gear=1,
                 preferred_slot=slot_id,
                 prompt=prompt,
                 on_delta=_on_batch_delta,
                 is_cancelled=is_cancelled,
             )
-            self._emit_status("ready", "1档热备")
-
             final_map = parse_batch_output(raw_output, include_incomplete=True)
             for local_idx, out_txt in sorted(final_map.items()):
                 _store_and_emit(local_idx, out_txt)
@@ -1097,6 +1147,65 @@ class TranslationEngine:
         if live_tutor_model is not None and live_tutor_model != gear2_model:
             self._reap_idle_tutor()
 
+    def _run_backup(self, gear, prompt, is_cancelled):
+        instructions = build_worker_instructions(gear, "")
+        if self.config.antigravity_enabled:
+            try:
+                while not self._agy_lock.acquire(timeout=0.2):
+                    check_cancelled(is_cancelled)
+                try:
+                    check_cancelled(is_cancelled)
+                    self._emit_status("warming", "Codex 不可用，正在使用 Antigravity CLI")
+                    output, usage = antigravity.translate(instructions, prompt, is_cancelled)
+                    return output, usage, "Antigravity CLI"
+                finally:
+                    self._agy_lock.release()
+            except (WorkerStreamError, OSError) as exc:
+                check_cancelled(is_cancelled)
+                if not self.config.fallback.enabled:
+                    detail = str(exc) if isinstance(exc, WorkerStreamError) else "无法运行 Antigravity CLI"
+                    self._emit_status("error", detail)
+                    raise WorkerStreamError(f"Codex 不可用，{detail}") from None
+        check_cancelled(is_cancelled)
+        backup = self.config.fallback
+        self._emit_status("warming", f"正在使用备用模型 {backup.model}")
+        try:
+            output, usage = backup.complete(instructions, prompt)
+        except RuntimeError as exc:
+            check_cancelled(is_cancelled)
+            self._emit_status("error", str(exc))
+            raise WorkerStreamError(f"CLI 不可用，{exc}") from None
+        return output, usage, f"API · {backup.model}"
+
+    def _run_turn(
+        self, gear: int, prompt: str, on_delta: DeltaCallback | None,
+        is_cancelled: CancelCheck | None, preferred_slot: int | None = None,
+    ) -> tuple[str, dict, str]:
+        """Try Codex recovery, then Antigravity CLI and the optional API."""
+        model = self.config.gear1_model if gear == 1 else self.config.gear2_model
+        try:
+            if gear == TUTOR_GEAR:
+                output, usage = self._run_tutor_turn(prompt, on_delta, is_cancelled)
+            elif preferred_slot is not None:
+                output, usage = self._run_pool_turn_with_recovery(
+                    preferred_slot=preferred_slot, prompt=prompt, on_delta=on_delta, is_cancelled=is_cancelled)
+            else:
+                output, usage = self._run_with_recovery(gear, prompt, on_delta, is_cancelled)
+        except (WorkerStreamError, FileNotFoundError, PermissionError, TimeoutError):
+            check_cancelled(is_cancelled)
+            if not (self.config.antigravity_enabled or self.config.fallback.enabled):
+                raise
+            output, usage, model = self._run_backup(gear, prompt, is_cancelled)
+            check_cancelled(is_cancelled)
+            self._emit_status("ready", f"备用模型 {model}")
+            # Batch results are committed after the caller receives the actual model name.
+            if on_delta and preferred_slot is None:
+                on_delta(output)
+        else:
+            if gear == 1:
+                self._emit_status("ready", "1档热备")
+        return output, usage, model
+
     def _run_with_recovery(
         self,
         gear: int,
@@ -1129,7 +1238,7 @@ class TranslationEngine:
                 return raw_output, usage
             except WorkerStreamError as exc:
                 last_error = exc
-                if attempt == 0:
+                if attempt == 0 and not _codex_limited(exc):
                     continue
                 self._emit_status("error", str(exc))
                 raise

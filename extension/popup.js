@@ -214,6 +214,10 @@
     }
   });
 
+  document.getElementById("open-materials-btn").addEventListener("click", () => {
+    if (hasChromeRuntime) chrome.runtime.sendMessage({ type: "TC_OPEN_WORKBENCH", materials: true });
+  });
+
   async function boot() {
     if (!hasChromeRuntime) {
       renderSettingsUI();

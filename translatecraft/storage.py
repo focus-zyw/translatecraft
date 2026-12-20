@@ -10,6 +10,7 @@ import threading
 import time
 
 from .cache import TranslationResult
+from . import materials, spaced_review
 
 
 class TranslationStore:
@@ -95,7 +96,24 @@ class TranslationStore:
                 END;
                 """
             )
+            materials.initialize(self._conn)
             self._conn.commit()
+
+    def collect_material(self, payload: dict, channel: str) -> bool:
+        if self.db_path is None:
+            raise ValueError("临时模式无法收藏")
+        data = materials.capture_data(payload)
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            return materials.capture(self._conn, data, channel)
+
+    def material_request(self, data: dict) -> dict:
+        with self._lock, self._conn:
+            write = data.get("action") in ("save", "restore", "delete", "rate")
+            self._conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if data.get("action") in ("daily", "rate"):
+                return spaced_review.exchange(self._conn, data)
+            return materials.exchange(self._conn, data)
 
     @staticmethod
     def _cache_hash(text: str, gear: int, direction: str, glossary_fp: str) -> str:

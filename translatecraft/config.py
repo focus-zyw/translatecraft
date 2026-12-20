@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import threading
 
+from .fallback import Fallback
+
 
 def project_root() -> Path:
     """Return the TranslateCraft repository root directory."""
@@ -43,6 +45,8 @@ class AppConfig:
     db_path: Path | None = None
     config_path: Path = field(default_factory=lambda: project_root() / "config.json")
     glossary_path: Path = field(default_factory=lambda: project_root() / "glossary.json")
+    fallback: Fallback = field(default_factory=Fallback)
+    antigravity_enabled: bool = False
 
     @classmethod
     def load(
@@ -97,6 +101,8 @@ class AppConfig:
             db_path=resolved_db,
             config_path=cfg_file,
             glossary_path=gls_file,
+            fallback=Fallback.load(cfg_file),
+            antigravity_enabled=raw.get("antigravity_enabled") is True,
         )
 
     def update_settings(
@@ -107,6 +113,7 @@ class AppConfig:
         gear1_model: str | None = None,
         gear2_model: str | None = None,
         auto_copy_gear1: bool | None = None,
+        antigravity_enabled: bool | None = None,
     ) -> dict:
         """Update runtime fields and atomically persist them to ``config.json``."""
         if hotkey_selection is not None and hotkey_selection.strip():
@@ -120,6 +127,9 @@ class AppConfig:
         if auto_copy_gear1 is not None:
             self.auto_copy_gear1 = bool(auto_copy_gear1)
 
+        if antigravity_enabled is not None:
+            self.antigravity_enabled = antigravity_enabled
+
         existing: dict = {}
         if self.config_path.exists():
             try:
@@ -131,6 +141,7 @@ class AppConfig:
         existing.update(
             {
                 "codex_path": self.codex_path,
+                "antigravity_enabled": self.antigravity_enabled,
                 "hotkey_selection": self.hotkey_selection,
                 "hotkey_input": self.hotkey_input,
                 "gear1_model": self.gear1_model,

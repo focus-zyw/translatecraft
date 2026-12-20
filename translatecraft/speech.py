@@ -19,7 +19,7 @@ class SpeechError(RuntimeError):
     """Safe message for the workbench. Never include provider responses or keys."""
 
 
-AZURE_VOICES = {"en-US": "en-US-JennyNeural", "zh-CN": "zh-CN-XiaoxiaoNeural"}
+AZURE_VOICES = {"en-US": "en-US-JennyNeural", "en-GB": "en-GB-SoniaNeural", "zh-CN": "zh-CN-XiaoxiaoNeural"}
 _slots = {provider: threading.BoundedSemaphore(2) for provider in ("azure", "local")}
 
 
@@ -224,7 +224,8 @@ def _azure(text: str, lang: str, wav: bool, rate: float, on_audio=None) -> bytes
 
 def synthesize(text: str, lang: str, provider: str, *, wav=False, rate=1, on_audio=None) -> tuple[str, bytes]:
     if (not isinstance(text, str) or not text.strip() or len(text) > 600
-            or rate not in RATES or lang not in ("zh-CN", "en-US") or provider not in ("local", "azure")
+            or rate not in RATES or not isinstance(lang, str) or lang not in AZURE_VOICES
+            or provider not in ("local", "azure")
             or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", text)):
         raise ValueError("无效的朗读文本、语言或语音服务")
     if not _slots[provider].acquire(timeout=3):

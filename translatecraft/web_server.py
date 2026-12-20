@@ -17,7 +17,8 @@ import time
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
-from . import __version__, learning, practice
+from . import __version__, grammar, learning, materials, phonetics, practice, pronunciation
+from .prompts import pick_analysis_target
 from .engine import TranslationEngine
 from .speech import SpeechError, azure_available, synthesize, warm_azure
 from .speech_config import load_rate, save_rate
@@ -94,6 +95,11 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             f"http://localhost:{port}",
         }
 
+    def _is_workbench_json(self) -> bool:
+        origin = self.headers.get("Origin")
+        return (origin in self._allowed_origins() and origin == f"http://{self.headers.get('Host')}"
+                and self.headers.get_content_type() == "application/json")
+
     def _is_allowed_origin(self, origin: str | None) -> bool:
         if not origin:
             return True
@@ -148,7 +154,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
         data = path.read_bytes()
-        ctype = content_type or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        # Windows registry associations can map .js to text/plain, breaking module workers.
+        modules = {".js": "text/javascript", ".wasm": "application/wasm"}
+        ctype = content_type or modules.get(path.suffix) or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         if ctype.startswith(("text/", "application/javascript")):
             ctype = f"{ctype}; charset=utf-8"
         self.send_response(int(HTTPStatus.OK))
@@ -224,6 +232,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json(
                 {
                     "hotkey_selection": cfg.hotkey_selection,
+                    **cfg.fallback.public(),
+                    "antigravity_enabled": cfg.antigravity_enabled,
                     "hotkey_input": cfg.hotkey_input,
                     "gear1_model": cfg.gear1_model,
                     "gear2_model": cfg.gear2_model,
@@ -300,6 +310,44 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         qs = parse_qs(parsed_url.query)
+        if path == "/api/materials/collect":
+            body = self._read_json_body()
+            if (not _EXT_ORIGIN_RE.fullmatch(self.headers.get("Origin", "")) or
+                    self.headers.get_content_type() != "application/json"):
+                self._send_json({"error": "仅限浏览器扩展"}, status=HTTPStatus.FORBIDDEN)
+                return
+            store = self.server.engine.store
+            if not store or store.db_path is None:
+                self._send_json({"error": "临时模式无法收藏"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            try:
+                store.collect_material(body, "extension")
+                # Never disclose existing entries or their contents to an extension.
+                self._send_json({"saved": True})
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except (OSError, sqlite3.Error):
+                self._send_json({"error": "个人材料读写失败，请重试。"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        if path == "/api/materials":
+            body = self._read_json_body()
+            if not self._is_workbench_json():
+                self._send_json({"error": "仅限本机工作台"}, status=HTTPStatus.FORBIDDEN)
+                return
+            store = self.server.engine.store
+            if not store or store.db_path is None:
+                self._send_json({"error": "临时模式未启用本机数据库，无法保存或读取个人材料。"},
+                                status=HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            try:
+                self._send_json(store.material_request(body))
+            except materials.Conflict as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except sqlite3.Error:
+                self._send_json({"error": "个人材料读写失败，请重试。"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+            return
         if path == "/api/learning":
             body = self._read_json_body()
             if self.headers.get("Origin") not in self._allowed_origins() or self.headers.get_content_type() != "application/json":
@@ -425,6 +473,26 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             ok = self.server.engine.set_history_starred(rec_id, starred)
             self._send_json({"ok": ok, "id": rec_id, "starred": starred})
             return
+        if path == "/api/settings/test-fallback":
+            body = self._read_json_body()
+            if not self._is_workbench_json():
+                self._send_json({"error": "仅限本机工作台测试备用模型"}, status=HTTPStatus.FORBIDDEN)
+                return
+            if not all(isinstance(body.get(k), str) and body[k].strip()
+                       for k in ("fallback_url", "fallback_model")):
+                self._send_json({"error": "请先填写 API 地址和模型名称"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                candidate = self.server.config.fallback.updated({**body, "fallback_enabled": True})
+                start = time.monotonic()
+                candidate.complete("Reply only with OK.", "Connection test")
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except RuntimeError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_GATEWAY)
+            else:
+                self._send_json({"ok": True, "duration_ms": round((time.monotonic() - start) * 1000)})
+            return
         if path == "/api/settings":
             body = self._read_json_body()
             hk_sel = str(body.get("hotkey_selection", self.server.config.hotkey_selection)).strip()
@@ -441,6 +509,22 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             if not g1_model or not g2_model:
                 self._send_json({"error": "模型名称不能为空"}, status=HTTPStatus.BAD_REQUEST)
                 return
+            cfg = self.server.config
+            if "antigravity_enabled" in body or any(k.startswith("fallback_") for k in body):
+                if not self._is_workbench_json():
+                    self._send_json({"error": "仅限本机工作台设置备用模型"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                try:
+                    backup = cfg.fallback.updated(body)
+                    if backup != cfg.fallback:
+                        backup.save(cfg.config_path)
+                        cfg.fallback = backup
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                except OSError:
+                    self._send_json({"error": "无法保存备用模型凭据，请检查 Windows 用户权限"}, status=500)
+                    return
             self.server.engine.apply_model_settings(g1_model, g2_model)
             saved = self.server.config.update_settings(
                 hotkey_selection=hk_sel,
@@ -448,6 +532,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 gear1_model=g1_model,
                 gear2_model=g2_model,
                 auto_copy_gear1=auto_copy,
+                antigravity_enabled=body.get("antigravity_enabled", cfg.antigravity_enabled) is True,
             )
             if "launch_at_startup" in body:
                 try:
@@ -457,6 +542,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     return
             else:
                 saved["launch_at_startup"] = is_launch_at_startup_enabled()
+            saved.pop("fallback_key", None)
+            saved.update(cfg.fallback.public())
             self._send_json({"ok": True, "settings": saved})
             return
         if path == "/api/glossary":
@@ -481,8 +568,28 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/translate/batch":
             self._handle_translate_batch()
             return
-        if path == "/api/analyze/stream":
-            self._handle_analyze_stream()
+        if path == "/api/phonetics":
+            text = self._read_json_body().get("text")
+            try:
+                tokens = phonetics.transcribe(text if isinstance(text, str) else "")
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except phonetics.Unavailable as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+            else:
+                self._send_json({"tokens": tokens})
+            return
+        if path == "/api/pronunciation":
+            word = self._read_json_body().get("word")
+            try:
+                result = pronunciation.lookup(word if isinstance(word, str) else "")
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            else:
+                self._send_json(result)
+            return
+        if path in ("/api/grammar", "/api/analyze/stream"):
+            self._handle_analysis(local=path == "/api/grammar")
             return
         if path == "/api/ask/stream":
             self._handle_ask_stream()
@@ -522,7 +629,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
 
         return _write_event, disconnected
 
-    def _handle_analyze_stream(self) -> None:
+    def _handle_analysis(self, *, local: bool) -> None:
         body = self._read_json_body()
         text = str(body.get("text", "")).strip()
         translation = str(body.get("translation", "") or "").strip()
@@ -534,6 +641,27 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if len(text) > MAX_TUTOR_CHARS or len(translation) > MAX_TUTOR_CHARS:
             self._send_json({"error": f"语法解读单次最多支持 {MAX_TUTOR_CHARS} 字"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        if local:
+            target = pick_analysis_target(text, translation, direction)
+            if not re.search("[a-zA-Z]", target):
+                self._send_json({"error": "请输入英文，或先将中文译成英文。"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                sentences = grammar.analyze(target)
+                if "tree_index" in body:
+                    index = body["tree_index"]
+                    if type(index) is not int or not 0 <= index < len(sentences):
+                        self._send_json({"error": "请选择有效的句子。"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    tree = grammar.parse_tree(sentences[index]["tokens"])
+                    self._send_json({"tree": tree})
+                    return
+            except grammar.Unavailable as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+            else:
+                self._send_json({"sentences": sentences})
             return
 
         write_event, disconnected = self._open_ndjson_stream()
@@ -650,8 +778,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if not isinstance(raw_items, list) or not raw_items:
             self._send_json({"error": "items 必须为非空数组"}, status=HTTPStatus.BAD_REQUEST)
             return
-        if len(raw_items) > 60:
-            self._send_json({"error": "单次批量翻译最多支持 60 个段落"}, status=HTTPStatus.BAD_REQUEST)
+        if len(raw_items) > 15 or sum(len(str(item.get("text", ""))) for item in raw_items
+                                      if isinstance(item, dict)) > 3800:
+            self._send_json({"error": "网页单次最多翻译 15 段、3800 字符"}, status=HTTPStatus.BAD_REQUEST)
             return
 
         direction = str(body.get("direction", "auto"))

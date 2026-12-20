@@ -403,6 +403,7 @@ kbd {
   background: var(--bg-hover);
 }
 
+.footer-actions { display: grid; gap: 6px; }
 .btn-full {
   width: 100%;
 }

@@ -1,0 +1,176 @@
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from translatecraft.cache import TranslationResult
+from translatecraft.config import AppConfig
+from translatecraft.engine import TranslationEngine
+from translatecraft.materials import Conflict
+from translatecraft.storage import TranslationStore
+from translatecraft.web_server import WorkbenchServer
+
+
+NEW = dict(action="save", source_text="重复请求", direction="zh2en", generated="Repeat requests",
+           model="local", gear=2, variant="2 · Polite", content="Retry the request.", base=0)
+
+
+class MaterialTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "personal.sqlite3"
+        self.store = TranslationStore(self.path)
+        self.addCleanup(self.store.close)
+        self.send = self.store.material_request
+
+    def test_revision_history_is_independent(self):
+        result = TranslationResult("重复请求", "zh2en", 2, "local", "raw", "Repeat requests")
+        self.store.record(result)
+        self.store.put_cached("fp", result)
+        first = self.send(NEW)["material"]
+        mid = first["id"]
+        self.assertTrue(self.send(dict(NEW, base=1))["unchanged"])
+        self.send(dict(action="save", id=mid, base=1, content="Please retry."))
+        self.assertEqual(self.store.list_records()[0]["translation"], result.translation)
+        self.assertEqual(self.store.get_cached("重复请求", 2, "zh2en", "fp").translation, result.translation)
+        self.store.clear_records(keep_starred=False)
+        self.assertFalse(self.store.list_records())
+        other = TranslationStore(self.path)
+        self.addCleanup(other.close)
+        for query in ("重复", "PLEASE", "Retry the", "Repeat"):
+            self.assertEqual(other.material_request(dict(action="search", query=query))["items"][0]["id"], mid)
+        restored = other.material_request(dict(action="restore", id=mid, version=1, base=2))["material"]
+        self.assertEqual([v["content"] for v in restored["versions"]], [NEW["content"], "Please retry.", NEW["content"]])
+        self.assertEqual(restored["versions"][0]["restored_from"], 1)
+        self.assertEqual(restored["versions"][0]["variant"], NEW["variant"])
+        with self.assertRaises(Conflict):
+            self.send(dict(action="save", id=mid, base=2, content="stale"))
+        self.send(dict(action="delete", id=mid, base=3))
+        self.assertIsNone(self.send(dict(action="get", id=mid))["material"])
+        with self.assertRaises(Conflict):
+            self.send(dict(action="save", id=mid, base=3, content="stale"))
+
+    def test_invalid_and_conflicting_writes(self):
+        for overrides in [dict(direction="auto"), dict(content=" "), dict(base=False), dict(gear=3), dict(generated=None)]:
+            with self.assertRaises(ValueError):
+                self.send(dict(NEW, **overrides))
+        self.assertFalse(self.send(dict(action="search"))["items"])
+        item = self.send(NEW)["material"]
+        with self.assertRaises(Conflict):
+            self.send(dict(NEW, content="different"))
+        with self.assertRaises(ValueError):
+            self.send(dict(action="restore", id=item["id"], version=4, base=1))
+        self.assertEqual(self.send(dict(action="get", id=item["id"]))["material"], item)
+        other = self.send(dict(NEW, direction="en2zh"))["material"]
+        self.assertNotEqual(item["id"], other["id"])
+
+    def test_search_paging(self):
+        for i in range(22):
+            self.send(dict(NEW, source_text=f"请求 {i}%"))
+        page = self.send(dict(action="search", query="%"))
+        self.assertTrue(page["has_more"])
+        rest = self.send(dict(action="search", offset=20))
+        self.assertEqual(len(rest["items"]), 2)
+        self.assertFalse(rest["has_more"])
+        self.assertFalse(self.send(dict(action="search", query="_"))["items"])
+
+    def test_learning_materials_share_versions_and_keep_kinds_separate(self):
+        props = dict(action="save", source_text="  retry  ", base=0, context="Please retry the request.",
+                     content="重试", notes="网络请求", us="riːtraɪ", uk="riːtraɪ")
+        entries = {}
+        for kind in ("word", "sentence", "expression"):
+            data = dict(props, kind=kind)
+            entry = self.send(data)["material"]
+            entries[kind] = entry["id"]
+            self.assertEqual(entry["source_text"], "retry")
+            self.assertTrue(self.send(dict(data, base=1))["unchanged"])
+            self.assertEqual(entry["versions"][0]["us"], props["us"] if kind == "word" else "")
+            self.assertEqual(len(self.send(dict(action="search", kind=kind, query="网络"))["items"]), 1)
+        self.assertEqual(len(set(entries.values())), 3)
+        self.assertFalse(self.send({"action": "search"})["items"])
+        key = dict(kind="word", id=entries["word"])
+        self.send(dict(key, action="save", base=1, notes="第二次修改", content="重新尝试"))
+        with self.assertRaises(Conflict):
+            self.send(dict(key, action="save", base=1, content="过期"))
+        self.store.clear_records(keep_starred=False)
+        other = TranslationStore(self.path)
+        self.addCleanup(other.close)
+        restored = other.material_request(dict(key, action="restore", base=2, version=1))["material"]
+        for field in ("context", "content", "notes", "us", "uk"):
+            self.assertEqual(restored["versions"][0][field], props[field])
+        self.assertEqual(restored["versions"][0]["restored_from"], 1)
+        for query in ("REQUEST", "重试", "第二次修改", "riːtraɪ"):
+            self.assertEqual(len(self.send(dict(action="search", kind="word", query=query))["items"]), 1)
+        self.assertIsNone(self.send(dict(action="get", kind="expression", id=entries["word"]))["material"])
+        self.send(dict(key, action="delete", base=3))
+        self.assertFalse(self.send(dict(action="search", kind="word"))["items"])
+        self.assertEqual(len(self.send(dict(action="search", kind="sentence"))["items"]), 1)
+
+    def test_book_validation(self):
+        for override in (dict(kind="other"), dict(source_text=" "), dict(source_text="中文"),
+                         dict(notes="a" * 10001), dict(us=42), dict(direction="zh2en")):
+            data = dict(action="save", source_text="hello", kind="word", base=0)
+            with self.assertRaises(ValueError):
+                self.send({**data, **override})
+
+    def test_upgrade_legacy_books_and_distinct_topics(self):
+        path = self.path.parent / "legacy.db"
+        db = sqlite3.connect(path)
+        db.executescript("""
+            CREATE TABLE personal_materials (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, source_text TEXT NOT NULL,
+                direction TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                current_version INTEGER NOT NULL DEFAULT 0, UNIQUE(kind,source_text,direction));
+            INSERT INTO personal_materials VALUES(7,'word','retry','en2zh',1,1,1);
+            CREATE TABLE material_versions (
+                material_id INTEGER REFERENCES personal_materials(id) ON DELETE CASCADE,
+                version INTEGER, content TEXT, generated TEXT, model TEXT, gear INTEGER,
+                variant TEXT, restored_from INTEGER, created_at INTEGER, PRIMARY KEY(material_id,version));
+            INSERT INTO material_versions VALUES(7,1,'重试','','',0,'生词',NULL,1);
+        """)
+        db.close()
+        store = TranslationStore(path)
+        self.addCleanup(store.close)
+        send = store.material_request
+        legacy = send(dict(action="get", kind="word", id=7))["material"]
+        self.assertEqual(legacy["versions"][0]["content"], "重试")
+        self.assertEqual(legacy["topic"], "")
+        for kind in ("grammar", "mistake"):
+            common = dict(kind=kind, source_text="She go to school.", action="save", base=0,
+                          context="主谓一致", notes="保留笔记", content="She goes to school.")
+            a = send(dict(common, topic="第一处"))["material"]
+            b = send(dict(common, topic="第二处"))["material"]
+            self.assertNotEqual(a["id"], b["id"])
+            self.assertGreater(a["id"], 7)
+            self.assertEqual(len(send(dict(kind=kind, action="search", query="第二处"))["items"]), 1)
+            with self.assertRaises(Conflict):
+                send(dict(common, topic="第一处"))
+            enriched = send(dict(common, id=a["id"], base=1, generated="中文讲解", model="test"))["material"]
+            self.assertEqual(enriched["versions"][0]["notes"], "保留笔记")
+            restored = send(dict(kind=kind, action="restore", id=a["id"], base=2, version=1))["material"]
+            self.assertEqual(restored["versions"][0]["generated"], "")
+            self.assertEqual(restored["versions"][1]["generated"], "中文讲解")
+            self.assertEqual(len(send(dict(kind=kind, action="search", query="中文讲解"))["items"]), 1)
+        send(dict(action="delete", id=7, base=1, kind="word"))
+        with closing(sqlite3.connect(path)) as check:
+            self.assertFalse(check.execute("SELECT * FROM material_versions WHERE material_id=7").fetchall())
+            self.assertFalse(check.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_api_origin_and_temp_mode(self):
+        cfg = AppConfig(glossary_path=self.path.parent / "glossary.json", web_port=0)
+        engine = TranslationEngine(cfg)
+        self.addCleanup(engine.close)
+        server = WorkbenchServer(cfg, engine, port=0, icon_path=self.path.parent / "tc.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+        for sender, code in [(origin, 503), ("https://example.org", 403)]:
+            req = Request(origin + "/api/materials", data=json.dumps(NEW).encode(),
+                          headers={"Origin": sender, "Content-Type": "application/json"})
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(req, timeout=4)
+            self.assertEqual(ctx.exception.code, code)

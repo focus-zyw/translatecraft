@@ -319,6 +319,7 @@ def _run_desktop_hud() -> int:
         engine=engine,
         icon_path=icon_path,
         on_open_workbench=lambda: open_workbench_window(web_url),
+        on_open_materials=lambda: open_workbench_window(web_url + "/#materials"),
     )
 
     def _toggle_launch_at_startup() -> None:

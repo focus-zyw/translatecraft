@@ -213,6 +213,16 @@ class ExtensionAndBatchTests(unittest.TestCase):
                 self.assertEqual(len(done_events), 1)
                 self.assertEqual(done_events[0]["total"], 2)
 
+                for oversized in ([{"text": "abc"}] * 16, [{"text": "a" * 1900}, {"text": "b" * 1901}]):
+                    req = urllib.request.Request(
+                        f"{url}/api/translate/batch",
+                        data=json.dumps({"items": oversized}).encode(),
+                        headers={"Content-Type": "application/json", "Origin": ext_origin},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        urllib.request.urlopen(req, timeout=2.0)
+                    self.assertEqual(error.exception.code, 400)
+
                 # 3. Malicious web origin MUST still be blocked with 403
                 evil_req = urllib.request.Request(
                     f"{url}/api/translate/batch",
@@ -339,7 +349,7 @@ function makeEl(tag, text, children = []) {{
     getBoundingClientRect() {{ return {{ top: 80, bottom: 120, width: 600, height: 40 }}; }},
     appendChild(c) {{ this.children.push(c); this.childNodes.push(c); c.parentNode = this; return c; }},
     append(...cs) {{ cs.forEach(c => this.appendChild(c)); }},
-    addEventListener() {{}},
+    addEventListener(event, fn) {{ this[event] = fn; }},
     querySelector(sel) {{
       if (sel === '.tc-pill-dot') return this.children[0];
       if (sel === '.tc-pill-text') return this.children[1];
@@ -361,17 +371,20 @@ function makeEl(tag, text, children = []) {{
 
 const p1 = makeEl('p', 'First technical paragraph about distributed systems.');
 const p2 = makeEl('p', 'Second paragraph explaining idempotent retries.');
+const extra = Array.from({{length: 16}}, (_, i) => makeEl('p', 'Additional technical paragraph number ' + i));
+let observe;
+for (const p of extra) p.getBoundingClientRect = () => ({{top: 2000, bottom: 2040, width: 600, height: 40}});
 const body = makeEl('body', '');
 body.querySelectorAll = (sel) => {{
   if (sel === 'article') return [makeEl('article', 'a'), makeEl('article', 'b')];
-  if (sel.includes('p,h1')) return [p1, p2];
+  if (sel.includes('p,h1')) return [p1, p2, ...extra];
   return [];
 }};
 
 const ctx = {{
   console, setTimeout, clearTimeout, Date, Math, Map, Set, WeakMap,
   Array, String, Number, Boolean, Object, Promise,
-  IntersectionObserver: class {{ observe() {{}} unobserve() {{}} disconnect() {{}} }},
+  IntersectionObserver: class {{ constructor(cb) {{ observe = cb; }} observe() {{}} unobserve() {{}} disconnect() {{}} }},
   MutationObserver: class {{ observe() {{}} disconnect() {{}} }},
   chrome: {{
     runtime: {{
@@ -424,7 +437,29 @@ assert(p1.children[0].textContent.includes('第一段分布式'), 'Partial strea
 portMsgCb({{ type: 'item', item: {{ id: portPosted.items[0].id, translation: '关于分布式系统的第一段技术说明。' }} }});
 assert.strictEqual(p1.getAttribute('data-tc-translated'), '1');
 assert.strictEqual(p1.children[0].textContent, '关于分布式系统的第一段技术说明。');
-console.log('LIVE_ALTA_E2E_SIM_OK');
+portMsgCb({{type: 'item', item: {{id: portPosted.items[1].id, translation: '第二段'}}}});
+portMsgCb({{type: 'done'}});
+for (const p of extra) p.getBoundingClientRect = p1.getBoundingClientRect;
+observe(extra.map(target => ({{target, isIntersecting: true}})));
+setTimeout(() => {{
+  assert.strictEqual(portPosted.items.length, 13, 'scroll must share the initial 15-item budget');
+  for (const item of portPosted.items) portMsgCb({{type:'item', item:{{id:item.id, translation:'译文'}}}});
+  portMsgCb({{type:'done'}});
+  const more = body.children.find(el => el.tagName === 'TC-FLOATING-PILL').children[4];
+  assert.strictEqual(more.hidden, false);
+  const long = ['First ', 'Second '].map(prefix => makeEl('p', prefix + 'technical text '.repeat(130)));
+  extra.push(...long);
+  more.click();
+  assert.strictEqual(portPosted.items.length, 4, 'resume with three remaining paragraphs and one long paragraph');
+  assert(portPosted.items.reduce((n, item) => n + item.text.length, 0) <= 3800);
+  assert.strictEqual(more.hidden, false);
+  for (const item of portPosted.items) portMsgCb({{type:'item', item:{{id:item.id, translation:'译文'}}}});
+  portMsgCb({{type:'done'}});
+  more.click();
+  assert.strictEqual(portPosted.items.length, 1, 'the second long paragraph requires a new round');
+  assert.strictEqual(more.hidden, true);
+  console.log('LIVE_ALTA_E2E_SIM_OK');
+}}, 80);
 """
         proc = subprocess.run(
             ["node", "-e", script],

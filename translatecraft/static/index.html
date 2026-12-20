@@ -75,15 +75,19 @@
           </div>
         </div>
 
-        <div class="composer-wrap">
-          <textarea
-            id="source-input"
-            class="source-textarea"
-            rows="8"
-            spellcheck="false"
-            placeholder="在这里输入、粘贴，或拖入 Markdown 文件…"
-          ></textarea>
-          <div id="source-preview" class="source-preview md-root" hidden></div>
+        <div class="proof-composer">
+          <div class="composer-wrap">
+            <div id="proof-overlay" class="source-textarea" aria-hidden="true" hidden></div>
+            <textarea
+              id="source-input"
+              class="source-textarea"
+              rows="8"
+              spellcheck="false"
+              placeholder="在这里输入、粘贴，或拖入 Markdown 文件…"
+            ></textarea>
+            <div id="source-preview" class="source-preview md-root" hidden></div>
+          </div>
+          <div id="proof-source" class="proof-panel" hidden></div>
         </div>
 
         <div class="sample-strip" role="group" aria-labelledby="sample-label">
@@ -122,6 +126,7 @@
             <button id="regenerate-btn" type="button" class="btn-ghost" disabled aria-label="跳过缓存强制重新翻译" title="跳过缓存重译 (Ctrl+Shift+R)">重译</button>
             <button id="swap-io-btn" type="button" class="btn-ghost" disabled aria-label="将译文回填到原文框并反转方向" title="将译文回填为原文并反向互译 (Ctrl+Shift+S)">回填互译</button>
             <button id="export-md-btn" type="button" class="btn-ghost" disabled aria-label="导出译文为 Markdown 文件">导出 .md</button>
+            <button id="final-create" type="button" class="btn-subtle" aria-haspopup="dialog" disabled>保存定稿</button>
             <button id="copy-primary-btn" type="button" class="btn-subtle" disabled>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
                 <rect x="5" y="5" width="8.5" height="9" rx="1.6" stroke="currentColor" stroke-width="1.5"/>
@@ -165,6 +170,7 @@
           <!-- Gear 1 Output View -->
           <div id="gear1-view" class="gear1-view" hidden>
             <div id="gear1-prose" class="editorial-prose md-root"></div>
+            <div id="proof-result" class="proof-panel" hidden></div>
             <div id="naming-strip" class="naming-strip" hidden>
               <h3 class="sub-label">变量命名建议</h3>
               <ul id="naming-list" class="naming-list"></ul>
@@ -255,14 +261,39 @@
       </section>
     </div>
 
+    <section class="ipa-bar" aria-label="英美音标查询">
+      <form id="ipa-form" class="sheet-controls">
+        <label for="ipa-word">英美音标</label>
+        <input id="ipa-word" lang="en" maxlength="100" spellcheck="false" autocomplete="off"
+               placeholder="输入英文单词" required>
+        <button type="submit" class="btn-subtle">查音标</button>
+      </form>
+      <button type="button" id="ipa-sentence-btn" class="btn-subtle" aria-expanded="false" aria-controls="ipa-sentence">整句音标</button>
+      <button type="button" id="ipa-dictionary-btn" class="btn-subtle" aria-haspopup="dialog">个人发音词典</button>
+      <button type="button" id="material-open" class="btn-subtle" aria-haspopup="dialog">个人材料库</button>
+      <button type="button" id="material-word" class="btn-ghost" aria-haspopup="dialog" title="选中英文单词后收录，或手动输入">收录生词</button>
+      <button type="button" id="material-sentence" class="btn-ghost" aria-haspopup="dialog" title="收录所选英文，未选中时使用当前英文和译文">收录例句</button>
+      <button type="button" id="material-expression" class="btn-ghost" aria-haspopup="dialog" title="选中英文短语后点击，或手动输入">收录表达</button>
+      <select id="ipa-dialect" aria-label="音标顺序与 Harper 拼写偏好" title="同步修改 Harper 拼写偏好">
+        <option value="us">美式优先</option>
+        <option value="uk">英式优先</option>
+      </select>
+      <label class="checkbox-row" for="ipa-hover"><input type="checkbox" id="ipa-hover" checked>悬停查词</label>
+      <span class="ipa-note">与 Harper 拼写偏好同步</span>
+      <div id="ipa-sentence" hidden></div>
+      <div id="ipa-result" aria-live="polite" hidden></div>
+    </section>
+    <aside id="ipa-card" aria-label="单词发音" hidden></aside>
+
     <!-- Reading Tutor: on-demand grammar breakdown + context-grounded Q&A -->
     <section id="tutor-sheet" class="sheet tutor-sheet" aria-labelledby="tutor-heading">
       <div class="sheet-bar">
         <h2 id="tutor-heading" class="sheet-title">长难句解读 · 追问 AI</h2>
         <div class="sheet-controls">
           <span id="tutor-latency" class="telemetry-pill" aria-live="polite">手动触发</span>
+          <button id="grammar-btn" type="button" class="btn-subtle" aria-controls="grammar-panel">本地结构分析</button>
           <button id="tutor-analyze-btn" type="button" class="btn-brass" title="对当前英文（或英文译文）做语法拆解 (Alt+A)">
-            <span>语法拆解</span>
+            <span>AI 精讲</span>
             <kbd class="kbd-on-brass">Alt+A</kbd>
           </button>
           <button id="tutor-stop-btn" type="button" class="btn-subtle btn-cancel" hidden aria-label="停止当前解读或回答">停止</button>
@@ -271,11 +302,42 @@
       </div>
 
       <div class="tutor-body">
-        <p id="tutor-context" class="tutor-context">上下文：尚未输入原文。翻译后点「语法拆解」，或直接在下方就原文提问。</p>
+        <p id="tutor-context" class="tutor-context">输入英文或翻译中文后，可进行本地结构分析或 AI 精讲。</p>
+        <section id="grammar-panel" class="grammar-panel" aria-label="本地句子结构" hidden>
+          <div class="sheet-controls">
+            <button type="button" id="grammar-core" class="btn-subtle">只看主干</button>
+            <button type="button" id="grammar-next" class="btn-subtle">展开一层</button>
+            <button type="button" id="grammar-all" class="btn-subtle">显示全文</button>
+            <button type="button" id="grammar-save" class="btn-subtle" aria-haspopup="dialog" disabled>加入语法本</button>
+            <button type="button" id="syntax-structure" class="btn-subtle" aria-expanded="false" aria-controls="syntax-panel" disabled>中文结构树</button>
+            <button type="button" id="syntax-toggle" class="btn-subtle" aria-expanded="false" aria-controls="syntax-panel" disabled>成分句法树</button>
+            <span id="grammar-status" role="status"></span>
+          </div>
+          <div id="grammar-text" lang="en"></div>
+          <div id="grammar-legend"></div>
+          <div id="syntax-patterns" aria-label="特殊语法结构" hidden></div>
+          <div id="syntax-explanation" role="status" hidden></div>
+          <section id="clause-panel" aria-label="从句分析" hidden>
+            <div id="clause-list"></div>
+            <div id="clause-card" aria-live="polite" hidden></div>
+          </section>
+          <section id="syntax-panel" aria-label="语法结构树" hidden>
+            <div class="sheet-controls">
+              <select id="syntax-sentence" aria-label="选择分析的句子"></select>
+              <button type="button" class="btn-ghost" id="syntax-clauses" aria-pressed="false">只看从句</button>
+              <button type="button" class="btn-ghost" id="syntax-expand">全部展开</button>
+              <button type="button" class="btn-ghost" id="syntax-clear" disabled>清除高亮</button>
+              <button type="button" class="btn-subtle" id="syntax-save" aria-haspopup="dialog" disabled>收录选中节点</button>
+            </div>
+            <p id="syntax-status" role="status"></p>
+            <div id="syntax-tree"></div>
+          </section>
+        </section>
         <div id="tutor-error" class="error-banner tutor-error" role="alert" hidden></div>
 
         <article id="tutor-analysis-card" class="tutor-analysis" aria-labelledby="tutor-analysis-heading" hidden>
-          <h3 id="tutor-analysis-heading" class="sub-label">语法拆解</h3>
+          <h3 id="tutor-analysis-heading" class="sub-label">AI 语法精讲</h3>
+          <button type="button" id="tutor-save" class="btn-subtle" aria-haspopup="dialog" hidden>精讲加入语法本</button>
           <div id="tutor-analysis" class="tutor-prose md-root" aria-live="polite"></div>
         </article>
 
@@ -368,7 +430,8 @@
           </section>
         </div>
         <div class="learn-actions">
-          <button id="learn-review" class="btn-primary" type="button">查看收藏复习</button>
+          <button id="learn-daily" class="btn-primary" type="button" aria-haspopup="dialog">每日复习</button>
+          <button id="learn-review" class="btn-subtle" type="button">查看收藏复习</button>
           <button id="learn-train" class="btn-subtle" type="button">去跟读</button>
           <span id="learn-saved"></span>
         </div>
@@ -418,6 +481,7 @@
               autocomplete="off"
             >
             <button id="filter-starred-btn" type="button" class="btn-ghost" aria-pressed="false">仅看收藏</button>
+            <button id="final-open" type="button" class="btn-subtle" aria-haspopup="dialog">个人定稿</button>
             <button id="review-start" type="button" class="btn-ghost" aria-haspopup="dialog" disabled
                     title="先收藏记录，再复习当前页的收藏">复习本页收藏</button>
           </div>
@@ -454,6 +518,45 @@
               <input id="set-g2-model" name="gear2_model" type="text" value="gpt-6.2-sol" autocomplete="off">
             </div>
           </div>
+          <fieldset class="fallback-settings">
+            <legend>首选回退 · Antigravity CLI</legend>
+            <label class="checkbox-row" for="agy-enabled">
+              <input id="agy-enabled" type="checkbox">
+              Codex 不可用时使用本机已登录的 Antigravity CLI
+            </label>
+            <p>翻译、精讲和追问会将原文与相关上下文发送给 Google。请先运行 agy 完成登录。</p>
+          </fieldset>
+          <fieldset class="fallback-settings">
+            <legend>备用模型 · OpenAI 兼容接口</legend>
+            <label class="checkbox-row" for="fallback-enabled">
+              <input id="fallback-enabled" type="checkbox">
+              启用的 CLI 均不可用时自动切换
+            </label>
+            <p>启用后，翻译、精讲和追问失败时会将原文、术语提示及相关上下文发给此服务，可能产生费用。</p>
+            <div class="settings-grid">
+              <div class="field-group">
+                <label for="fallback-url">API 地址</label>
+                <input id="fallback-url" type="url" autocomplete="off" placeholder="https://api.example.com/v1">
+              </div>
+              <div class="field-group">
+                <label for="fallback-model">模型名称</label>
+                <input id="fallback-model" type="text" autocomplete="off" placeholder="服务商提供的模型 ID">
+              </div>
+              <div class="field-group">
+                <label for="fallback-key">API Key</label>
+                <input id="fallback-key" type="password" autocomplete="new-password" placeholder="无需鉴权可留空">
+              </div>
+            </div>
+            <p>支持基础地址或完整的 /chat/completions 地址。更换地址后请重新填写 Key。</p>
+            <label class="checkbox-row" id="fallback-clear-row" for="fallback-clear" hidden>
+              <input id="fallback-clear" type="checkbox">清除已保存的 Key
+            </label>
+            <div class="fallback-test-row">
+              <button type="button" class="btn-subtle" id="fallback-test">测试连接</button>
+              <span id="fallback-test-result" role="status" aria-live="polite"></span>
+            </div>
+            <p>用当前填写的配置发送一次简短请求，可能产生少量费用。测试不会保存设置。</p>
+          </fieldset>
           <div class="settings-footer-row">
             <div class="settings-checkboxes">
               <label class="checkbox-row" for="set-auto-copy">
@@ -472,6 +575,29 @@
             </div>
           </div>
         </form>
+        <section class="proof-settings" aria-labelledby="proof-title">
+          <div class="sheet-controls">
+            <h3 id="proof-title">Harper 英文检查</h3>
+            <label class="checkbox-row" for="set-proof">
+              <input id="set-proof" type="checkbox" checked>
+              <span>启用本地检查</span>
+            </label>
+          </div>
+          <p class="telemetry-text">拼写偏好和个人词典会自动保存在此浏览器，修改后立即复查。</p>
+          <div class="sheet-controls">
+            <label for="proof-dialect">拼写偏好</label>
+            <select id="proof-dialect">
+              <option value="us">美式英语 · color</option>
+              <option value="uk">英式英语 · colour</option>
+            </select>
+          </div>
+          <form id="proof-add" class="sheet-controls">
+            <label for="proof-word">个人词典</label>
+            <input id="proof-word" type="text" placeholder="输入英文单词或专有名词" maxlength="100" required autocomplete="off">
+            <button type="submit" class="btn-subtle">添加单词</button>
+          </form>
+          <div id="proof-words" class="sheet-controls" aria-label="已添加的单词"></div>
+        </section>
       </div>
       </div>
     </section>
@@ -481,6 +607,28 @@
       <span id="hotkey-summary">桌面全局热键：Alt+Q 选中即译 · Alt+Shift+Q 输入互译</span>
     </footer>
   </div>
+
+  <dialog id="ipa-dictionary" aria-labelledby="ipa-dictionary-title">
+    <div class="sheet-controls">
+      <h2 id="ipa-dictionary-title">个人发音词典</h2>
+      <button type="button" class="btn-ghost" id="ipa-dictionary-close" aria-label="关闭个人发音词典">×</button>
+    </div>
+    <p class="ipa-note">词条保存在当前浏览器，优先用于单词和整句音标。留空的口音自动补全。朗读仍由语音服务选音。</p>
+    <form id="ipa-edit">
+      <label for="ipa-entry">单词或技术词</label>
+      <input id="ipa-entry" maxlength="100" placeholder="例如 TranslateCraft" autocomplete="off" required>
+      <label for="ipa-us">美式 IPA</label>
+      <input id="ipa-us" maxlength="160" placeholder="例如 /ˈwɔtɚ/" spellcheck="false" autocomplete="off">
+      <label for="ipa-uk">英式 IPA</label>
+      <input id="ipa-uk" maxlength="160" placeholder="例如 /ˈwɔːtə/" spellcheck="false" autocomplete="off">
+      <div class="sheet-controls">
+        <button type="submit" class="btn-primary">保存发音</button>
+        <button type="reset" class="btn-ghost">清空输入</button>
+      </div>
+    </form>
+    <p id="ipa-save-status" role="status"></p>
+    <div id="ipa-entries"></div>
+  </dialog>
 
   <dialog id="review" aria-labelledby="review-title">
     <header class="review-bar">
@@ -501,10 +649,112 @@
       <button id="review-action" type="button" class="btn-primary">显示译文</button>
     </div>
   </dialog>
+  <dialog id="final-dialog" aria-labelledby="final-title">
+    <div class="final-bar">
+      <h2 id="final-title">个人定稿</h2>
+      <button id="final-back" class="btn-ghost" type="button" hidden>全部定稿</button>
+      <button id="final-close" class="btn-ghost" type="button">关闭</button>
+    </div>
+    <div id="final-status" role="status"></div>
+    <section id="daily-panel" hidden>
+      <div class="final-bar">
+        <span id="daily-count" aria-live="polite"></span>
+        <button id="daily-refresh" class="btn-ghost" type="button">刷新队列</button>
+      </div>
+      <div id="daily-empty" hidden></div>
+      <div id="daily-card" hidden>
+        <small id="daily-prompt"></small>
+        <div id="daily-source" dir="auto"></div>
+        <div id="daily-answer" hidden>
+          <div id="daily-text" dir="auto"></div>
+          <div id="daily-ai" class="md-root"></div>
+          <button id="daily-edit" type="button" class="btn-ghost">查看或补充材料</button>
+        </div>
+        <button id="daily-reveal" type="button" class="btn-primary">显示答案</button>
+        <div id="daily-ratings" role="group" aria-label="记忆程度评分" hidden></div>
+      </div>
+    </section>
+    <section id="final-library" hidden>
+      <div id="material-kinds" class="final-bar" role="group" aria-label="材料类型">
+        <button id="material-daily" class="btn-subtle" type="button">每日复习</button>
+        <button type="button" class="btn-subtle" data-kind="word">生词本</button>
+        <button type="button" class="btn-subtle" data-kind="sentence">例句本</button>
+        <button type="button" class="btn-subtle" data-kind="expression">表达库</button>
+        <button type="button" class="btn-subtle" data-kind="grammar">语法本</button>
+        <button type="button" class="btn-subtle" data-kind="mistake">错题本</button>
+        <button type="button" class="btn-subtle" data-kind="final">个人定稿</button>
+        <button type="button" id="material-refresh" class="btn-ghost">刷新列表</button>
+      </div>
+      <form id="material-add" class="final-bar" hidden>
+        <input id="material-key" lang="en" aria-label="英文条目" required autocomplete="off">
+        <button type="submit" class="btn-primary">新建条目</button>
+      </form>
+      <input id="final-query" type="search" maxlength="500" aria-label="检索个人材料" placeholder="搜索原文、生成稿或历次定稿…" autocomplete="off">
+      <div id="final-list"></div>
+      <div class="final-bar">
+        <button id="final-prev" class="btn-ghost" type="button">上一页</button>
+        <span id="final-page"></span>
+        <button id="final-next" class="btn-ghost" type="button">下一页</button>
+      </div>
+    </section>
+    <section id="final-editor" hidden>
+      <div id="final-meta"></div>
+      <div id="final-source" dir="auto"></div>
+      <section id="material-ai" hidden>
+        <strong id="material-ai-title"></strong>
+        <div id="material-ai-body" class="md-root"></div>
+      </section>
+      <div id="material-extract" class="final-bar" hidden>
+        <span class="telemetry-text">选中上方英文后摘录</span>
+        <button type="button" class="btn-subtle" data-extract="word">摘录生词</button>
+        <button type="button" class="btn-subtle" data-extract="expression">摘录表达</button>
+      </div>
+      <label id="final-label" for="final-text">最终译文</label>
+      <textarea id="final-text" rows="5" maxlength="100000" dir="auto"></textarea>
+      <div id="material-correction" class="final-pair" hidden>
+        <div><small>原句</small><div id="mistake-before"></div></div>
+        <div><small>改写后</small><div id="mistake-after"></div></div>
+      </div>
+      <div id="material-fields" hidden>
+        <div id="material-ipa" class="final-pair">
+          <label for="final-us">美式 IPA<input id="final-us" maxlength="500" spellcheck="false"></label>
+          <label for="final-uk">英式 IPA<input id="final-uk" maxlength="500" spellcheck="false"></label>
+        </div>
+        <label for="final-context"><span id="material-context-label">来源例句</span><textarea id="final-context" rows="2" maxlength="10000"></textarea></label>
+        <label for="final-notes">个人笔记<textarea id="final-notes" rows="2" maxlength="10000" placeholder="记录用法、易错点或记忆提示"></textarea></label>
+      </div>
+      <div class="final-bar">
+        <button id="final-save" class="btn-primary" type="button">保存定稿</button>
+        <button id="final-copy" class="btn-subtle" type="button">复制译文</button>
+        <button id="material-speak" class="btn-ghost" type="button" hidden title="使用当前朗读服务和语速">朗读英文</button>
+        <button id="material-collect" class="btn-ghost" type="button">收录为例句</button>
+        <button id="final-export" class="btn-ghost" type="button">导出版本</button>
+        <button id="final-delete" class="btn-ghost" type="button">删除定稿</button>
+      </div>
+      <div id="final-versions">
+      <h3>版本对比</h3>
+      <p class="telemetry-text">选择两个版本查看差异。右侧选中旧版后，可恢复为新版本。</p>
+      <div class="final-pair">
+        <div><select id="final-left" aria-label="对比基准"></select><div id="final-before" dir="auto"></div></div>
+        <div><select id="final-right" aria-label="对比版本"></select><div id="final-after" dir="auto"></div></div>
+      </div>
+      <div class="final-bar">
+        <span id="final-diff-note"></span>
+        <button id="final-restore" type="button" class="btn-subtle" hidden>恢复右侧版本</button>
+      </div>
+      </div>
+    </section>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="/static/markdown.js"></script>
   <script src="/static/stream.js"></script>
   <script src="/static/speech.js"></script>
+  <script src="/static/clauses.js"></script>
+  <script src="/static/syntax.js"></script>
+  <script src="/static/proof.js"></script>
+  <script src="/static/ipa-dictionary.js"></script>
+  <script src="/static/pronunciation.js"></script>
+  <script src="/static/materials.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
