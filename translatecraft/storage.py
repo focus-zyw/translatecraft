@@ -10,7 +10,7 @@ import threading
 import time
 
 from .cache import TranslationResult
-from . import materials, spaced_review
+from . import materials, spaced_review, wordbooks
 
 
 class TranslationStore:
@@ -97,6 +97,7 @@ class TranslationStore:
                 """
             )
             materials.initialize(self._conn)
+            wordbooks.initialize(self._conn)
             self._conn.commit()
 
     def collect_material(self, payload: dict, channel: str) -> bool:
@@ -109,8 +110,10 @@ class TranslationStore:
 
     def material_request(self, data: dict) -> dict:
         with self._lock, self._conn:
-            write = data.get("action") in ("save", "restore", "delete", "rate")
+            write = data.get("action") in ("save", "restore", "delete", "rate", "mastery", "book_save")
             self._conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if data.get("action") in ("wordbooks", "mastery", "book_save"):
+                return wordbooks.exchange(self._conn, data)
             if data.get("action") in ("daily", "rate"):
                 return spaced_review.exchange(self._conn, data)
             return materials.exchange(self._conn, data)

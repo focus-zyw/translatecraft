@@ -431,6 +431,7 @@
         </div>
         <div class="learn-actions">
           <button id="learn-daily" class="btn-primary" type="button" aria-haspopup="dialog">每日复习</button>
+          <button id="learn-books" class="btn-subtle" type="button" aria-haspopup="dialog">词书中心</button>
           <button id="learn-review" class="btn-subtle" type="button">查看收藏复习</button>
           <button id="learn-train" class="btn-subtle" type="button">去跟读</button>
           <span id="learn-saved"></span>
@@ -656,6 +657,29 @@
       <button id="final-close" class="btn-ghost" type="button">关闭</button>
     </div>
     <div id="final-status" role="status"></div>
+    <section id="books-panel" hidden>
+      <div id="books-stats" role="group" aria-label="按词书查看掌握覆盖率"></div>
+      <p class="books-help">覆盖率按手动标记的已掌握词条计算。同一词条在各书同步，全部词汇只计一次。收藏后才加入个人材料库。</p>
+      <div class="final-bar">
+        <input id="books-query" type="search" maxlength="150" placeholder="搜索英文或中文释义" aria-label="搜索词书" autocomplete="off">
+        <select id="books-state" aria-label="掌握状态">
+          <option value="all">全部状态</option><option value="unknown">未掌握</option><option value="known">已掌握</option>
+        </select>
+        <select id="books-order" aria-label="词汇排序">
+          <option value="frequency">高频优先</option><option value="az">字母顺序</option>
+        </select>
+      </div>
+      <div id="books-list" aria-label="词书条目" tabindex="0"></div>
+      <div class="final-bar">
+        <span id="books-page"></span>
+        <button type="button" id="books-prev" class="btn-ghost">上一页</button>
+        <button type="button" id="books-next" class="btn-ghost">下一页</button>
+        <form id="books-jump" class="final-bar">
+          <input type="number" id="books-number" min="1" required aria-label="词书页码">
+          <button class="btn-subtle" type="submit">跳转</button>
+        </form>
+      </div>
+    </section>
     <section id="daily-panel" hidden>
       <div class="final-bar">
         <span id="daily-count" aria-live="polite"></span>
@@ -677,6 +701,7 @@
     <section id="final-library" hidden>
       <div id="material-kinds" class="final-bar" role="group" aria-label="材料类型">
         <button id="material-daily" class="btn-subtle" type="button">每日复习</button>
+        <button id="material-books" class="btn-subtle" type="button">词书中心</button>
         <button type="button" class="btn-subtle" data-kind="word">生词本</button>
         <button type="button" class="btn-subtle" data-kind="sentence">例句本</button>
         <button type="button" class="btn-subtle" data-kind="expression">表达库</button>
@@ -686,6 +711,9 @@
         <button type="button" id="material-refresh" class="btn-ghost">刷新列表</button>
       </div>
       <form id="material-add" class="final-bar" hidden>
+        <select id="material-exam" aria-label="按考试筛选生词" hidden>
+          <option value="">全部考试类别</option>
+        </select>
         <input id="material-key" lang="en" aria-label="英文条目" required autocomplete="off">
         <button type="submit" class="btn-primary">新建条目</button>
       </form>
@@ -700,6 +728,7 @@
     <section id="final-editor" hidden>
       <div id="final-meta"></div>
       <div id="final-source" dir="auto"></div>
+      <div id="material-vocabulary"></div>
       <section id="material-ai" hidden>
         <strong id="material-ai-title"></strong>
         <div id="material-ai-body" class="md-root"></div>

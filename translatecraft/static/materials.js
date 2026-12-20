@@ -3,6 +3,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   const el = name => document.getElementById("final-" + name);
   const dialog = el("dialog"), editor = el("editor"), library = el("library");
   const daily = key => document.getElementById("daily-" + key);
+  const shelf = key => document.getElementById("books-" + key);
   let wakeTimer;
   function leaveDaily() {
     clearTimeout(wakeTimer);
@@ -13,6 +14,9 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   let current, candidate, initial = "", busy = false, page = 0, queryTimer, diffTimer;
   let generation = 0;
   const book = name => document.getElementById("material-" + name);
+  const exam = book("exam");
+  for (const [code, name] of Object.entries(examNames)) exam.add(new Option(name, code));
+  exam.onchange = () => search();
   const books = {
     final: ["个人定稿", "定稿", "最终译文"],
     word: ["生词本", "生词", "中文释义"],
@@ -51,6 +55,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   el("close").onclick = () => { if (canLeave()) dialog.close(); };
   dialog.onclose = () => {
     leaveDaily();
+    shelf("panel").hidden = true;
     generation++;
     clearTimeout(queryTimer);
     clearTimeout(diffTimer);
@@ -69,7 +74,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     if (!dialog.open) dialog.showModal();
     status(write ? "正在写入本机…" : "正在读取材料…");
     busy = write;
-    if (write) editor.inert = daily("panel").inert = true;
+    if (write) editor.inert = daily("panel").inert = shelf("panel").inert = true;
     try {
       const body = JSON.stringify({ ...payload, kind });
       if (new Blob([body]).size > 512000) throw new Error("内容超过本机接口容量，请分段保存。");
@@ -83,8 +88,9 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     } catch (error) {
       if (token === generation) status(error.message, true);
     } finally {
+      if (token === generation && !shelf("panel").hidden) shelf("list").inert = false;
       if (write) {
-        editor.inert = daily("panel").inert = false;
+        editor.inert = daily("panel").inert = shelf("panel").inert = false;
         busy = false;
       }
     }
@@ -96,25 +102,28 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   const origins = channels => channels.map(key => sourceNames[key]).filter(Boolean).join(" / ");
   function search(next = 0) {
     leaveDaily();
+    shelf("panel").hidden = true;
     editor.hidden = el("back").hidden = true;
     library.hidden = false;
     el("title").textContent = "个人材料库";
     const name = books[kind][1];
     book("kinds").querySelectorAll("[data-kind]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.kind === kind)));
     book("add").hidden = isFinal();
+    exam.hidden = kind !== "word";
     book("key").maxLength = kind === "word" ? 200 : 10000;
     book("key").placeholder = study() ? "输入英文原句，回车后补充详情" : "输入英文" + name + "，回车后补充详情";
     el("query").placeholder = isFinal() ? "搜索原文、生成稿或历次定稿…" :
       study() ? "搜索原句、类型、分析、AI 讲解或笔记…" : "搜索" + name + "、释义、例句或笔记…";
     el("list").replaceChildren();
     el("prev").disabled = el("next").disabled = true;
-    request({ action: "search", query: el("query").value, offset: next * 20 }, data => {
+    if (kind === "word") el("query").placeholder = "搜索生词、原形、释义、例句或笔记…";
+    request({ action: "search", query: el("query").value, exam: exam.hidden ? "" : exam.value, offset: next * 20 }, data => {
       page = next;
       el("prev").disabled = !page;
       el("next").disabled = !data.has_more;
       el("page").textContent = "第 " + (page + 1) + " 页";
       status(data.items.length ? "按最近修改排序 · 清理互译记录不会删除个人材料" :
-        el("query").value ? "未找到匹配的" + name : isFinal() ? "还没有定稿。翻译完成后，点击「保存定稿」即可收录。" :
+        el("query").value || (!exam.hidden && exam.value) ? "未找到匹配的" + name : isFinal() ? "还没有定稿。翻译完成后，点击「保存定稿」即可收录。" :
         "还没有" + name + "。可在下方新建，也可从工作台直接收录。");
       for (const item of data.items) {
         const button = document.createElement("button");
@@ -126,7 +135,9 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
         source.textContent = item.source_text;
         const text = document.createElement("strong");
         text.textContent = item.content;
-        button.append(meta, source, text);
+        button.append(meta, source);
+        appendVocabulary(button, item.vocabulary, true);
+        button.append(text);
         button.onclick = () => openEditor({ id: item.id }, null, el("query").value.trim());
         el("list").append(button);
       }
@@ -203,6 +214,107 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     }, !!score);
   }
   book("daily").onclick = document.getElementById("learn-daily").onclick = daily("refresh").onclick = () => reviewDaily();
+  const bookNames = { all: "全部词汇", ...examNames };
+  let selectedBook = "all", bookPage = 1;
+  function wordRow(item) {
+    const row = document.createElement("article");
+    const main = document.createElement("div"), actions = document.createElement("div");
+    const word = document.createElement("strong"), meaning = document.createElement("div");
+    word.lang = "en";
+    word.textContent = item.word;
+    meaning.textContent = item.meaning;
+    main.append(word);
+    appendVocabulary(main, { tags: item.tags, inherited: [], frequency: item.rank ? {
+      word: item.word, source: item.source, rank: item.rank, level: item.source + " #" + item.rank.toLocaleString("en-US")
+    } : null }, true);
+    main.append(meaning);
+    actions.className = "final-bar";
+    function action(label, handler) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn-subtle";
+      button.textContent = label;
+      button.onclick = handler;
+      actions.append(button);
+      return button;
+    }
+    action("朗读", () => speak(item.word));
+    const target = item.kind === "expression" ? "表达库" : "生词本";
+    const save = action((item.saved ? "已加入" : "加入") + target,
+      () => loadBooks(bookPage, { action: "book_save", word: item.word }));
+    save.disabled = item.saved;
+    const mark = action(item.known ? "✓ 已掌握" : "标为掌握",
+      () => loadBooks(bookPage, { action: "mastery", word: item.word, known: !item.known }));
+    mark.setAttribute("aria-pressed", String(item.known));
+    mark.title = item.known ? "取消掌握标记" : "同步标记所有词书中的这个词";
+    row.append(main, actions);
+    return row;
+  }
+  function loadBooks(next = 1, change = null) {
+    if (busy || shelf("panel").hidden) return;
+    const list = shelf("list");
+    const scroll = change ? list.scrollTop : 0;
+    list.inert = true;
+    const payload = { action: "wordbooks", exam: selectedBook, query: shelf("query").value,
+      state: shelf("state").value, order: shelf("order").value, page: next, ...change };
+    request(payload, data => {
+      bookPage = data.page;
+      for (const button of shelf("stats").children) {
+        const code = button.dataset.exam, { known, total } = data.stats[code];
+        const percent = total ? known * 100 / total : 0;
+        button.setAttribute("aria-pressed", String(selectedBook === code));
+        button.querySelector("progress").max = total;
+        button.querySelector("progress").value = known;
+        button.querySelector("small").textContent = known.toLocaleString("en-US") + " / " + total.toLocaleString("en-US");
+        button.querySelector("b").textContent = percent > 0 && percent < .01 ? "<0.01%" :
+          Math.floor(percent * 100) / 100 + "%";
+      }
+      list.replaceChildren(...data.items.map(wordRow));
+      if (!data.count) list.textContent = "没有匹配的词条，试试其他关键词或掌握状态。";
+      list.scrollTop = scroll;
+      shelf("page").textContent = data.count + " 条 · 第 " + data.page + " / " + data.pages + " 页";
+      shelf("number").max = data.pages;
+      shelf("number").value = bookPage;
+      shelf("prev").disabled = bookPage <= 1;
+      shelf("next").disabled = bookPage >= data.pages;
+      status(change ? change.word + (change.action === "book_save" ? " 已收藏" :
+        change.known ? " 已标为掌握" : " 已取消掌握标记") : "ECDICT · " + bookNames[selectedBook] + " · 备考参考词表");
+    }, !!change);
+  }
+  for (const [code, name] of Object.entries(bookNames)) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.exam = code;
+    const meter = document.createElement("progress");
+    meter.setAttribute("aria-label", name + "覆盖率");
+    button.append(name, document.createElement("b"), meter, document.createElement("small"));
+    button.onclick = () => {
+      selectedBook = code;
+      loadBooks();
+    };
+    shelf("stats").append(button);
+  }
+  shelf("query").oninput = () => {
+    shelf("list").inert = true;
+    generation++;
+    clearTimeout(queryTimer);
+    queryTimer = setTimeout(() => loadBooks(), 180);
+  };
+  shelf("state").onchange = shelf("order").onchange = () => loadBooks();
+  shelf("prev").onclick = () => loadBooks(bookPage - 1);
+  shelf("next").onclick = () => loadBooks(bookPage + 1);
+  shelf("jump").onsubmit = event => {
+    event.preventDefault();
+    loadBooks(shelf("number").valueAsNumber);
+  };
+  book("books").onclick = document.getElementById("learn-books").onclick = () => {
+    leaveDaily();
+    editor.hidden = library.hidden = true;
+    el("back").hidden = shelf("panel").hidden = false;
+    el("title").textContent = "词书中心";
+    el("back").textContent = "返回材料库";
+    loadBooks(bookPage);
+  };
   if (location.hash === "#materials") browse("sentence");
   window.addEventListener("focus", () => {
     if (dialog.open && !library.hidden && !busy && !el("query").matches(":focus")) search(page);
@@ -268,7 +380,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
         show(data.material, null, "已收录，已打开原条目。修改后可保存新版本。");
         return;
       }
-      show(data.material || { ...identity, current_version: 0, versions: [] }, proposal);
+      show(data.material || { ...identity, vocabulary: data.vocabulary, current_version: 0, versions: [] }, proposal);
       if (kind === "word" && !data.material && !proposal.us && !proposal.uk) {
         const token = generation;
         status("正在本地查询释义和音标，也可直接填写。");
@@ -310,6 +422,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     el("meta").textContent = isFinal() ? [direction(material), draft.gear + " 档", draft.variant, draft.model].filter(Boolean).join(" · ") :
       [material.topic, version ? "最近修改 · " + date(material.updated_at) : ""].filter(Boolean).join(" · ") || "英文原文";
     el("source").textContent = material.source_text;
+    book("vocabulary").replaceChildren();
+    appendVocabulary(book("vocabulary"), material.vocabulary);
     if (material.origins?.length) el("meta").textContent += " · " + origins(material.origins);
     book("ai").hidden = !study() || !draft.generated;
     book("ai-body").replaceChildren();

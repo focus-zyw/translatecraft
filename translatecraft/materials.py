@@ -69,6 +69,8 @@ _FIELDS = ("context", "notes", "us", "uk")
 
 def initialize(db):
     """Upgrade the former sentence-only unique constraint without renumbering revisions."""
+    db.create_function("word_matches", 2, lambda text, tag: int(tag in ecdict.profile(text).get("tags", [])))
+    db.create_function("word_lemma", 1, lambda text: ecdict.profile(text).get("lemma", ""))
     db.executescript(SCHEMA)
     db.execute("""INSERT OR IGNORE INTO material_origins(material_id,channel)
                   SELECT id,'web' FROM personal_materials m WHERE NOT EXISTS
@@ -144,11 +146,17 @@ def _detail(db, row):
     versions = db.execute(_VERSIONS + " WHERE v.material_id=? ORDER BY v.version DESC",
                           (row["id"],))
     origins = db.execute("SELECT channel FROM material_origins WHERE material_id=? ORDER BY channel", (row["id"],))
-    return {**dict(row), "versions": [dict(v) for v in versions], "origins": [r[0] for r in origins]}
+    result = {**dict(row), "versions": [dict(v) for v in versions], "origins": [r[0] for r in origins]}
+    if row["kind"] == "word":
+        result["vocabulary"] = ecdict.study_word(row["source_text"])
+    return result
 
 
 def _search(db, data, kind):
     q = _text(data, "query", 500, optional=True).strip()
+    exam = data.get("exam", "")
+    if exam != "" and (kind != "word" or exam not in ecdict.EXAMS):
+        raise ValueError("无效的考试类别")
     offset = _number(data, "offset", 0) if "offset" in data else 0
     items = db.execute("""
         SELECT m.id, m.direction, m.updated_at, m.current_version, m.topic,
@@ -156,14 +164,20 @@ def _search(db, data, kind):
                substr(m.source_text,1,160) AS source_text, substr(v.content,1,160) AS content
         FROM personal_materials m JOIN material_versions v
         ON v.material_id=m.id AND v.version=m.current_version
-        WHERE m.kind=? AND (?='' OR instr(lower(m.source_text),lower(?)) OR instr(lower(m.topic),lower(?)) OR
+        WHERE m.kind=? AND (?='' OR word_matches(m.source_text,?))
+          AND (?='' OR instr(lower(m.source_text),lower(?)) OR instr(lower(m.topic),lower(?)) OR
+            (m.kind='word' AND instr(word_lemma(m.source_text),lower(?))) OR
             EXISTS (SELECT 1 FROM material_versions h LEFT JOIN material_details d USING(material_id, version)
                     WHERE h.material_id=m.id AND (instr(lower(h.content),lower(?))
                     OR instr(lower(h.generated),lower(?)) OR instr(lower(d.context),lower(?))
                     OR instr(lower(d.notes),lower(?)) OR instr(d.us,?) OR instr(d.uk,?))))
         ORDER BY m.updated_at DESC, m.id DESC LIMIT 21 OFFSET ?
-    """, (kind, *([q] * 9), offset)).fetchall()
-    return {"items": [dict(row) for row in items[:20]], "has_more": len(items) > 20}
+    """, (kind, exam, exam, *([q] * 10), offset)).fetchall()
+    results = [dict(row) for row in items[:20]]
+    if kind == "word":
+        for item in results:
+            item["vocabulary"] = ecdict.profile(item["source_text"])
+    return {"items": results, "has_more": len(items) > 20}
 
 
 def capture_data(data):
@@ -216,7 +230,10 @@ def exchange(db, data, channel="web"):
         raise ValueError("未知材料操作")
     row = _find(db, data, kind)
     if action == "get":
-        return {"material": _detail(db, row)}
+        result = {"material": _detail(db, row)}
+        if kind == "word" and row is None and "id" not in data:
+            result["vocabulary"] = ecdict.study_word(data["source_text"])
+        return result
     base = _number(data, "base", 0)
     if (row is None and ("id" in data or action != "save" or base)) or (row and row["current_version"] != base):
         raise Conflict("材料已被更新或删除，请复制当前修改后重新打开。")

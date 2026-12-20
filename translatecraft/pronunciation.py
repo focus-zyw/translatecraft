@@ -69,4 +69,6 @@ def lookup(word: str) -> dict:
     word = word.strip().replace("’", "'")
     if len(word) > 100 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(?:['-][A-Za-z0-9]+)*", word):
         raise ValueError("请输入一个英文单词，可含数字、撇号或连字符。")
-    return {"word": word, "readings": cmu_readings(word), "meaning": ecdict.lookup(word)}
+    vocabulary = ecdict.study_word(word)
+    return {"word": word, "readings": cmu_readings(word), "vocabulary": vocabulary,
+            "meaning": ecdict.lookup(word) or vocabulary["lemma_meaning"]}

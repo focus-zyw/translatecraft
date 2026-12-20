@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from tools.check_harper import translation
+from translatecraft import ecdict
 from translatecraft.config import AppConfig
 from translatecraft.engine import TranslationEngine
 from translatecraft.web_server import WorkbenchServer
@@ -148,6 +149,30 @@ def check_books(page):
     page.click("#daily-reveal")
     page.click("#daily-edit")
     expect(page.locator("#final-editor")).to_be_visible()
+    page.click("#final-close")
+    page.reload()
+    page.set_viewport_size({"width": 1200, "height": 960})
+    page.fill("#source-input", "Implemented changes.")
+    page.locator("#source-input").hover(position={"x": 55, "y": 32})
+    expect(page.locator("#ipa-card .word-exam")).to_have_count(5)
+    page.fill("#ipa-word", "implemented")
+    page.press("#ipa-word", "Enter")
+    expect(page.locator("#ipa-result .word-lemma")).to_have_text("原形 implement")
+    expect(page.locator("#ipa-result .word-frequency")).to_contain_text("高频")
+    page.click("#ipa-result .ipa-save-word")
+    expect(page.locator("#material-vocabulary .word-exam")).to_have_count(5)
+    page.fill("#final-notes", "保留词形")
+    page.click("#final-save")
+    expect(page.locator("#final-title")).to_have_text("生词本 · V1")
+    page.click("#final-back")
+    page.select_option("#material-exam", "ky")
+    page.fill("#final-query", "implemented")
+    expect(page.locator("#final-list button")).to_have_count(1)
+    expect(page.locator("#final-list .word-exam")).to_have_count(5)
+    page.click("#final-close")
+    page.click("#ipa-result .ipa-save-base")
+    expect(page.locator("#final-source")).to_have_text("implement")
+    expect(page.locator("#final-text")).to_have_value(ecdict.lookup("implement"))
 
 
 def main():

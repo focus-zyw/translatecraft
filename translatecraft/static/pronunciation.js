@@ -1,5 +1,37 @@
 "use strict";
 
+const examNames = { cet4: "四级", cet6: "六级", ky: "考研", ielts: "雅思", toefl: "托福" };
+
+function appendVocabulary(container, info, compact = false) {
+  if (!info) return;
+  const row = document.createElement("div");
+  row.className = "word-profile";
+  function badge(label, title, type) {
+    const span = document.createElement("span");
+    span.textContent = label;
+    span.title = title;
+    span.className = type;
+    row.append(span);
+  }
+  if (info.lemma) badge("原形 " + info.lemma, "ECDICT 词形关联，具体词义需结合语境", "word-lemma");
+  for (const tag of info.tags || []) {
+    const inherited = info.inherited.includes(tag);
+    badge(examNames[tag], "ECDICT 备考标签 · " + (inherited ? "来自原形 " + info.lemma : "当前词条"), "word-exam");
+  }
+  const freq = info.frequency;
+  if (freq) badge(freq.level + (compact ? "" : " · " + freq.source + " #" + freq.rank.toLocaleString("en-US")),
+    freq.word + " 在 " + freq.source + " 中的排名，数值越小越常用", "word-frequency");
+  if (row.childElementCount) container.append(row);
+  if (!compact && info.lemma_meaning) {
+    const details = document.createElement("details");
+    details.className = "word-base";
+    const summary = document.createElement("summary");
+    summary.textContent = "查看原形释义 · " + info.lemma;
+    details.append(summary, info.lemma_meaning);
+    container.append(details);
+  }
+}
+
 function setupPronunciation(speech, getEnglish, collect) {
   const byId = id => document.getElementById(id);
   const card = byId("ipa-card"), result = byId("ipa-result");
@@ -57,7 +89,7 @@ function setupPronunciation(speech, getEnglish, collect) {
     return contexts.get(text);
   }
 
-  function render(container, { word, readings, meaning }, token, message = "", contextual = false, context = "") {
+  function render(container, { word, readings, meaning, vocabulary }, token, message = "", contextual = false, context = "") {
     const head = document.createElement("div");
     head.className = "sheet-controls";
     const title = document.createElement("strong");
@@ -101,6 +133,19 @@ function setupPronunciation(speech, getEnglish, collect) {
         us: dictionary.resolve(current, "us").ipa || "", uk: dictionary.resolve(current, "uk").ipa || "" });
     };
     head.insertBefore(save, close);
+    appendVocabulary(container, vocabulary);
+    if (vocabulary?.lemma) {
+      const saveBase = document.createElement("button");
+      saveBase.type = "button";
+      saveBase.className = "btn-ghost ipa-save-base";
+      saveBase.textContent = "收录原形 " + vocabulary.lemma;
+      saveBase.onclick = () => {
+        hide();
+        collect("word", vocabulary.lemma, { content: vocabulary.lemma_meaning,
+          context: context || (contextual ? getEnglish() : "") });
+      };
+      head.insertBefore(saveBase, close);
+    }
     if (token?.parts) {
       const split = document.createElement("div");
       split.className = "ipa-parts";
