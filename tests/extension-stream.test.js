@@ -66,7 +66,7 @@ test("a final event without a newline is delivered once", async () => {
 const content = fs.readFileSync(require.resolve("../extension/content.js"), "utf8");
 function page({ fail = "", beforeFlush } = {}) {
   const records = ["Alpha", "Beta", "Alpha"].map((text, i) => ({
-    text, id: String(i), status: "queued",
+    text, id: String(i), status: "queued", direction: "en2zh",
     el: { isConnected: true, setAttribute() {} },
     wrap: { classList: { add() {}, remove() {} }, textContent: "loading" },
   }));
@@ -116,7 +116,7 @@ function page({ fail = "", beforeFlush } = {}) {
       observe(el, options) { this.el = el; this.options = options; watchers.set(el, this); }
       disconnect() { watchers.delete(this.el); }
     },
-    chrome: { runtime: { connect } }, document: {
+    chrome: { runtime: { connect, onMessage: event() } }, getStats() {}, document: {
       createElement(tag) { return {
         nodeType: 1, tagName: tag.toUpperCase(), dataset: {}, setAttribute() {},
         classList: { add() {}, remove() {} }, remove() { this.parentNode = null; },
@@ -129,6 +129,7 @@ function page({ fail = "", beforeFlush } = {}) {
   vm.runInNewContext(content.slice(content.indexOf("  const FORBIDDEN_TAGS"), content.indexOf("  function isElementVisible(")) +
     content.slice(content.indexOf("  function applyElementPresentation("),
     content.indexOf("  function observeElement(")) +
+    content.slice(content.indexOf("  chrome.runtime.onMessage.addListener("), content.indexOf("  // Boot:")) +
     content.slice(content.indexOf("  function translateSingleHoveredBlock("), content.indexOf("  // Hover single-paragraph")) +
     content.slice(content.indexOf("  function stopPageTranslation("), content.indexOf("  let lastTogglePageAt")), ctx);
   beforeFlush?.(records);
@@ -286,4 +287,33 @@ test("explicit hover after Stop translates edited text instead of showing the ol
   assert.equal(sent.length, 2);
   assert.equal(sent[1].items.length, 1);
   assert.equal(sent[1].items[0].text, "Edited phrase");
+});
+
+test("inactive direction change invalidates a pinned batch without translating the page", () => {
+  const { state, ports, ctx, sent, records } = page();
+  ctx.stopPageTranslation();
+  const { el } = records[0];
+  ctx.translateSingleHoveredBlock(el);
+  const old = ports[1];
+  const item = sent[1].items[0];
+  ctx.chrome.runtime.onMessage.fire({ type: "TC_SETTINGS_UPDATED", settings: { direction: "zh2en" } },
+    null, () => {});
+  old.onMessage.fire({ type: "item", item: { id: item.id, translation: "obsolete" } });
+  assert.equal(state.active, false);
+  assert.equal(state.pageMemCache.size, 0);
+  assert.equal(sent.length, 2);
+  ctx.translateSingleHoveredBlock(el);
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].items[0].direction, "zh2en");
+});
+
+test("hover lookup uses the requested direction even when a hidden translation exists", () => {
+  const { state, ports, ctx, sent, records } = page();
+  ports[0].onMessage.fire({ type: "item", item: { id: "0", translation: "old" } });
+  ctx.stopPageTranslation();
+  state.settings.direction = "zh2en";
+  ctx.translateSingleHoveredBlock(records[0].el);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].items[0].direction, "zh2en");
+  assert.equal(state.pageMemCache.has("zh2en::Alpha"), false);
 });

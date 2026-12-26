@@ -1009,11 +1009,12 @@
     updateFloatingPill();
   }
 
-  function ensureRecord(el, text, singlePinned = false) {
+  function ensureRecord(el, text, singlePinned = false, direction = state.resolvedDirection) {
     let id = state.idByElement.get(el);
     if (id && state.elementsById.has(id)) {
       const existing = state.elementsById.get(id);
-      if (currentRecord(existing)) {
+      if (existing.direction !== direction) retireRecord(existing);
+      else if (currentRecord(existing)) {
         if (singlePinned) existing.singlePinned = true;
         return existing;
       }
@@ -1052,7 +1053,7 @@
       wrap,
       status: "idle", // "idle" | "queued" | "loading" | "done" | "error"
       singlePinned,
-      direction: state.resolvedDirection,
+      direction,
     };
     state.idByElement.set(el, id);
     state.elementsById.set(id, rec);
@@ -1351,7 +1352,6 @@
   function observeElement(el, text) {
     if (!shouldTranslateText(text, state.resolvedDirection)) return null;
     const rec = ensureRecord(el, text, false);
-    rec.direction = state.resolvedDirection;
     applyElementPresentation(rec);
     if (rec.status === "done") return rec;
     const memKey = `${rec.direction}::${rec.text}`;
@@ -1563,10 +1563,12 @@
   function translateSingleHoveredBlock(targetEl) {
     const candidate = findHoverCandidate(targetEl);
     if (!candidate) return;
+    const text = extractBlockText(candidate);
+    const direction = state.settings.direction === "auto" ? detectTextDirection(text) : state.settings.direction;
     const existingId = state.idByElement.get(candidate);
     if (existingId && state.elementsById.has(existingId)) {
       const rec = state.elementsById.get(existingId);
-      if (rec.status === "done" && currentRecord(rec)) {
+      if (rec.status === "done" && currentRecord(rec) && rec.direction === direction) {
         const isHidden = candidate.getAttribute("data-tc-mode") === "original";
         if (!isHidden) reader?.stop();
         rec.singlePinned = isHidden;
@@ -1575,13 +1577,8 @@
         return;
       }
     }
-    const text = extractBlockText(candidate);
     if (text.length < 2) return;
-    const rec = ensureRecord(candidate, text, true);
-    rec.direction =
-      state.settings.direction === "auto"
-        ? detectTextDirection(text)
-        : state.settings.direction;
+    const rec = ensureRecord(candidate, text, true, direction);
     applyElementPresentation(rec);
     enqueueRecord(rec, true);
   }
@@ -1675,18 +1672,13 @@
     if (msg.type === "TC_SETTINGS_UPDATED" && msg.settings) {
       const prevDir = state.settings.direction;
       state.settings = { ...state.settings, ...msg.settings };
-      if (state.active && prevDir !== state.settings.direction) {
-        // Direction changed while active: clear cached DOM states & re-translate
+      if (prevDir !== state.settings.direction && (state.active || state.elementsById.size)) {
+        // A pinned paragraph can be streaming even when page translation is off.
+        const restartPage = state.active;
         stopPageTranslation();
-        state.elementsById.forEach((rec) => {
-          if (rec.wrap && rec.wrap.parentNode) rec.wrap.remove();
-          rec.el.removeAttribute("data-tc-translated");
-          rec.el.removeAttribute("data-tc-mode");
-        });
-        state.elementsById.clear();
+        state.elementsById.forEach(retireRecord);
         state.pageMemCache.clear();
-        state.idByElement = new WeakMap();
-        startPageTranslation();
+        if (restartPage) startPageTranslation();
       } else {
         applyPresentationAll();
       }
