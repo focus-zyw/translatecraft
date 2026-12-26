@@ -102,7 +102,10 @@ class Fallback:
                 }.get(response.status, "请检查服务状态")
                 raise RuntimeError(f"备用模型请求失败（HTTP {response.status}），{hint}")
             data = json.loads(response.read(8 * 1024 * 1024))
-            text = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            text = choice["message"]["content"]
+            if choice.get("finish_reason") in ("length", "content_filter", "tool_calls", "function_call"):
+                raise RuntimeError("备用模型未完成翻译，请缩短输入或检查模型设置")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError()
             usage = data.get("usage")

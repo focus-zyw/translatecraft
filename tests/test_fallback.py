@@ -192,3 +192,22 @@ class BackupTests(unittest.TestCase):
                 self.assertNotIn("test-key", str(caught.exception))
                 self.assertEqual(conn.request.call_args.args[1], "/v1/chat/completions")
             self.assertEqual(self.engine.history(), [])
+
+    def test_incomplete_provider_output_is_not_cached_or_recorded(self):
+        from translatecraft.storage import TranslationStore
+        self.engine.store = TranslationStore(self.root / "fixture.db")
+        self.cfg.fallback = Fallback(True, "https://example.invalid/v1", "demo")
+        with patch("translatecraft.fallback.http.client.HTTPSConnection") as transport:
+            response = transport.return_value.getresponse.return_value
+            response.status = 200
+            for reason in ("length", "content_filter", "tool_calls"):
+                response.read.return_value = json.dumps({"choices": [{
+                    "finish_reason": reason, "message": {"content": "partial fixture"}
+                }]}).encode()
+                with self.assertRaises(WorkerStreamError) as caught:
+                    self.engine.translate("Incomplete response.")
+                self.assertIn("未完成", str(caught.exception))
+                self.assertNotIn("partial fixture", str(caught.exception))
+            self.assertEqual(self.engine.history(), [])
+            response.read.return_value = b'{"choices":[{"finish_reason":"stop","message":{"content":"complete"}}]}'
+            self.assertEqual(self.engine.translate("Incomplete response.").translation, "complete")
