@@ -1,4 +1,6 @@
 """Process exit and interleaving probes. See docs/settings-recovery.md."""
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -87,3 +89,61 @@ class SettingsRecoveryTests(unittest.TestCase):
     def test_overlapping_pairs(self):
         """The first writer can replace the second writer's fallback."""
         self.assertIn(self.overlap, (("overlap", "overlap"), ("second", "second")))
+
+
+class SharedConfigTests(unittest.TestCase):
+    """Emulate the fixed-path reader independently of future storage changes."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "shared.json"
+        self.home = self.root / "a"
+        for mocked in (patch.object(Path, "home", side_effect=lambda: self.home),
+                       patch("translatecraft.fallback._protect", side_effect=lambda data, **kw: data)):
+            mocked.start()
+            self.addCleanup(mocked.stop)
+
+    def legacy(self):
+        scope = sha256(str(self.path.resolve()).lower().encode()).hexdigest()[:16]
+        file = self.home / ".translatecraft" / f"fallback-{scope}.bin"
+        return Fallback(**json.loads(file.read_bytes()))
+
+    def load(self):
+        return AppConfig.load(self.path, db_path=False)
+
+    def test_shared_config_keeps_clear_local_to_one_user(self):
+        write_pair(self.path, "first")
+        self.home = self.root / "b"
+        self.assertEqual(self.load().fallback, Fallback())
+        write_pair(self.path, "second")
+        self.home = self.root / "a"
+        cfg = self.load()
+        self.assertEqual(cfg.gear1_model, "second")
+        self.assertEqual(cfg.fallback, self.legacy())
+        self.assertTrue(cfg.fallback.key == "fixture-first")
+        cfg.update_settings(fallback=cfg.fallback.updated({"fallback_clear_key": True}))
+        self.assertFalse(self.legacy().key)
+        self.assertFalse(self.load().fallback.key)
+        self.home = self.root / "b"
+        self.assertTrue(self.legacy().key == "fixture-second")
+        self.assertEqual(self.load().fallback, self.legacy())
+        self.assertNotIn(b"fixture-", self.path.read_bytes())
+
+    def test_switching_endpoint_clears_legacy_key(self):
+        write_pair(self.path, "first")
+        cfg = self.load()
+        cfg.update_settings(fallback=cfg.fallback.updated({"fallback_url": "https://example.invalid"}))
+        self.assertFalse(self.legacy().key)
+        self.assertFalse(self.load().fallback.key)
+
+    @unittest.expectedFailure
+    def test_stale_model_change_must_not_restore_cleared_key(self):
+        """A cached fallback still carries the old key into a model-only update."""
+        write_pair(self.path, "first")
+        stale = self.load()
+        current = self.load()
+        current.update_settings(fallback=current.fallback.updated({"fallback_clear_key": True}))
+        stale.update_settings(fallback=stale.fallback.updated({"fallback_model": "other"}))
+        self.assertFalse(self.legacy().key)
