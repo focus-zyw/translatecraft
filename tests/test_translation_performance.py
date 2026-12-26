@@ -256,3 +256,51 @@ class TranslationPerformanceTests(unittest.TestCase):
                     self.engine.cache.clear()
                     self.assertEqual(self.engine.translate(text, gear=2).variants, valid.variants)
                     self.assertEqual(self.engine.history()[0]["translation"], "A")
+
+    def test_newer_forced_translation_survives_late_results(self):
+        for older in ("shared", "forced", "batch"):
+            with self.subTest(older=older):
+                text = f"Example {older}."
+                started, release = Event(), Event()
+
+                def provider(**kwargs):
+                    if not started.is_set():
+                        started.set()
+                        self.assertTrue(release.wait(4))
+                        return "old", {}, "fixture"
+                    return "fresh", {}, "fixture"
+
+                with patch.object(self.engine, "_run_turn", side_effect=provider) as turn:
+                    if older == "batch":
+                        first = self.pool.submit(self.engine.translate_batch, [{"text": text}], record_history=True)
+                    else:
+                        first = self.pool.submit(self.engine.translate, text, bypass_cache=older == "forced")
+                    try:
+                        self.assertTrue(started.wait(2))
+                        self.assertEqual(self.engine.translate(text, bypass_cache=True).translation, "fresh")
+                    finally:
+                        release.set()
+                    first.result(2)
+                    self.assertEqual(self.engine.history(query=text)[0]["translation"], "fresh")
+                    self.assertEqual(self.engine.translate(text).translation, "fresh")
+                    self.engine.cache.clear()
+                    self.assertEqual(self.engine.translate(text).translation, "fresh")
+                    self.assertEqual(turn.call_count, 2)
+
+    def test_failed_force_does_not_supersede_valid_pending_translation(self):
+        def provider(**kwargs):
+            if self.started.is_set():
+                raise WorkerStreamError("fixture failure")
+            self.started.set()
+            self.assertTrue(self.release.wait(4))
+            return "valid", {}, "fixture"
+
+        with patch.object(self.engine, "_run_turn", side_effect=provider):
+            first = self.start_blocked()
+            try:
+                with self.assertRaises(WorkerStreamError):
+                    self.engine.translate("blocked", bypass_cache=True)
+            finally:
+                self.release.set()
+            self.assertEqual(first.result(2).translation, "valid")
+            self.assertTrue(self.engine.translate("blocked").cached)

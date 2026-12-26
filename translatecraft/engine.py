@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import threading
 import time
+from weakref import WeakValueDictionary
 
 from . import antigravity, ecdict
 from .cache import TranslationCache, TranslationResult
@@ -46,6 +47,15 @@ def _codex_limited(error: WorkerStreamError) -> bool:
         "rate limit", "rate_limit", "usage limit", "usage_limit", "quota exceeded",
         "insufficient_quota", "too many requests", "http 429", "额度已用尽", "请求过于频繁",
     ))
+
+
+class _WriteOrder:
+    """Only overlapping requests for one translation need shared ordering state."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.issued = 0
+        self.last_forced = 0
 
 
 class _PendingTranslation:
@@ -106,6 +116,7 @@ class TranslationEngine:
         self._agy_lock = threading.Lock()
 
         self._state_lock = threading.Lock()
+        self._write_orders = WeakValueDictionary()
         self._pending: dict[tuple[str, int, str, str], _PendingTranslation] = {}
         self._closed = False
         self._warming: list[CodexWorker] = []
@@ -591,6 +602,28 @@ class TranslationEngine:
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
 
+    def _translation_writer(self, text: str, gear: int, direction: str, fingerprint: str, forced: bool):
+        key = self.cache.make_key(text, gear, direction, fingerprint)
+        with self._state_lock:
+            order = self._write_orders.setdefault(key, _WriteOrder())
+            order.issued += 1
+            ticket = order.issued
+
+        def commit(result: TranslationResult, *, cache=False, history=False):
+            with order.lock:
+                if ticket < order.last_forced:
+                    return
+                if cache:
+                    if self.store is not None and not result.cached:
+                        self.store.put_cached(fingerprint, result)
+                    self.cache.put(fingerprint, result)
+                    if forced:
+                        order.last_forced = ticket
+                if history:
+                    self._record_history(result)
+
+        return commit
+
     def translate(
         self,
         text: str,
@@ -610,6 +643,7 @@ class TranslationEngine:
         direction = detect_direction(cleaned, override=direction_override)
         glossary_snap = self._cache_snapshot(gear)
 
+        commit = self._translation_writer(cleaned, gear, direction, glossary_snap.fingerprint, bypass_cache)
         local = self._local_translation(cleaned, direction, glossary_snap) if gear == 1 and not bypass_cache else None
         if local is not None:
             result = local
@@ -618,14 +652,13 @@ class TranslationEngine:
         elif bypass_cache:
             result = self._translate_uncached(cleaned, gear, direction, glossary_snap, on_delta, is_cancelled)
         else:
-            result = self._translate_shared(cleaned, gear, direction, glossary_snap, on_delta, is_cancelled)
-        if record_history:
-            self._record_history(result)
+            result = self._translate_shared(cleaned, gear, direction, glossary_snap, on_delta, is_cancelled, commit)
+        commit(result, cache=bypass_cache, history=record_history)
         return result
 
     def _translate_shared(
         self, text: str, gear: int, direction: str, glossary: GlossarySnapshot,
-        on_delta: DeltaCallback | None, is_cancelled: CancelCheck | None,
+        on_delta: DeltaCallback | None, is_cancelled: CancelCheck | None, commit: Callable,
     ) -> TranslationResult:
         key = self.cache.make_key(text, gear, direction, glossary.fingerprint)
         while True:
@@ -654,8 +687,7 @@ class TranslationEngine:
             result = self.store.get_cached(*key) if self.store is not None else None
             if result is None:
                 result = self._translate_uncached(text, gear, direction, glossary, publish, is_cancelled)
-            else:
-                self.cache.put(glossary.fingerprint, result)
+            commit(result, cache=True)
             return result
         except TurnCancelled:
             raise
@@ -763,9 +795,6 @@ class TranslationEngine:
             )
             self._reset_gear2_idle_timer()
 
-        self.cache.put(glossary_snap.fingerprint, result)
-        if self.store is not None:
-            self.store.put_cached(glossary_snap.fingerprint, result)
         return result
 
     def translate_batch(
@@ -822,9 +851,14 @@ class TranslationEngine:
         for entry in normalized:
             dedup_groups.setdefault((entry["direction"], entry["text"]), []).append(entry)
 
+        writers = {
+            pair: self._translation_writer(pair[1], 1, pair[0], glossary_snap.fingerprint, bypass_cache)
+            for pair in dedup_groups
+        }
+
         def emit_cached(pair: tuple[str, str], hit: TranslationResult) -> None:
             if record_history:
-                self._record_history(hit)
+                writers[pair](hit, history=True)
             _emit_group(dedup_groups.pop(pair), hit.translation, hit.direction, hit.model, True, 0)
 
         if not bypass_cache:
@@ -834,7 +868,7 @@ class TranslationEngine:
                 local = self._local_translation(text, direction, glossary_snap)
                 if local is not None:
                     if record_history:
-                        self._record_history(local)
+                        writers[pair](local, history=True)
                     _emit_group(dedup_groups.pop(pair), local.translation, direction, local.model,
                                 False, local.duration_ms)
                     continue
@@ -846,7 +880,7 @@ class TranslationEngine:
                 for pair in list(dedup_groups):
                     check_cancelled(is_cancelled)
                     if pair in hits:
-                        self.cache.put(glossary_snap.fingerprint, hits[pair])
+                        writers[pair](hits[pair], cache=True)
                         emit_cached(pair, hits[pair])
 
         if not dedup_groups:
@@ -925,11 +959,7 @@ class TranslationEngine:
                     cached=False,
                     is_markdown=False,
                 )
-                self.cache.put(glossary_snap.fingerprint, tr)
-                if self.store is not None:
-                    self.store.put_cached(glossary_snap.fingerprint, tr)
-                if record_history:
-                    self._record_history(tr)
+                writers[(direction, txt)](tr, cache=True, history=record_history)
                 _emit_group(
                     grp,
                     translation=cleaned_out,
@@ -970,11 +1000,7 @@ class TranslationEngine:
                     cached=False,
                     is_markdown=False,
                 )
-                self.cache.put(glossary_snap.fingerprint, tr)
-                if self.store is not None:
-                    self.store.put_cached(glossary_snap.fingerprint, tr)
-                if record_history:
-                    self._record_history(tr)
+                writers[(direction, src_txt)](tr, cache=True, history=record_history)
                 _emit_group(
                     grp,
                     translation=translated_text,
@@ -1018,14 +1044,8 @@ class TranslationEngine:
                     continue
                 if is_cancelled is not None and is_cancelled():
                     break
-                fallback = self.translate(
-                    src_txt,
-                    gear=1,
-                    direction_override=direction,
-                    is_cancelled=is_cancelled,
-                    bypass_cache=True,
-                    record_history=record_history,
-                )
+                fallback = self._translate_uncached(src_txt, 1, direction, glossary_snap, None, is_cancelled)
+                writers[(direction, src_txt)](fallback, cache=True, history=record_history)
                 _emit_group(
                     grp,
                     translation=fallback.translation,
