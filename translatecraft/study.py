@@ -33,20 +33,24 @@ def _identity(body):
 def _write(db, body, today):
     key, mode, lang = _identity(body)
     outcome = body.get("outcome")
-    if outcome in ("started", "skip"):
+    uid = body.get("attempt_id")
+    pending = outcome in ("started", "skip")
+    if not pending and outcome not in (("complete",) if mode == "shadow" else ("known", "retry")):
+        raise ValueError("无效的练习结果")
+    # Older pending notifications omit the ID. Desktop starts share an ID
+    # with the final answer, which must win even if the start arrives last.
+    if not pending or uid is not None:
+        if not isinstance(uid, str) or not re.fullmatch("[0-9a-f]{32}", uid):
+            raise ValueError("无效的提交编号")
+        previous = db.execute("SELECT day,task,mode,lang,outcome FROM study_attempts WHERE uid=?", (uid,)).fetchone()
+        if previous:
+            if previous[1:4] != (key, mode, lang) or (not pending and previous[4] != outcome):
+                raise ValueError("提交编号与练习内容不一致")
+            return {"saved": True, "duplicate": True, "day": previous[0]}
+    if pending:
         db.execute("INSERT OR REPLACE INTO study_pending VALUES (?,?,?,?,?)",
                    (key, mode, lang, today.isoformat(), outcome))
         return {"saved": True}
-    uid = body.get("attempt_id")
-    if not isinstance(uid, str) or not re.fullmatch("[0-9a-f]{32}", uid):
-        raise ValueError("无效的提交编号")
-    if outcome not in (("complete",) if mode == "shadow" else ("known", "retry")):
-        raise ValueError("无效的练习结果")
-    previous = db.execute("SELECT day,task,mode,lang,outcome FROM study_attempts WHERE uid=?", (uid,)).fetchone()
-    if previous:
-        if previous[1:] != (key, mode, lang, outcome):
-            raise ValueError("提交编号与练习内容不一致")
-        return {"saved": True, "duplicate": True, "day": previous[0]}
     db.execute("INSERT INTO study_attempts VALUES (?,?,?,?,?,?)",
                (uid, today.isoformat(), mode, key, lang, outcome))
     db.execute("DELETE FROM study_pending WHERE task=? AND mode=? AND lang=?", (key, mode, lang))

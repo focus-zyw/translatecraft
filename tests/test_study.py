@@ -73,6 +73,33 @@ class StudyTests(TestCase):
             with self.assertRaises(ValueError):
                 self.send(**bad)
 
+    def test_delayed_start_cannot_reopen_completed_attempt(self):
+        item = self.store.material_request(dict(action="save", kind="sentence", source_text="Example",
+                                                content="示例", direction="en2zh", base=0))["material"]
+        self.store.material_request(dict(action="enroll", id=item["id"], base=1, mode="recall"))
+        key = self.today()["tasks"][0]["task"]
+        server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root/"icon.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+
+        def submit(outcome, **fields):
+            data = self.data | dict(task=key, outcome=outcome) | fields
+            req = Request(origin + "/api/learning/attempts", json.dumps(data).encode(),
+                          {"Content-Type": "application/json", "Origin": origin})
+            with urlopen(req, timeout=4) as resp:
+                return json.load(resp)
+
+        submit("started")
+        submit("known")
+        submit("started")
+        self.assertEqual(self.today(1)["tasks"][0]["status"], "later")
+        with self.assertRaises(HTTPError) as conflict:
+            submit("started", lang="en-GB")
+        self.assertEqual(conflict.exception.code, 400)
+        submit("started", attempt_id="c"*32)
+        self.assertEqual(self.today(1)["tasks"][0]["status"], "started")
+        self.assertEqual(learning.summary(self.store)["lifetime"], 1)
+
     def test_material_lifecycle(self):
         save = dict(action="save",kind="sentence",source_text="I can swim.",content="我会游泳",direction="en2zh",base=0)
         item = self.store.material_request(save)["material"]
