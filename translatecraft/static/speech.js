@@ -49,6 +49,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   let practiceWrites = Promise.resolve();
   let resumeAt = 0;
   let resumeKey = "";
+  let resumeSession;
 
   async function materialKey() {
     const a = getText(false), b = getText(true);
@@ -64,20 +65,31 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body), keepalive: true, signal: AbortSignal.timeout(3000),
     });
-    if (!response.ok) throw new Error();
+    if (!response.ok) throw Object.assign(new Error(), { status: response.status });
     return response.json();
   }
 
-  function writePractice(body) {
+  function writePractice(body, plan) {
     ++practiceRevision;
-    practiceWrites = practiceWrites.then(async () => exchange(await body))
-      .catch(() => { progress.textContent = "训练设置或进度未能保存到本机"; });
+    practiceWrites = practiceWrites.then(async () => {
+      if (plan?.blocked) return;
+      const payload = await body;
+      if (plan && payload.progress.done) payload.session = plan.session;
+      const saved = await exchange(payload);
+      if (plan) plan.session = saved.session;
+    }).catch(error => {
+      if (plan) plan.blocked = true;
+      if (!plan || !current?.plan || current.plan === plan) {
+        progress.textContent = error.status === 409 ? "其他窗口已更新进度，本次训练不再保存" :
+          "训练设置或进度未能保存到本机";
+      }
+    });
   }
 
   function checkpoint(plan, done) {
-    if (!plan.key) return;
+    if (!plan.key || plan.blocked) return;
     const item = { order: plan.order, rounds: plan.rounds, done };
-    writePractice(plan.key.then(key => ({ key, progress: item })));
+    writePractice(plan.key.then(key => ({ key, progress: item })), plan);
     progress.textContent = `已练 ${done}/${plan.sides.length * plan.rounds} 项`;
   }
 
@@ -100,6 +112,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       const done = p && p.order === order.value && p.rounds === Number(rounds.value) ? p.done : 0;
       resumeAt = done < total ? done : 0;
       resumeKey = key;
+      resumeSession = data.session;
       resume.hidden = !resumeAt;
       progress.textContent = done ? (done === total ? "上次训练已完成" : `已练 ${done}/${total} 项，继续时从下一项开始`) : "";
       return revision;
@@ -396,7 +409,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
     });
     if (sides.some(side => !side.parts.length)) return status("没有可朗读的正文", true);
     const plan = { sides, order: order.value, rounds: Number(rounds.value), gap: gap.value,
-      key: window.crypto?.subtle ? materialKey() : null };
+      session: offset ? resumeSession : undefined, key: window.crypto?.subtle ? materialKey() : null };
     const side = offset % sides.length;
     current = { ...sides[side], plan, round: Math.floor(offset / sides.length) + 1, side,
       provider: provider.value, abort: new AbortController() };
@@ -406,11 +419,12 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   }
   practice.addEventListener("click", () => train());
   resume.addEventListener("click", async () => {
-    const key = resumeKey, offset = resumeAt;
+    const key = resumeKey, offset = resumeAt, session = resumeSession;
     const previousOrder = order.value, previousRounds = rounds.value;
     const revision = await refreshPractice();
     if (revision !== practiceRevision || !panel.open || current?.plan || !resumeAt) return;
-    if (key !== resumeKey || offset !== resumeAt || previousOrder !== order.value || previousRounds !== rounds.value) {
+    if (session !== resumeSession || key !== resumeKey || offset !== resumeAt ||
+        previousOrder !== order.value || previousRounds !== rounds.value) {
       progress.textContent += " · 进度已更新，请确认后继续";
       return;
     }

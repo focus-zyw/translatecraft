@@ -230,3 +230,35 @@ test("resume waits for saved progress and writes only after finishing the next s
   await tick();
   assert.deepEqual(writes, [2]);
 });
+
+test("active practice uses the acknowledged session and stops writing after conflict", async () => {
+  const writes = [];
+  let acknowledge;
+  const { el, requests, played, player } = fixture("Hello", undefined, async body => {
+    writes.push(body);
+    if (body.progress.done === 0) {
+      await new Promise(resolve => { acknowledge = resolve; });
+      return { ok: true, json: () => ({ session: "first" }) };
+    }
+    return { ok: false, status: 409 };
+  });
+  el("practice-order").value = "both";
+  el("practice-rounds").value = "2";
+  el("practice-gap").value = "0";
+  el("practice-start").click();
+  requests[0].finish();
+  await tick();
+  played[0].onended();
+  await tick();
+  assert.equal(writes.length, 1);
+  acknowledge();
+  await tick();
+  assert.equal(writes[1].session, "first");
+  requests[1].finish();
+  await tick();
+  played[1].onended();
+  await tick();
+  assert.equal(writes.length, 2);
+  assert.match(el("practice-saved").textContent, /其他窗口/);
+  player.stop();
+});
