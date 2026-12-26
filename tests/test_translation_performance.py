@@ -241,3 +241,18 @@ class TranslationPerformanceTests(unittest.TestCase):
         self.assertEqual([r["translation"] for r in result], ["甲", "乙"])
         self.assertEqual([r["model"] for r in emitted], ["API · fixture"] * 2)
         self.assertEqual(self.engine.translate("First.").translation, "甲")
+
+    def test_malformed_polish_cannot_replace_valid_versions(self):
+        text = "Polish this."
+        with patch.object(self.engine, "_run_turn") as turn:
+            turn.return_value = ("[1|First]\nA\n[2|Second]\nB\n[3|Third]\nC", {}, "fixture")
+            valid = self.engine.translate(text, gear=2)
+            for raw in ("", "[Note|Summary]\nOnly a note", "[1|First]\n[2|Second]\nB",
+                        "[1|First]\nA\n[1|Duplicate]\nB"):
+                with self.subTest(raw=raw):
+                    turn.return_value = (raw, {}, "fixture")
+                    with self.assertRaisesRegex(WorkerStreamError, "精修"):
+                        self.engine.translate(text, gear=2, bypass_cache=True)
+                    self.engine.cache.clear()
+                    self.assertEqual(self.engine.translate(text, gear=2).variants, valid.variants)
+                    self.assertEqual(self.engine.history()[0]["translation"], "A")

@@ -743,7 +743,10 @@ class TranslationEngine:
                 }
                 for v in parsed["variants"]
             )
-            first_text = variants[0]["text"] if variants else restored_raw
+            if (not variants or any(not v["text"].strip() for v in variants)
+                    or len({v["index"] for v in variants}) != len(variants)):
+                raise WorkerStreamError("精修结果缺少译文或版本编号重复，请重试。")
+            first_text = variants[0]["text"]
             result = TranslationResult(
                 source_text=cleaned,
                 direction=direction,
