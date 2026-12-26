@@ -173,6 +173,23 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(self.cfg.gear1_model, "new")
             self.assertEqual(AppConfig.load(self.cfg.config_path, db_path=False).fallback.model, "demo")
 
+    @patch("translatecraft.web_server.is_launch_at_startup_enabled", return_value=False)
+    def test_web_save_preserves_external_config_edits(self, startup):
+        self.cfg.update_settings(gear1_model="old")
+        server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root / "icon.ico")
+        url = server.start()
+        self.addCleanup(server.stop)
+        path = self.cfg.config_path
+        external = json.loads(path.read_text(encoding="utf-8"))
+        external.update(cache_size=512, web_port=19876, gear1_effort="medium")
+        path.write_text(json.dumps(external), encoding="utf-8")
+        req = Request(url + "/api/settings", b'{"gear1_model":"new"}',
+                      {"Origin": url, "Content-Type": "application/json"})
+        with urlopen(req, timeout=4) as resp:
+            self.assertTrue(json.load(resp)["ok"])
+        external["gear1_model"] = "new"
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), external)
+
     def test_settings_roundtrip(self):
         server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root / "icon.ico")
         url = server.start()

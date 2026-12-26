@@ -150,21 +150,19 @@ class AppConfig:
             previous = None
         existing = dict(previous or {})
         existing.pop("agy_path", None)
+        # The workbench cannot edit these fields. Keep changes made on disk
+        # since startup, while still seeding defaults for a new config.
+        for name in ("codex_path", "gear1_effort", "gear2_effort", "max_turns_before_rotate",
+                     "gear2_idle_seconds", "cache_size", "web_port"):
+            existing.setdefault(name, getattr(self, name))
         existing.update(
             {
-                "codex_path": self.codex_path,
                 "antigravity_enabled": self.antigravity_enabled,
                 "hotkey_selection": self.hotkey_selection,
                 "hotkey_input": self.hotkey_input,
                 "gear1_model": self.gear1_model,
-                "gear1_effort": self.gear1_effort,
                 "gear2_model": self.gear2_model,
-                "gear2_effort": self.gear2_effort,
-                "max_turns_before_rotate": self.max_turns_before_rotate,
-                "gear2_idle_seconds": self.gear2_idle_seconds,
-                "cache_size": self.cache_size,
                 "auto_copy_gear1": self.auto_copy_gear1,
-                "web_port": self.web_port,
             }
         )
         existing.update(changes)
