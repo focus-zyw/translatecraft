@@ -389,6 +389,7 @@ class TranslationStore:
             pending = grade == "pending"
             seen.add(key)
         with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
             previous = dict(self._conn.execute("SELECT record_id,grade FROM review_round"))
             self._conn.execute("DELETE FROM review_round")
             self._conn.executemany("""

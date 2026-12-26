@@ -79,3 +79,38 @@ class LearningTests(unittest.TestCase):
                 self.store.save_review(cards)  # A stale window submits the removed card.
                 self.assertEqual(self.store.load_review(), [])
                 self.assertEqual(self.store.list_records(starred_only=True)[0]["id"], ids[0])
+
+    def test_concurrent_grades_count_once_across_connections(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        other = TranslationStore(self.store.db_path)
+        self.addCleanup(other.close)
+        key = self.store.record(TranslationResult("sample", "en2zh", 1, "demo", "", "例"))
+        self.store.set_starred(key, True)
+        self.store.save_review([dict(id=key, grade="pending")])
+        cards = [dict(id=key, grade="known")]
+        paused, competing, release = Event(), Event(), Event()
+
+        def pause_before_delete(sql):
+            if sql == "DELETE FROM review_round" and not paused.is_set():
+                paused.set()
+                release.wait(5)
+
+        def observe_writer(sql):
+            if sql in ("BEGIN IMMEDIATE", "DELETE FROM review_round"):
+                competing.set()
+
+        self.store._conn.set_trace_callback(pause_before_delete)
+        other._conn.set_trace_callback(observe_writer)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.store.save_review, cards)
+            try:
+                self.assertTrue(paused.wait(3))
+                second = pool.submit(other.save_review, cards)
+                self.assertTrue(competing.wait(3))
+            finally:
+                release.set()
+            first.result()
+            second.result()
+        self.assertEqual(learning.summary(self.store)["lifetime"], 1)
