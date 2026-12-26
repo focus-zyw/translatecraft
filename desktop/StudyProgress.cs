@@ -53,7 +53,8 @@ internal sealed partial class PronunciationLab
     internal string Profile()
     {
         var rows = training.Items.Where(t => t.Lang == Lang).ToList();
-        var weak = string.Join("   ", training.Weak(Lang).Take(4).Select(w => $"/{w.Sound}/ {w.Score:F0}"));
+        var weak = string.Join("   ", training.Weak(Lang, coach.Config.LowScoreThreshold).Take(4)
+            .Select(w => $"/{bank.Phonemes.Resolve(w.Sound, Lang).Entry?.TeachingIpa ?? w.Sound}/ {w.Score:F0}"));
         var recent = rows.Where(t => t.Total != null).Take(5).ToArray();
         string score = recent.Length > 0 ? $"近 {recent.Length} 次均分 {recent.Average(x => x.Total):F1}" : "暂无评分";
         return $"{Lang}    {score}    盲听待重练 {ErrorCount} 组    " + (weak == "" ? "暂无薄弱音素" : "重点练习  " + weak);

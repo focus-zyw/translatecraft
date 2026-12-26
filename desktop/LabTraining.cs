@@ -22,6 +22,7 @@ internal sealed partial class PronunciationLab
         var previous = training.Matches(text, lang).FirstOrDefault();
         training.Add(take);
         graded = true;
+        RenderOriginBar();
         string summary = ProgressLabel(take, previous);
         report.Children.Add(Split(Text($"同一练习   ·   第 {training.Matches(text, lang).Count()} 次    {summary}    {training.Error}", 14, "Accent"),
             Btn("查看档案", ShowTraining), new Thickness(0, 6, 0, 6)));
@@ -60,11 +61,12 @@ internal sealed partial class PronunciationLab
         var footer = Text(training.Error ?? "仅在本机保留最近 500 次跟读的文本和分数。切换朗读口音可查看另一份记录。", 13, "Muted");
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
         root.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        body.Children.Add(Text("薄弱音素   ·   最近最多 5 次出现的平均分低于 80，点击练习例词", 14, "Muted"));
+        body.Children.Add(Text($"薄弱音素   ·   最近最多 5 次出现的平均分低于 {coach.Config.LowScoreThreshold:0.#}，点击练习例词", 14, "Muted"));
         var weak = new WrapPanel { Margin = new Thickness(0, 10, 0, 16) };
-        foreach (var grade in training.Weak(Lang))
+        foreach (var grade in training.Weak(Lang, coach.Config.LowScoreThreshold))
         {
-            var btn = Btn($"/{grade.Sound}/  {Mark(grade.Score)}   {grade.Word}", () => Practice(grade.Word));
+            string ipa = bank.Phonemes.Resolve(grade.Sound, Lang).Entry?.TeachingIpa ?? grade.Sound;
+            var btn = Btn($"/{ipa}/  {Mark(grade.Score)}   {grade.Word}", () => Practice(grade.Word));
             btn.ToolTip = Tip(grade.Sound, Lang); weak.Children.Add(btn);
         }
         if (weak.Children.Count == 0) weak.Children.Add(Text("暂无待加强音素", 15, "Pitch"));

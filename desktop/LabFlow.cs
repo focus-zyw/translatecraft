@@ -361,6 +361,25 @@ internal sealed partial class PronunciationLab
             listenItem.Click += (_, _) => Listen(word);
             ctx.Items.Add(setFocusItem);
             ctx.Items.Add(listenItem);
+            if (!string.IsNullOrWhiteSpace(ipa))
+            {
+                var unitIds = PhonemeCatalog.Default.TokenizeIpa(ipa)
+                    .Select(u => PhonemeCatalog.Default.Resolve(u, Lang).Entry)
+                    .Where(e => e != null)
+                    .DistinctBy(e => e!.Id)
+                    .ToList();
+                if (unitIds.Count > 0)
+                {
+                    ctx.Items.Add(new Separator());
+                    foreach (var ph in unitIds)
+                    {
+                        var targetId = ph!.Id;
+                        var phItem = new MenuItem { Header = $"音素回练 /{ph.TeachingIpa}/（原理 → 辨音 → 回原句）" };
+                        phItem.Click += (_, _) => StartSoundLoop(word, targetId);
+                        ctx.Items.Add(phItem);
+                    }
+                }
+            }
             button.ContextMenu = ctx;
             var readings = string.Join(" / ", item["readings"]!.AsArray());
             button.ToolTip = (focusPickMode ? "点击设为信息焦点 · " : "点击单独朗读 · 右键可设焦点 · ") + (readings.Length > 0 ? "词典读音 " + readings : "未收录词");

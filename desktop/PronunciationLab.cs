@@ -13,18 +13,32 @@ public partial class Shell
     PronunciationLab? lab;
     internal void StopLab() => lab?.Stop();
     internal void RefreshLab() => lab?.Refresh();
-    void ShowLab(bool open, string? lesson = null)
+    int savedCaret, savedSelStart, savedSelLen;
+    bool savedSourceEditor;
+    void ShowLab(bool open, string? lesson = null, int? materialId = null, string? materialKind = null, int? materialVersion = null)
     {
         if (hud || (LabHost.Visibility == Visibility.Visible) == open) return;
         if (open && !Api.Ready) { Report("请等待本机服务连接后再试"); return; }
         if (open)
         {
+            var editor = EnglishSource ? Source : Target;
+            savedSourceEditor = EnglishSource;
+            savedCaret = editor.CaretIndex;
+            savedSelStart = editor.SelectionStart;
+            savedSelLen = editor.SelectionLength;
             var text = SelectedEnglish.Length > 0 ? SelectedEnglish : English;
             lab ??= new PronunciationLab(Api, Report);
             LabHost.Content = lab;
-            lab.Enter(lesson ?? text, lesson == null && SelectedEnglish.Length == 0 ? Chinese : "");
+            lab.Enter(lesson ?? text, lesson == null && SelectedEnglish.Length == 0 ? Chinese : "",
+                materialId, materialKind, materialVersion, savedCaret, savedSelStart, savedSelLen);
         }
-        else lab?.Leave();
+        else
+        {
+            lab?.Leave();
+            var editor = savedSourceEditor ? Source : Target;
+            if (savedSelStart >= 0 && savedSelStart + savedSelLen <= editor.Text.Length)
+                editor.Select(savedSelStart, savedSelLen);
+        }
         Page.Visibility = Header.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         LabHost.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         foreach (var button in Nav.Children.OfType<Button>())
@@ -58,6 +72,11 @@ internal sealed partial class PronunciationLab : UserControl
     readonly TextBlock title = Text("", 14);
     readonly StackPanel recordingBar = Row();
     readonly StackPanel tabs = Row();
+    readonly StackPanel originHost = new();
+    OriginSession? originSession;
+    int? currentMaterialId, currentMaterialVersion;
+    string? currentMaterialKind;
+    int currentCaret, currentSelStart, currentSelLen;
     int language, speed = 1;
     CancellationTokenSource? operation;
     Clip? recording, reference;
@@ -98,6 +117,9 @@ internal sealed partial class PronunciationLab : UserControl
         var menu = Split(tabs, settings, new Thickness(40, 8, 40, 8));
         DockPanel.SetDock(menu, Dock.Top); layout.Children.Add(menu);
         var rule = Rule(); DockPanel.SetDock(rule, Dock.Top); layout.Children.Add(rule);
+        originHost.Margin = new Thickness(40, 8, 40, 0);
+        originHost.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(originHost, Dock.Top); layout.Children.Add(originHost);
         page.Margin = new Thickness(40, 12, 40, 16);
         scroll = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         layout.Children.Add(scroll);
@@ -164,9 +186,15 @@ internal sealed partial class PronunciationLab : UserControl
         return b;
     }
     void Tell(string s) { note.Text = s; status(principles ? "发音原理   ·   " + Symbol(soundIndex) : pairs ? (quiz ? $"本次{PairQuizState.ModeLabelZh(PairQuizState.ModeKey(quizState.Mode))}   {correct} / {attempts} 正确" : $"易混音辨析   ·   {CurrentGroupIndex + 1} / {FilteredGroups.Count}") : $"自然语流   ·   {sentence + 1} / {Total}"); }
-    internal void Enter(string text, string translation)
+    internal void Enter(string text, string translation, int? materialId = null, string? materialKind = null, int? materialVersion = null, int caret = 0, int selStart = 0, int selLen = 0)
     {
         var input = text.Trim();
+        currentMaterialId = materialId;
+        currentMaterialKind = materialKind;
+        currentMaterialVersion = materialVersion;
+        currentCaret = caret;
+        currentSelStart = selStart;
+        currentSelLen = selLen;
         if (input != lastInput || translation != lastTranslation)
         {
             lastInput = input; lastTranslation = translation;
@@ -179,6 +207,136 @@ internal sealed partial class PronunciationLab : UserControl
         }
         principles = pairs = false;
         Reload();
+    }
+    internal void SetAccent(string accent)
+    {
+        int next = accent == "en-GB" ? 1 : 0;
+        if (language != next) { language = next; }
+    }
+    internal void StartSoundLoop(string focusWord, string soundId, string? explicitSentence = null)
+    {
+        var sent = explicitSentence ?? Current.Text;
+        var trans = explicitSentence == null ? Current.Translation : "";
+        var soundEntry = PhonemeCatalog.Default.FindById(soundId);
+        var baseline = training.Matches(sent, Lang).FirstOrDefault()?.Total;
+        originSession = new OriginSession(
+            sent, trans, Lang,
+            currentCaret, currentSelStart, currentSelLen,
+            focusWord, soundId, soundEntry?.TeachingIpa ?? soundId,
+            currentMaterialId, currentMaterialKind, currentMaterialVersion,
+            baseline, false);
+        Stop();
+        principles = true; pairs = false;
+        SwitchSoundById(soundId);
+        Reload();
+    }
+    internal void JumpLoopToContrast()
+    {
+        if (originSession == null || string.IsNullOrEmpty(originSession.TargetSoundId)) return;
+        var exact = bank.FindPairForSoundAndWord(originSession.TargetSoundId, originSession.FocusWord ?? "", Lang);
+        if (exact != null)
+        {
+            OpenContrastPair(exact.Group.Id, exact.Pair.Id, exact.Side);
+            return;
+        }
+        var linked = bank.GroupsForSound(originSession.TargetSoundId).FirstOrDefault();
+        if (linked != null)
+        {
+            OpenContrastGroup(linked.Group.Id, linked.Side);
+            return;
+        }
+        Tell($"/{originSession.TargetSoundIpa}/ 暂无直接对照词对，请回到原句或听示范跟读");
+    }
+    internal async void ReturnToOriginSentence()
+    {
+        if (originSession == null) return;
+        var orig = originSession with { ReturnedFromDrill = true };
+        originSession = orig;
+        SetAccent(orig.Accent);
+        string? materialNotice = null;
+        if (orig.MaterialId.HasValue && !string.IsNullOrEmpty(orig.MaterialKind))
+        {
+            try
+            {
+                var resp = await api.Request("/api/materials", new { action = "get", kind = orig.MaterialKind, id = orig.MaterialId.Value });
+                var check = LabCoach.CheckMaterialStatus(orig, resp["material"]);
+                if (check.Status == MaterialSyncStatus.Deleted)
+                {
+                    originSession = null;
+                    RenderOriginBar();
+                    Tell(check.MessageZh!);
+                    return;
+                }
+                if (check.Status == MaterialSyncStatus.Updated)
+                    materialNotice = check.MessageZh;
+            }
+            catch (Exception) { /* Offline / transient read error: preserve in-session origin text */ }
+        }
+        Enter(orig.Sentence, orig.Translation, orig.MaterialId, orig.MaterialKind, orig.MaterialVersion,
+            orig.CaretIndex, orig.SelectionStart, orig.SelectionLength);
+        if (materialNotice != null) Tell(materialNotice);
+    }
+    internal void OpenListeningRecommendation(ListeningRecommendation rec)
+    {
+        SetAccent(rec.Accent);
+        reviewing = false; retry.Clear();
+        principles = false; pairs = true;
+        currentGroupId = rec.Group.Id;
+        currentPairId = rec.RecommendedPairId;
+        EnsureValidPairSelection();
+        var mode = PairQuizState.ParseMode(rec.Mode);
+        if (mode is PairMode.Compare or PairMode.DualSpeak) mode = PairMode.Blind;
+        Reload();
+        StartQuestionInMode(mode, advancePair: false);
+    }
+    internal void OpenDualChallenge()
+    {
+        principles = false; pairs = true;
+        Reload();
+        SwitchPairMode(PairMode.DualSpeak);
+    }
+    void RenderOriginBar()
+    {
+        originHost.Children.Clear();
+        if (originSession == null)
+        {
+            originHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        originHost.Visibility = Visibility.Visible;
+        var orig = originSession;
+        string snippet = orig.Sentence.Length > 48 ? orig.Sentence[..48] + "…" : orig.Sentence;
+        var latest = training.Matches(orig.Sentence, Lang).FirstOrDefault();
+        string delta = orig.ReturnedFromDrill
+            ? (orig.BaselineScore.HasValue && latest?.Total != null
+                ? $" · 前后对照 {orig.BaselineScore.Value:0.#} → {latest.Total.Value:0.#} ({latest.Total.Value - orig.BaselineScore.Value:+0.#;-0.#;持平})"
+                : " · 已回到原句，可跟读或对比回放")
+            : "";
+        var info = Text($"原句回练：「{snippet}」  ·  目标音 /{orig.TargetSoundIpa}/ ({orig.FocusWord}){delta}", 13, "Ink");
+        var actions = Row();
+        void StepBtn(string label, bool active, Action go)
+        {
+            var b = Tab(label, active, go);
+            b.FontSize = 12; b.Padding = new Thickness(9, 4, 9, 4);
+            actions.Children.Add(b);
+        }
+        StepBtn("① 发音原理", principles, () => { Stop(); principles = true; pairs = false; if (orig.TargetSoundId != null) SwitchSoundById(orig.TargetSoundId); Reload(); });
+        StepBtn("② 对比辨音", pairs, JumpLoopToContrast);
+        StepBtn("③ 回原句跟读", !principles && !pairs, ReturnToOriginSentence);
+        var close = Btn("×", () => { originSession = null; RenderOriginBar(); });
+        close.FontSize = 13; close.Padding = new Thickness(7, 3, 7, 3);
+        close.ToolTip = "结束本次原句回练";
+        actions.Children.Add(close);
+        var box = new Border
+        {
+            Child = Split(info, actions, new Thickness(0)),
+            Padding = new Thickness(12, 6, 10, 6),
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1)
+        };
+        box.SetResourceReference(Border.BackgroundProperty, "Tint");
+        box.SetResourceReference(Border.BorderBrushProperty, "Line");
+        originHost.Children.Add(box);
     }
     internal void Leave()
     {
@@ -213,6 +371,7 @@ internal sealed partial class PronunciationLab : UserControl
         tabs.Children.Add(Tab("自然语流", !pairs && !principles, () => SelectMode(false)));
         tabs.Children.Add(Tab("易混音辨析", pairs, () => SelectMode(true)));
         tabs.Children.Add(Tab("发音原理", principles, () => { if (!principles) { Stop(); principles = true; pairs = false; quizState.ResetToCompare(0); reviewing = false; retry.Clear(); Reload(); } }));
+        RenderOriginBar();
         if (principles) { title.Text = "发音原理"; BuildMap(); return; }
         title.Text = pairs ? "易混音辨析" : "自然语流";
         if (pairs) BuildPairs(); else LoadFlow();

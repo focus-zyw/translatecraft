@@ -32,6 +32,9 @@ internal static class LabUnitTests
         Run("GroupFilterSearchAndMultiGroupSoundLinks", TestGroupFilterAndSoundLinks);
         Run("FullBatchCCoverageAndSpecialDrills", TestBatchCCoverageAndSpecialDrills);
         Run("LongTextSegmentationPreservesOffsets", TestLongTextSegmentation);
+        Run("CoachListeningThresholdAndConfusionDirection", TestCoachListeningDiagnosis);
+        Run("CoachSpeakingThresholdNoZeroFillAndOffline", TestCoachSpeakingDiagnosis);
+        Run("CoachDeferSkipAndMaterialSyncCheck", TestCoachDeferAndMaterialSync);
 
         results.Add($"ALL {results.Count} C# LAB UNIT TESTS PASSED");
         var text = string.Join(Environment.NewLine, results);
@@ -440,6 +443,115 @@ internal static class LabUnitTests
         }
         // Ensure final word "release." was NOT silently truncated!
         Assert(segs[^1].Text.Contains("release."), "Tail of long text was silently truncated");
+    }
+
+    static void TestCoachListeningDiagnosis()
+    {
+        var bank = ContrastBank.Default;
+        var now = DateTimeOffset.Now;
+        var coach = new LabCoach("", new CoachConfig());
+        var g = bank.FindGroup("vowel-kit-fleece")!;
+        var p = g.Pairs;
+
+        // 5 items (< 6 threshold) -> MUST report insufficient sample, 0 recommendations!
+        var five = new List<PairAttempt>();
+        for (int i = 0; i < 5; i++)
+            five.Add(new PairAttempt(now.AddDays(-1).AddMinutes(i), p[i].Words[0].Text, p[i].Words[1].Text, 1, 0, p[i].Id, g.Id, "blind", "en-US"));
+        var diag5 = coach.AnalyzeListening(five, bank, "en-US", now);
+        Assert(diag5.Recommendations.Count == 0 && diag5.StatusNoteZh.Contains("样本不足"), "5 items must not output diagnosis");
+
+        // 6 distinct items, 4 wrong on first attempt (all heard side 1 /iː/, chose side 0 /ɪ/), PLUS retries that succeed later!
+        var six = new List<PairAttempt>(five);
+        six.Add(new PairAttempt(now.AddDays(-1).AddMinutes(10), p[5].Words[0].Text, p[5].Words[1].Text, 0, 0, p[5].Id, g.Id, "blind", "en-US"));
+        // Later retries on same items must NOT erase first-attempt errors!
+        for (int i = 0; i < 5; i++)
+            six.Add(new PairAttempt(now.AddHours(-2).AddMinutes(i), p[i].Words[0].Text, p[i].Words[1].Text, 1, 1, p[i].Id, g.Id, "blind", "en-US"));
+        // Add 1 legacy unknown-lang entry and 1 en-GB entry and 1 stale 20-day-old entry — all isolated!
+        six.Add(new PairAttempt(now.AddDays(-2), p[0].Words[0].Text, p[0].Words[1].Text, 0, 1));
+        six.Add(new PairAttempt(now.AddDays(-2), p[0].Words[0].Text, p[0].Words[1].Text, 0, 1, p[0].Id, g.Id, "blind", "en-GB"));
+        six.Add(new PairAttempt(now.AddDays(-20), p[6].Words[0].Text, p[6].Words[1].Text, 0, 1, p[6].Id, g.Id, "blind", "en-US"));
+
+        var diag6 = coach.AnalyzeListening(six, bank, "en-US", now);
+        Assert(diag6.Recommendations.Count == 1, $"Expected 1 recommendation, got {diag6.Recommendations.Count}");
+        Assert(diag6.LegacyUnknownAccentCount == 1, "Legacy unknown-lang entry should be counted separately");
+        var rec = diag6.Recommendations[0];
+        Assert(rec.DistinctItems == 6 && rec.FirstAttemptErrors == 5 && rec.Side1As0Errors == 5 && rec.Side0As1Errors == 0,
+            "First-attempt confusion counts incorrect");
+        Assert(rec.DirectionZh.Contains("/iː/") && rec.DirectionZh.Contains("/ɪ/"), "Confusion direction missing");
+
+        // en-GB must NOT inherit en-US diagnosis
+        var diagGb = coach.AnalyzeListening(six, bank, "en-GB", now);
+        Assert(diagGb.Recommendations.Count == 0, "en-GB leaked en-US listening recommendation");
+    }
+
+    static void TestCoachSpeakingDiagnosis()
+    {
+        var bank = ContrastBank.Default;
+        var now = DateTimeOffset.Now;
+        var coach = new LabCoach("", new CoachConfig());
+
+        // Offline user with 0 cloud scores -> clean offline status, no diagnosis
+        var emptyDiag = coach.AnalyzeSpeaking([], bank, "en-US", now);
+        Assert(!emptyDiag.HasAnyCloudScores && emptyDiag.Recommendations.Count == 0 && emptyDiag.StatusNoteZh.Contains("离线"),
+            "Empty speaking profile should show offline mode");
+
+        // 3 recordings on ONLY 1 word ("leave") -> < 2 distinct words -> insufficient sample!
+        var singleWord = new List<Take>
+        {
+            new(now.AddDays(-3), "I need to leave early.", "en-US", 72, 70, 80, 100, [new("leave", "i", 62)]),
+            new(now.AddDays(-2), "leave", "en-US", 70, 68, 80, 100, [new("leave", "i", 64)]),
+            new(now.AddDays(-1), "leave", "en-US", 74, 72, 80, 100, [new("leave", "i", 66)]),
+        };
+        var diag1Word = coach.AnalyzeSpeaking(singleWord, bank, "en-US", now);
+        Assert(diag1Word.Recommendations.Count == 0 && diag1Word.StatusNoteZh.Contains("样本不足"),
+            "Single-word takes must not trigger speaking diagnosis");
+
+        // Add 2nd distinct word ("meet") AND a NaN missing-score entry (must NEVER be counted as 0!)
+        var multiWord = new List<Take>(singleWord)
+        {
+            new(now.AddDays(-1), "I can meet you.", "en-US", 75, 74, 85, 100, [new("meet", "i", 68), new("can", "k", double.NaN)])
+        };
+        var diagMulti = coach.AnalyzeSpeaking(multiWord, bank, "en-US", now);
+        Assert(diagMulti.Recommendations.Count == 1, $"Expected 1 speaking rec, got {diagMulti.Recommendations.Count}");
+        var srec = diagMulti.Recommendations[0];
+        Assert(srec.SoundId == "fleece" && srec.TeachingIpa == "iː" && srec.ValidRecordingCount == 4 && srec.DistinctWords.Length == 2,
+            "Speaking recommendation metrics mismatch");
+        Assert(srec.EvidenceZh.Contains("无法单独断定具体混淆对象"), "Must include non-overclaiming boundary");
+        Assert(srec.ContextSentence != null && srec.ContextSentence.Contains(' '), "Missing context sentence for return loop");
+
+        // Verify NaN/missing score did NOT produce a fake 0-score recommendation for /k/
+        Assert(!diagMulti.Recommendations.Any(r => r.SoundId == "k"), "Missing score was treated as zero!");
+    }
+
+    static void TestCoachDeferAndMaterialSync()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "tc_coach_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var path = Path.Combine(temp, "coach.json");
+            var now = DateTimeOffset.Now;
+            var coach = new LabCoach(path);
+            coach.Defer("coach:listen:en-US:vowel-kit-fleece:blind", now, hours: 24);
+            var reloaded = new LabCoach(path);
+            Assert(reloaded.IsDeferred("coach:listen:en-US:vowel-kit-fleece:blind", now.AddHours(1)), "Defer did not persist");
+            Assert(!reloaded.IsDeferred("coach:listen:en-US:vowel-kit-fleece:blind", now.AddHours(25)), "Defer did not expire");
+
+            var origin = new OriginSession("I need to leave early.", "", "en-US", MaterialId: 42, MaterialKind: "sentence", MaterialVersion: 2);
+            var okNode = JsonNode.Parse("{\"id\":42,\"current_version\":2,\"source_text\":\"I need to leave early.\",\"direction\":\"en2zh\",\"versions\":[{\"content\":\"我得早点走\"}]}")!;
+            Assert(LabCoach.CheckMaterialStatus(origin, okNode).Status == MaterialSyncStatus.Ok, "Material ok check failed");
+
+            var updatedNode = JsonNode.Parse("{\"id\":42,\"current_version\":3,\"source_text\":\"I need to leave very early.\",\"direction\":\"en2zh\",\"versions\":[{\"content\":\"我得非常早走\"}]}")!;
+            var upd = LabCoach.CheckMaterialStatus(origin, updatedNode);
+            Assert(upd.Status == MaterialSyncStatus.Updated && upd.MessageZh!.Contains("第 3 版"), "Material update detection failed");
+
+            var del = LabCoach.CheckMaterialStatus(origin, null);
+            Assert(del.Status == MaterialSyncStatus.Deleted && del.MessageZh!.Contains("已被删除"), "Material deletion detection failed");
+        }
+        finally
+        {
+            Directory.Delete(temp, true);
+        }
     }
 }
 #endif

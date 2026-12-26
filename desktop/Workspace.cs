@@ -160,7 +160,12 @@ public partial class Shell
             }));
             var english = item["direction"]!.ToString() == "zh2en" ? item["content"]!.ToString() : item["source_text"]!.ToString();
             if (english.Length is > 0 and <= 500)
-                tools.Children.Add(ActionButton("跟读", () => { win.Close(); StartLesson(english); return Task.CompletedTask; }));
+                tools.Children.Add(ActionButton("跟读", () =>
+                {
+                    win.Close();
+                    StartLesson(english, item["id"]?.GetValue<int>(), kind, item["current_version"]?.GetValue<int>());
+                    return Task.CompletedTask;
+                }));
             foreach (var (title, mode) in new[] { ("加入听写", "dictation"), ("加入复述", "recall") })
                 tools.Children.Add(ActionButton(title, async () =>
                 {

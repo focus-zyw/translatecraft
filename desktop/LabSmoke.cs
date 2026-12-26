@@ -90,7 +90,8 @@ internal sealed partial class PronunciationLab
             first.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             if (operation == null) throw new Exception("Missing phone playback");
             await Idle();
-            if (!((System.Windows.Controls.TextBlock)report.Children[2]).Text.Contains("/aɪ/"))
+            var guidanceGrid = (System.Windows.Controls.Grid)report.Children[2];
+            if (!((System.Windows.Controls.TextBlock)guidanceGrid.Children[0]).Text.Contains("/aɪ/"))
                 throw new Exception("Missing phone feedback");
             ForgetRecording(); RecordControls();
         }
@@ -337,7 +338,50 @@ internal sealed partial class PronunciationLab
         if ((analysis?["thoughtGroups"]?.AsArray().Count ?? 0) < 2)
             throw new Exception("Thought groups missing");
         snapshot("lab-thought");
-        File.WriteAllText("lab-check.txt", $"{correct}/{attempts} | {cache.Count} cached | {reference?.Duration:F2}s");
+
+        // Batch E verification: Full Origin-Sentence Return Loop ("I need to leave early." -> /iː/ -> live/leave -> back to sentence)
+        Enter("I need to leave early.", "我需要早点离开。");
+        await Idle();
+        StartSoundLoop("leave", "fleece");
+        await Idle();
+        if (!principles || ActiveOrigin?.Sentence != "I need to leave early." || ActiveOrigin.TargetSoundId != "fleece")
+            throw new Exception("Origin loop start failed");
+        snapshot("lab-loop-map");
+        JumpLoopToContrast();
+        await Idle();
+        if (!pairs || CurrentPairData.Id != "pair-live-leave")
+            throw new Exception("Origin loop failed to jump to live/leave: " + CurrentPairData.Id);
+        snapshot("lab-loop-pairs");
+        ReturnToOriginSentence();
+        await Idle();
+        if (pairs || principles || Current.Text != "I need to leave early." || ActiveOrigin?.ReturnedFromDrill != true)
+            throw new Exception("Origin loop return failed");
+        snapshot("lab-loop-return");
+
+        // Verify dark-mode + 150% DPI layout scaling gracefully renders without exception
+        app.Theme(true);
+        LayoutTransform = new System.Windows.Media.ScaleTransform(1.5, 1.5);
+        await Idle();
+        snapshot("lab-loop-night-150");
+        LayoutTransform = System.Windows.Media.Transform.Identity;
+        app.Theme(false);
+        await Idle();
+
+        // Populate 14-day listening + speaking evidence and verify personalized coach diagnosis + Today integration
+        var kitGroup = bank.FindGroup("vowel-kit-fleece")!;
+        for (int k = 0; k < 6; k++)
+            history.Append(new PairAttempt(DateTimeOffset.Now.AddDays(-1).AddMinutes(k),
+                kitGroup.Pairs[k].Words[0].Text, kitGroup.Pairs[k].Words[1].Text, 1, k < 4 ? 0 : 1,
+                kitGroup.Pairs[k].Id, kitGroup.Id, "blind", "en-US"));
+        training.Add(new Take(DateTimeOffset.Now.AddDays(-3), "I need to leave early.", "en-US", 72, 70, 82, 100, [new("leave", "i", 62)]));
+        training.Add(new Take(DateTimeOffset.Now.AddDays(-2), "I can meet you at the station.", "en-US", 74, 72, 85, 100, [new("meet", "i", 66)]));
+        training.Add(new Take(DateTimeOffset.Now.AddDays(-1), "Please feel the beat.", "en-US", 75, 73, 84, 100, [new("feel", "i", 65), new("beat", "i", 68)]));
+        var lDiag = DiagnoseListening();
+        var sDiag = DiagnoseSpeaking();
+        if (lDiag.Recommendations.Count == 0 || sDiag.Recommendations.Count == 0)
+            throw new Exception("Coach recommendations failed to trigger on valid 14-day data");
+
+        File.WriteAllText("lab-check.txt", $"{correct}/{attempts} | {cache.Count} cached | {reference?.Duration:F2}s | coach L={lDiag.Recommendations.Count} S={sDiag.Recommendations.Count}");
     }
 }
 #endif

@@ -68,6 +68,18 @@ public partial class Shell
             Show();
             ShowLab(true);
             await lab!.TestLab(Snapshot, app);
+            // Capture Today Learning dialog showing live P4.3 Listening + Speaking personalized recommendations
+            var coachShotTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+            coachShotTimer.Tick += (_, _) =>
+            {
+                var tw = OwnedWindows.Cast<Window>().FirstOrDefault(w => w.IsVisible && w.Title == "今日学习");
+                if (tw == null) return;
+                coachShotTimer.Stop();
+                Shot(tw, "today-coach");
+                tw.Close();
+            };
+            coachShotTimer.Start();
+            try { await Today(true); } finally { coachShotTimer.Stop(); }
             ShowLab(false);
             if (Page.Visibility != Visibility.Visible) throw new Exception("Home navigation failed");
         }

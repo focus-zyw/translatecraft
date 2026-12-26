@@ -46,6 +46,24 @@ class StudyTests(TestCase):
         with self.assertRaises(ValueError):
             self.send(mode="listening")
 
+    def test_listening_never_counts_in_cross_day_first_recall_and_is_idempotent(self):
+        # Day -1 listening attempt (e.g., blind / ABX / context)
+        t1 = "1" * 64
+        r1 = self.send(-1, mode="listening", task=t1, outcome="retry", attempt_id="1" * 32)
+        self.assertFalse(r1["duplicate"])
+        # Same attempt_id submitted again next day must be idempotent and keep original day
+        r2 = self.send(0, mode="listening", task=t1, outcome="retry", attempt_id="1" * 32)
+        self.assertTrue(r2["duplicate"])
+        self.assertEqual(r2["day"], (self.day - timedelta(days=1)).isoformat())
+        # Day 0 new listening attempt on same task (simulating cross-day passing blind/ABX/context)
+        self.send(0, mode="listening", task=t1, outcome="known", attempt_id="2" * 32)
+        stats = learning.summary(self.store)
+        today_row = stats["days"][-1]
+        self.assertEqual(today_row["listening"], 1)
+        # Listening MUST NEVER count toward dictation/recall cross-day first independent completion!
+        self.assertEqual(today_row["first"], 0)
+        self.assertEqual(today_row["passed"], 0)
+
     def test_shadow_restore_and_isolation(self):
         self.send(mode="shadow", outcome="complete")
         self.assertEqual(self.today()["completed"], ["a"*64])

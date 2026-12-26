@@ -47,11 +47,12 @@ internal sealed class TrainingLog
         { Error = "档案无法读取，已保留原文件。新评分仅在本次运行显示。"; }
     }
     public IEnumerable<Take> Matches(string text, string lang) => Items.Where(t => t.Lang == lang && t.Text == text);
-    public IEnumerable<SoundGrade> Weak(string lang) => WeakSounds(Items.Where(t => t.Lang == lang));
-    internal static IEnumerable<SoundGrade> WeakSounds(IEnumerable<Take> takes) => takes.SelectMany(t => t.Phones)
+    public IEnumerable<SoundGrade> Weak(string lang, double threshold = 80) => WeakSounds(Items.Where(t => t.Lang == lang), threshold);
+    internal static IEnumerable<SoundGrade> WeakSounds(IEnumerable<Take> takes, double threshold = 80) => takes.SelectMany(t => t.Phones)
+        .Where(p => double.IsFinite(p.Score))
         .GroupBy(p => p.Sound).Select(g => g.Take(5).ToArray())
         .Select(a => new SoundGrade(a.MinBy(p => p.Score)!.Word, a[0].Sound, a.Average(p => p.Score)))
-        .Where(p => p.Score < 80).OrderBy(p => p.Score);
+        .Where(p => p.Score < threshold).OrderBy(p => p.Score);
     public void Add(Take take)
     {
         Items.Insert(0, take);

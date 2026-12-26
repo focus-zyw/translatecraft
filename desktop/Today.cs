@@ -11,17 +11,17 @@ public partial class Shell
         try { await Today(true); }
         catch (Exception ex) { Report("今日学习 · " + ex.Message); }
     }
-    void StartLesson(string text)
+    void StartLesson(string text, int? materialId = null, string? materialKind = null, int? materialVersion = null)
     {
-        if (!LabHost.IsVisible) ShowLab(true, text);
-        else lab!.Enter(text, "");
+        if (!LabHost.IsVisible) ShowLab(true, text, materialId, materialKind, materialVersion);
+        else lab!.Enter(text, "", materialId, materialKind, materialVersion);
     }
     async Task Today(bool pronunciationOnly = false)
     {
         StopLab();
         lab ??= new PronunciationLab(Api, Report);
         var body = new StackPanel { Margin = new Thickness(28, 18, 28, 22) };
-        var win = Dialog("今日学习", Scroll(body), 880, 760);
+        var win = Dialog("今日学习", Scroll(body), 900, 780);
         ((ScrollViewer)win.Content).SetResourceReference(BackgroundProperty, "Paper");
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
         var displayed = DateTime.Today;
@@ -46,6 +46,58 @@ public partial class Shell
             sub.Margin = new Thickness(3, 2, 0, 4); info.Children.Add(sub);
             panel.Children.Add(info); body.Children.Add(panel);
         }
+        void ShowEvidence(string heading, string detail)
+        {
+            var box = new StackPanel { Margin = new Thickness(22) };
+            box.Children.Add(Caption(heading, 18));
+            box.Children.Add(Caption(detail, 14));
+            var dlg = Dialog("推荐依据", Scroll(box), 540, 340, win);
+            dlg.ShowDialog();
+        }
+        void OpenCoachSettings(Func<Task> reload)
+        {
+            var cfg = lab.Coach.Config;
+            var box = new StackPanel { Margin = new Thickness(22) };
+            box.Children.Add(Caption("个性化推荐阈值（本地生效）", 19));
+            TextBox RowField(string label, string value)
+            {
+                box.Children.Add(Caption(label, 13));
+                var tb = Field(value);
+                box.Children.Add(tb);
+                return tb;
+            }
+            var fWin = RowField("统计时间窗口（天，3–90）", cfg.WindowDays.ToString());
+            var fLItems = RowField("听辨最少不同题目数（2–50）", cfg.MinListeningItems.ToString());
+            var fLErr = RowField("听辨最少首次错题数（1–50）", cfg.MinListeningErrors.ToString());
+            var fSTakes = RowField("发音最少有效录音次数（1–30）", cfg.MinSpeakingTakes.ToString());
+            var fSWords = RowField("发音最少覆盖不同单词数（1–20）", cfg.MinSpeakingWords.ToString());
+            var fScore = RowField("发音低分提示界限（50–95）", cfg.LowScoreThreshold.ToString("0.#"));
+            var actions = new WrapPanel { Margin = new Thickness(0, 14, 0, 0) };
+            var dlg = Dialog("推荐规则配置", Scroll(box), 520, 620, win);
+            actions.Children.Add(ActionButton("保存规则", async () =>
+            {
+                var updated = cfg with
+                {
+                    WindowDays = int.Parse(fWin.Text.Trim()),
+                    MinListeningItems = int.Parse(fLItems.Text.Trim()),
+                    MinListeningErrors = int.Parse(fLErr.Text.Trim()),
+                    MinSpeakingTakes = int.Parse(fSTakes.Text.Trim()),
+                    MinSpeakingWords = int.Parse(fSWords.Text.Trim()),
+                    LowScoreThreshold = double.Parse(fScore.Text.Trim())
+                };
+                lab.Coach.UpdateConfig(updated);
+                dlg.Close();
+                await reload();
+            }, true));
+            actions.Children.Add(ActionButton("恢复默认并清除稍后再练", async () =>
+            {
+                lab.Coach.UpdateConfig(new CoachConfig());
+                dlg.Close();
+                await reload();
+            }));
+            box.Children.Add(actions);
+            dlg.ShowDialog();
+        }
         async Task Load()
         {
             int stamp = ++revision;
@@ -64,6 +116,7 @@ public partial class Shell
                 pronunciationOnly = !pronunciationOnly;
                 await Load();
             }));
+            buttons.Children.Add(ActionButton("推荐规则", () => { OpenCoachSettings(Load); return Task.CompletedTask; }));
             buttons.Children.Add(ActionButton("学习统计", async () => { win.Close(); await Statistics(); }));
             buttons.Children.Add(ActionButton("刷新", Load));
             DockPanel.SetDock(buttons, Dock.Right); head.Children.Add(buttons); head.Children.Add(title);
@@ -102,6 +155,94 @@ public partial class Shell
                     Line((mode == "recall" ? "中译英复述" : "听写") + "   ·   " + status, $"材料 #{id}   ·   第 {version} 版", start, skip, remove);
                 }
             }
+
+            // P4.3: Separate Listening & Speaking personalized diagnostics & recommendations
+            var listenDiag = lab.DiagnoseListening();
+            var speakDiag = lab.DiagnoseSpeaking();
+            Heading($"个性化纠音与辨音推荐（{lab.Accent} · 近 {lab.Coach.Config.WindowDays} 天）");
+
+            // 1. Listening performance (100% offline capable)
+            if (listenDiag.Recommendations.Count == 0)
+            {
+                string extra = listenDiag.LegacyUnknownAccentCount > 0 ? $"（另有 {listenDiag.LegacyUnknownAccentCount} 条旧版无口音记录未计入分口音诊断）" : "";
+                Line("听辨表现 · 持续收集", listenDiag.StatusNoteZh + extra,
+                    ActionButton("去易混音辨析", () => { win.Close(); ShowLab(true); lab.OpenDualChallenge(); lab.SwitchPairMode(PairMode.Compare); return Task.CompletedTask; }));
+            }
+            else
+            {
+                foreach (var rec in listenDiag.Recommendations.Take(2))
+                {
+                    var currentRec = rec;
+                    string stateBadge = rec.IsSkipped ? " · 今日已跳过" : rec.IsDeferred ? " · 稍后再练" : "";
+                    var btns = new List<Button>
+                    {
+                        ActionButton("查看依据", () => { ShowEvidence($"听辨推荐 · {PronunciationLab.FormatGroupContrast(currentRec.Group)}", currentRec.EvidenceZh); return Task.CompletedTask; })
+                    };
+                    if (!rec.IsDeferred && !rec.IsSkipped)
+                    {
+                        btns.Add(ActionButton("稍后再练", async () => { lab.Coach.Defer(currentRec.RecommendationKey, DateTimeOffset.Now); await Load(); }));
+                        btns.Add(ActionButton("今日跳过", async () =>
+                        {
+                            await Api.Request("/api/learning/attempts", new { task = PronunciationLab.TaskKey(currentRec.RecommendationKey), mode = "shadow", lang = lab.Accent, outcome = "skip" });
+                            await Load();
+                        }));
+                    }
+                    btns.Add(ActionButton("去辨音", () =>
+                    {
+                        win.Close();
+                        ShowLab(true);
+                        lab.OpenListeningRecommendation(currentRec);
+                        return Task.CompletedTask;
+                    }, !rec.IsDeferred && !rec.IsSkipped));
+                    Line($"听辨薄弱 · {PronunciationLab.FormatGroupContrast(rec.Group)} ({PairQuizState.ModeLabelZh(rec.Mode)}){stateBadge}", rec.ReasonZh, btns.ToArray());
+                }
+            }
+
+            // 2. Speaking performance (works with Azure takes, and gives full offline workflow without Azure)
+            if (speakDiag.Recommendations.Count == 0)
+            {
+                if (!speakDiag.HasAnyCloudScores)
+                {
+                    Line("发音表现 · 离线自主训练", speakDiag.StatusNoteZh,
+                        ActionButton("双词自听挑战", () => { win.Close(); ShowLab(true); lab.OpenDualChallenge(); return Task.CompletedTask; }),
+                        ActionButton("自然语流跟读", () => { win.Close(); ShowLab(true); return Task.CompletedTask; }));
+                }
+                else
+                {
+                    Line("发音表现 · 持续收集", speakDiag.StatusNoteZh,
+                        ActionButton("继续跟读收集", () => { win.Close(); ShowLab(true); return Task.CompletedTask; }));
+                }
+            }
+            else
+            {
+                foreach (var rec in speakDiag.Recommendations.Take(2))
+                {
+                    var currentRec = rec;
+                    string stateBadge = rec.IsSkipped ? " · 今日已跳过" : rec.IsDeferred ? " · 稍后再练" : "";
+                    var btns = new List<Button>
+                    {
+                        ActionButton("查看依据", () => { ShowEvidence($"发音推荐 · /{currentRec.TeachingIpa}/", currentRec.EvidenceZh); return Task.CompletedTask; })
+                    };
+                    if (!rec.IsDeferred && !rec.IsSkipped)
+                    {
+                        btns.Add(ActionButton("稍后再练", async () => { lab.Coach.Defer(currentRec.RecommendationKey, DateTimeOffset.Now); await Load(); }));
+                        btns.Add(ActionButton("今日跳过", async () =>
+                        {
+                            await Api.Request("/api/learning/attempts", new { task = PronunciationLab.TaskKey(currentRec.RecommendationKey), mode = "shadow", lang = lab.Accent, outcome = "skip" });
+                            await Load();
+                        }));
+                    }
+                    btns.Add(ActionButton("原理 → 辨音 → 回练", () =>
+                    {
+                        win.Close();
+                        ShowLab(true, currentRec.ContextSentence ?? currentRec.LowestWord);
+                        lab.StartSoundLoop(currentRec.LowestWord, currentRec.SoundId, currentRec.ContextSentence ?? currentRec.LowestWord);
+                        return Task.CompletedTask;
+                    }, !rec.IsDeferred && !rec.IsSkipped));
+                    Line($"发音加强 · /{rec.TeachingIpa}/ 均分 {rec.MeanScore:0.#}{stateBadge}", rec.ReasonZh, btns.ToArray());
+                }
+            }
+
             Heading("今日发音");
             foreach (var lesson in lab.DailyPlan(displayed).OrderBy(l => l.Done || lab.HasSkipped(l.Text)))
             {

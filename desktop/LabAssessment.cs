@@ -74,11 +74,13 @@ internal sealed partial class PronunciationLab
         report.Children.Add(Rule());
         report.Children.Add(row);
         var guidance = Text("", 14, "Accent");
-        guidance.Margin = new Thickness(0, 2, 0, 12);
-        report.Children.Add(guidance);
+        var loopActionHost = Row();
+        var guidanceRow = Split(guidance, loopActionHost, new Thickness(0, 2, 0, 12));
+        report.Children.Add(guidanceRow);
         var tiles = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
         report.Children.Add(tiles);
-        double lowest = 80;
+        double threshold = coach.Config.LowScoreThreshold;
+        double lowest = threshold;
         string advice = "";
         foreach (var word in result["Words"]!.AsArray().OfType<JsonObject>())
         {
@@ -103,9 +105,18 @@ internal sealed partial class PronunciationLab
                 var points = Accuracy(phone);
                 string hint = $"{name}   /{ipa}/    {Tip(ipa, lang)}";
                 if (points < lowest) { lowest = points.Value; advice = "建议先练   " + hint; }
-                var button = Btn(Text($"/{ipa}/  {Mark(points)}", 14, points < 80 ? "Accent" : "Pitch"), () =>
+                var button = Btn(Text($"/{ipa}/  {Mark(points)}", 14, points < threshold ? "Accent" : "Pitch"), () =>
                 {
                     guidance.Text = hint;
+                    loopActionHost.Children.Clear();
+                    var resolved = PhonemeCatalog.Default.Resolve(ipa, lang);
+                    if (resolved.Entry != null)
+                    {
+                        var sid = resolved.Entry.Id;
+                        var jumpBtn = Btn($"原理 → 辨音 → 回练 /{resolved.Entry.TeachingIpa}/", () => StartSoundLoop(name, sid), points < threshold);
+                        jumpBtn.FontSize = 12; jumpBtn.Padding = new Thickness(9, 4, 9, 4);
+                        loopActionHost.Children.Add(jumpBtn);
+                    }
                     ReplayPhone(mine, phone);
                 });
                 button.ToolTip = "查看发音要领并回听附近录音";
@@ -125,7 +136,7 @@ internal sealed partial class PronunciationLab
         }
         guidance.Text = advice.Length > 0 ? advice : "点击单词听参考音，点击音素查看要领、回听录音片段。";
         report.Children.Add(Rule());
-        Tell($"Azure AI 纠音   ·   {lang}   ·   满分 100，蓝色标出低于 80 分的音素供复练");
+        Tell($"Azure AI 纠音   ·   {lang}   ·   满分 100，蓝色标出低于 {threshold:0.#} 分的音素供复练");
         UpdateLayout();
         report.BringIntoView();
     }

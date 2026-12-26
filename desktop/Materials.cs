@@ -106,7 +106,9 @@ public partial class Shell
                 practice.Children.Add(ActionButton("跟读英文", () =>
                 {
                     var target = item!["direction"]!.ToString() == "zh2en" ? latest!["content"]!.ToString() : src.Text;
-                    win.Close(); if (owner != this) owner.Close(); StartLesson(target); return Task.CompletedTask;
+                    win.Close(); if (owner != this) owner.Close();
+                    StartLesson(target, item["id"]?.GetValue<int>(), kind, item["current_version"]?.GetValue<int>());
+                    return Task.CompletedTask;
                 }));
                 panel.Children.Add(Caption("加入练习", 17)); panel.Children.Add(practice); panel.Children.Add(feedback);
             }
