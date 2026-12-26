@@ -5,10 +5,10 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(require.resolve("../translatecraft/static/materials.js"), "utf8");
 
-test("completed review wakes at midnight, including focus after sleep", async () => {
+function fixture(fetchOverride) {
   const elements = {}, events = {};
   const element = () => ({ hidden: true, dataset: {}, classList: { toggle() {} },
-    append() {}, setAttribute() {}, querySelectorAll: () => [], showModal() { this.open = true; } });
+    focus() {}, append() {}, setAttribute() {}, querySelectorAll: () => [], showModal() { this.open = true; } });
   const get = id => elements[id] ||= element();
   let timer, calls = 0, now = new Date(2026, 0, 1, 23, 59, 58).getTime();
   const midnight = now + 2000;
@@ -16,32 +16,97 @@ test("completed review wakes at midnight, including focus after sleep", async ()
     document: { getElementById: get, createElement: element },
     window: { addEventListener(name, fn) { events[name] = fn; } },
     Date: class extends Date { static now() { return now; } },
-    Blob, location: {}, examNames: {},
+    queueMicrotask, Blob, location: {}, examNames: {},
     clearTimeout() { timer = null; },
     setTimeout(fn, delay) { timer = { fn, delay }; return timer; },
     async fetch() {
       calls++;
+      if (fetchOverride && calls > 1) return fetchOverride(calls, now);
       return { ok: true, json: async () => ({ reviewed: now < midnight ? 1 : 0,
         now: now / 1000, upcoming: calls > 2 ? null : midnight / 1000 + 86400, due: 0, new: 0, limit: 10 }) };
     },
   };
   vm.runInNewContext(source + "\ncreateMaterialLibrary()", context);
   get("learn-daily").onclick();
+  return { get, events, midnight, get calls() { return calls; }, get timer() { return timer; },
+    advance(time) { now = time; } };
+}
+
+const flush = () => new Promise(setImmediate);
+
+test("completed review wakes at midnight, including focus after sleep", async () => {
+  const app = fixture();
+  const { get, events, midnight } = app;
+  await flush();
+  assert.equal(app.timer.delay, 2000);
+  events.focus();
+  assert.equal(app.calls, 1);
+  app.advance(midnight + 60000);
+  events.focus();
+  events.focus();
   await new Promise(setImmediate);
-  assert.equal(timer.delay, 2000);
-  events.focus();
-  assert.equal(calls, 1);
-  now = midnight + 60000;
-  events.focus();
-  events.focus();
-  await new Promise(setImmediate);
-  assert.equal(calls, 2);
+  assert.equal(app.calls, 2);
   assert.match(get("daily-count").textContent, /今日已练 0 条/);
-  assert.equal(timer.delay, 86400000 - 60000);
-  now = midnight + 86400000;
-  timer.fn();
+  assert.equal(app.timer.delay, 86400000 - 60000);
+  app.advance(midnight + 86400000);
+  app.timer.fn();
   await new Promise(setImmediate);
-  assert.equal(calls, 3);
+  assert.equal(app.calls, 3);
   get("final-dialog").onclose();
-  assert.equal(timer, null);
+  assert.equal(app.timer, null);
+});
+
+test("automatic refresh survives a connection failure and ignores a late response after close", async () => {
+  let resolve;
+  const app = fixture(call => {
+    if (call === 2) throw new Error("offline");
+    return new Promise(done => { resolve = done; });
+  });
+  await flush();
+  app.advance(app.midnight);
+  app.timer.fn();
+  await flush();
+  assert.equal(app.get("daily-empty").hidden, false);
+  assert.equal(app.timer.delay, 5000);
+  app.advance(app.midnight + 5000);
+  app.timer.fn();
+  app.events.focus();
+  assert.equal(app.calls, 3);
+  app.get("final-dialog").onclose();
+  resolve({ ok: true, json: async () => ({ reviewed: 42 }) });
+  await flush();
+  assert.equal(app.timer, null);
+  assert.doesNotMatch(app.get("daily-count").textContent, /42/);
+});
+
+test("failed automatic reads stop after three retries", async () => {
+  const app = fixture(() => ({ ok: false, json: async () => ({ error: "offline" }) }));
+  await flush();
+  let time = app.midnight;
+  for (const delay of [0, 5000, 15000, 60000]) {
+    app.advance(time += delay);
+    app.timer.fn();
+    await flush();
+  }
+  assert.equal(app.calls, 5);
+  assert.equal(app.timer, null);
+});
+
+test("recovery displays the due card once and stops waking while it is active", async () => {
+  const app = fixture(call => {
+    if (call === 2) throw new Error("offline");
+    return { ok: true, json: async () => ({ reviewed: 0, due: 1, new: 0,
+      card: { kind: "word", source_text: "retry", attempts: 1 } }) };
+  });
+  await flush();
+  app.advance(app.midnight);
+  app.timer.fn();
+  await flush();
+  app.advance(app.midnight + 5000);
+  app.timer.fn();
+  await flush();
+  assert.equal(app.get("daily-source").textContent, "retry");
+  assert.equal(app.timer, null);
+  app.events.focus();
+  assert.equal(app.calls, 3);
 });

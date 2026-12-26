@@ -4,9 +4,16 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   const dialog = el("dialog"), editor = el("editor"), library = el("library");
   const daily = key => document.getElementById("daily-" + key);
   const shelf = key => document.getElementById("books-" + key);
-  let wakeTimer, wakeAt;
+  let wakeTimer, wakeAt, retries = 0;
+  const retryDelays = [5000, 15000, 60000];
+  function retryReview() {
+    if (retries >= retryDelays.length) return;
+    const delay = retryDelays[retries++];
+    wakeAt = Date.now() + delay;
+    wakeTimer = setTimeout(wakeReview, delay);
+  }
   function wakeReview() {
-    if (dialog.open && !daily("panel").hidden && Date.now() >= wakeAt) reviewDaily();
+    if (dialog.open && !daily("panel").hidden && Date.now() >= wakeAt) reviewDaily(null, true);
   }
   function leaveDaily() {
     clearTimeout(wakeTimer);
@@ -71,7 +78,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     }
   });
 
-  async function request(payload, done, write = false) {
+  async function request(payload, done, write = false, onFailure) {
     if (busy) return;
     clearTimeout(queryTimer);
     const token = ++generation;
@@ -90,7 +97,10 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
       if (!response.ok) throw new Error(data.error || "操作失败");
       done(data);
     } catch (error) {
-      if (token === generation) status(error.message, true);
+      if (token === generation) {
+        status(error.message, true);
+        onFailure?.();
+      }
     } finally {
       if (token === generation && !shelf("panel").hidden) shelf("list").inert = false;
       if (write) {
@@ -159,7 +169,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   const dueDate = seconds => new Date(seconds * 1000).toLocaleString("zh-CN", {
     month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
   });
-  function reviewDaily(score = null) {
+  function reviewDaily(score = null, automatic = false) {
     if (busy) return;
     clearTimeout(wakeTimer);
     wakeAt = undefined;
@@ -167,7 +177,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     daily("panel").hidden = el("back").hidden = false;
     el("title").textContent = "每日复习";
     el("back").textContent = "返回材料库";
-    if (!score) daily("card").hidden = daily("empty").hidden = true;
+    if (!automatic) retries = 0;
+    if (!score && !automatic) daily("card").hidden = daily("empty").hidden = true;
     request(score || { action: "daily" }, data => {
       const { card, due, new: fresh, reviewed, scheduled, upcoming } = data;
       status(scheduled ? "已评分 · 上一条下次复习时间为 " + dueDate(scheduled)
@@ -180,7 +191,14 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
           : "还没有材料。返回材料库添加第一条，或从浏览器和悬浮窗收藏英文。";
         const midnight = new Date(data.now * 1000).setHours(24, 0, 0, 0);
         wakeAt = upcoming ? Math.min(midnight, upcoming * 1000) : midnight;
-        wakeTimer = setTimeout(wakeReview, Math.max(0, wakeAt - Date.now()));
+        const delay = wakeAt - Date.now();
+        if (delay <= 0) {
+          wakeAt = undefined;
+          retryReview();
+          return;
+        }
+        retries = 0;
+        wakeTimer = setTimeout(wakeReview, delay);
         return;
       }
       const prompt = { word: "回忆释义和读音", sentence: "试着翻译这句话", expression: "回忆含义与用法",
@@ -218,7 +236,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
         }));
       };
       queueMicrotask(() => daily("reveal").focus());
-    }, !!score);
+    }, !!score, automatic ? retryReview : undefined);
   }
   book("daily").onclick = document.getElementById("learn-daily").onclick = daily("refresh").onclick = () => reviewDaily();
   const bookNames = { all: "全部词汇", ...examNames };
