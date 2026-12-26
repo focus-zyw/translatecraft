@@ -211,7 +211,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/review":
             store = self.server.engine.store
-            self._send_json({"persistent": store is not None, "cards": store.load_review() if store else []})
+            revision, cards = store.review_snapshot() if store else (0, [])
+            self._send_json({"persistent": store is not None, "cards": cards, "revision": revision})
             return
         if path == "/api/status":
             state, detail = self.server.engine.status_snapshot()
@@ -490,11 +491,16 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "未启用本地记录"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
                 return
             try:
-                store.save_review(body.get("cards"))
+                if "base" in body and type(body["base"]) is not int:
+                    raise ValueError("无效的复习版本")
+                revision = store.save_review(body.get("cards"), body.get("base"))
+            except materials.Conflict as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
+                return
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
-            self._send_json({"ok": True})
+            self._send_json({"ok": True, "revision": revision})
             return
         if path == "/api/warmup":
             body = self._read_json_body()

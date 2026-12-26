@@ -200,3 +200,32 @@ class MaterialTests(unittest.TestCase):
         post(**key, base=2, notes="", content="")
         card = post(action="daily")["card"]
         self.assertEqual((card["notes"], card["content"]), ("", ""))
+
+    def test_favorite_review_rejects_stale_window_even_after_identical_restart(self):
+        cfg = AppConfig(glossary_path=self.path.parent / "glossary.json", db_path=self.path, web_port=0)
+        engine = TranslationEngine(cfg)
+        self.addCleanup(engine.close)
+        server = WorkbenchServer(cfg, engine, port=0, icon_path=self.path.parent / "tc.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+
+        def review(**body):
+            req = Request(origin + "/api/review", data=json.dumps(body).encode() if body else None,
+                          headers={"Origin": origin, "Content-Type": "application/json"})
+            with urlopen(req, timeout=4) as response:
+                return json.load(response)
+
+        key = self.store.record(TranslationResult("sample", "en2zh", 1, "demo", "", "例"))
+        self.store.set_starred(key, True)
+        pending = [dict(id=key, grade="pending")]
+        review(cards=pending)
+        first, second = review(), review()
+        done = review(cards=[dict(id=key, grade="known")], base=first.get("revision"))
+        restart = review(cards=pending, base=done.get("revision"))
+        with self.assertRaises(HTTPError) as conflict:
+            review(cards=[dict(id=key, grade="retry")], base=second.get("revision"))
+        self.assertEqual(conflict.exception.code, 409)
+        latest = review()
+        self.assertEqual(latest["revision"], restart["revision"])
+        self.assertEqual(latest["cards"][0]["grade"], "pending")
+        self.assertEqual(list(self.store.learning_counts()[0].values()), [(1, 0)])

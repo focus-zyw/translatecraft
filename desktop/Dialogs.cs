@@ -290,7 +290,9 @@ public partial class Shell
 
     async Task Favorites(Window owner)
     {
-        var rows = (await Api.Request("/api/review"))["cards"]!.AsArray();
+        var snapshot = await Api.Request("/api/review");
+        var revision = snapshot["revision"]!.GetValue<long>();
+        var rows = snapshot["cards"]!.AsArray();
         if (rows.Count == 0)
         {
             rows = (await Api.Request("/api/history?starred=1"))["items"]!.AsArray();
@@ -326,7 +328,8 @@ public partial class Shell
                     view.IsEnabled = false;
                     try
                     {
-                        await Api.Request("/api/review", new { cards = rows.Select(c => new { id = c!["id"], grade = c == card ? key : c["grade"]!.ToString() }) });
+                        var saved = await Api.Request("/api/review", new { @base = revision, cards = rows.Select(c => new { id = c!["id"], grade = c == card ? key : c["grade"]!.ToString() }) });
+                        revision = saved["revision"]!.GetValue<long>();
                         card["grade"] = key;
                         Next();
                     }

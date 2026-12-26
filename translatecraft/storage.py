@@ -89,6 +89,14 @@ class TranslationStore:
                     record_id INTEGER UNIQUE NOT NULL REFERENCES translation_records(id) ON DELETE CASCADE,
                     grade TEXT NOT NULL CHECK(grade IN ('pending','known','retry'))
                 );
+                CREATE TABLE IF NOT EXISTS review_revision (
+                    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
+                );
+                INSERT OR IGNORE INTO review_revision VALUES(1,0);
+                CREATE TRIGGER IF NOT EXISTS invalidate_removed_review
+                AFTER DELETE ON review_round BEGIN
+                    UPDATE review_revision SET revision=revision+1 WHERE id=1;
+                END;
                 CREATE TRIGGER IF NOT EXISTS finish_review_after_removal
                 AFTER DELETE ON review_round WHEN OLD.grade != 'known'
                     AND NOT EXISTS (SELECT 1 FROM review_round WHERE grade != 'known')
@@ -359,13 +367,21 @@ class TranslationStore:
 
     def load_review(self) -> list[dict]:
         """Read current translations without keeping a second copy of the text."""
-        with self._lock:
+        return self.review_snapshot()[1]
+
+    def _review_revision(self) -> int:
+        return self._conn.execute("SELECT revision FROM review_revision WHERE id=1").fetchone()[0]
+
+    def review_snapshot(self) -> tuple[int, list[dict]]:
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN")
+            revision = self._review_revision()
             rows = self._conn.execute("""
                 SELECT r.id, r.source_text, r.translation, r.direction, r.gear, q.grade
                 FROM review_round q JOIN translation_records r ON r.id = q.record_id
                 WHERE r.starred = 1 ORDER BY q.position
             """).fetchall()
-        return [dict(row) for row in rows]
+        return revision, [dict(row) for row in rows]
 
     def _finish_review(self) -> None:
         self._conn.execute("""
@@ -373,7 +389,7 @@ class TranslationStore:
             WHERE NOT EXISTS (SELECT 1 FROM review_round WHERE grade != 'known')
         """)
 
-    def save_review(self, cards: list[dict]) -> None:
+    def save_review(self, cards: list[dict], base: int | None = None) -> int:
         if not isinstance(cards, list) or len(cards) > 50:
             raise ValueError("Invalid review size")
         seen = set()
@@ -390,6 +406,8 @@ class TranslationStore:
             seen.add(key)
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
+            if base is not None and (type(base) is not int or base != self._review_revision()):
+                raise materials.Conflict("复习进度已变化，请重新打开收藏复习。")
             previous = dict(self._conn.execute("SELECT record_id,grade FROM review_round"))
             self._conn.execute("DELETE FROM review_round")
             self._conn.executemany("""
@@ -404,6 +422,8 @@ class TranslationStore:
                     ON CONFLICT(day) DO UPDATE SET known=known+excluded.known, retry=retry+excluded.retry
                 """, (graded.count("known"), graded.count("retry")))
             self._finish_review()
+            self._conn.execute("UPDATE review_revision SET revision=revision+1 WHERE id=1")
+            return self._review_revision()
 
     def learning_counts(self):
         with self._lock:
