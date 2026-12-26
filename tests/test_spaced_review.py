@@ -119,3 +119,23 @@ class DailyReviewTests(unittest.TestCase):
         self.clock.now.return_value = datetime.fromtimestamp(scheduled)
         current = self.request()["card"]
         self.assertEqual((current["attempts"], current["content"], current["notes"]), (1, "你好", "original"))
+
+    def test_deleted_reviews_count_once_on_last_review_day(self):
+        self.save()
+        self.score(self.request()["card"], "hard")
+        self.clock.now.return_value = datetime(2026, 1, 11, 23, 49)
+        self.assertEqual(self.request()["reviewed"], 0)
+        self.score(self.request()["card"], "again")
+        self.clock.now.return_value += timedelta(minutes=10)
+        card = self.request()["card"]
+        self.assertEqual(self.score(card, "good")["reviewed"], 1)
+        self.request("delete", kind="word", id=card["id"], base=card["current_version"])
+        other = TranslationStore(self.path)
+        self.addCleanup(other.close)
+        batch = other.material_request(dict(action="daily"))
+        self.assertEqual(batch["reviewed"], 1)
+        self.assertIsNone(batch["card"])
+        self.assertIsNone(batch["upcoming"])
+        self.clock.now.return_value += timedelta(minutes=1)
+        self.assertEqual(self.request()["reviewed"], 0)
+        self.assertEqual(self.store.learning_counts()[0], {"2026-01-10": (0, 1), "2026-01-11": (1, 1)})

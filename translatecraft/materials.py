@@ -48,6 +48,16 @@ AFTER DELETE ON material_schedule BEGIN
     INSERT INTO deleted_introductions(day,total) VALUES(OLD.introduced,1)
     ON CONFLICT(day) DO UPDATE SET total=total+1;
 END;
+-- A card may be reviewed many times on a later day but contributes one card.
+CREATE TABLE IF NOT EXISTS deleted_reviewed_cards (
+    day TEXT PRIMARY KEY,
+    total INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS count_deleted_reviewed_cards
+AFTER DELETE ON material_schedule BEGIN
+    INSERT INTO deleted_reviewed_cards(day,total) VALUES(OLD.last_day,1)
+    ON CONFLICT(day) DO UPDATE SET total=total+1;
+END;
 CREATE TABLE IF NOT EXISTS material_origins (
     material_id INTEGER NOT NULL REFERENCES personal_materials(id) ON DELETE CASCADE,
     channel TEXT NOT NULL CHECK(channel IN ('web','hud','extension')),

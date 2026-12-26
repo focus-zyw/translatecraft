@@ -60,7 +60,10 @@ def exchange(db, data):
         introduced += int(data["attempts"] == 0)
     due = db.execute("SELECT count(*) FROM material_schedule WHERE due<=?", (now,)).fetchone()[0]
     upcoming = db.execute("SELECT min(due) FROM material_schedule WHERE due>?", (now,)).fetchone()[0]
-    reviewed = db.execute("SELECT count(*) FROM material_schedule WHERE last_day=?", (day,)).fetchone()[0]
+    reviewed = db.execute("""
+        SELECT count(*) + coalesce((SELECT total FROM deleted_reviewed_cards WHERE day=?), 0)
+        FROM material_schedule WHERE last_day=?
+    """, (day, day)).fetchone()[0]
     unseen = db.execute("""SELECT count(*) FROM personal_materials m
                            WHERE NOT EXISTS (SELECT 1 FROM material_schedule WHERE material_id=m.id)""").fetchone()[0]
     new = min(unseen, max(0, NEW_PER_DAY - introduced))
