@@ -1585,6 +1585,8 @@
 
   const tutor = {
     contextKey: "",
+    analysisTarget: "",
+    analysisController: null,
     history: [], // [{ q, a }]
     controller: null,
   };
@@ -1753,6 +1755,20 @@
     pronunciation.sync();
     const { source, translation } = currentTutorContext();
     if (grammar.key && grammar.key !== JSON.stringify([source, translation, state.direction])) clearGrammar();
+    const target = state.effectiveDirection === "zh2en" && translation ? translation : source;
+    if (tutor.analysisTarget && (source !== tutor.contextKey || tutor.analysisTarget !== target)) {
+      if (tutor.controller && tutor.controller === tutor.analysisController) {
+        tutor.controller.abort();
+        tutor.controller = null;
+        setTutorBusy(false);
+      }
+      tutor.analysisTarget = "";
+      tutor.analysisController = null;
+      tutorEls.analysisCard.hidden = saveAnalysis.hidden = true;
+      tutorEls.analysis.textContent = "";
+      saveAnalysis.onclick = null;
+      if (!tutor.controller) tutorEls.latency.textContent = "手动触发";
+    }
     if (source !== tutor.contextKey) {
       if (tutor.controller) {
         tutor.controller.abort();
@@ -1830,6 +1846,8 @@
     setTutorBusy(true, "语法拆解中…");
     tutorEls.sheet.scrollIntoView({ behavior: "smooth", block: "start" });
     const controller = startTutorRequest();
+    tutor.analysisController = controller;
+    tutor.analysisTarget = state.effectiveDirection === "zh2en" && translation ? translation : source;
     try {
       const res = await streamTutor(
         "/api/analyze/stream",

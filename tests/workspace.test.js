@@ -58,3 +58,31 @@ test("copy and export use the edited first version supplied by an older desktop"
   assert.equal(app.state.lastResult.translation, "edited");
   assert.equal(app.state.lastResult.variants[1].text, "other");
 });
+
+test("a new English refinement invalidates the old breakdown without erasing the conversation", async () => {
+  const controller = new AbortController();
+  const tutor = { contextKey: "例", history: [{ q: "question" }] };
+  const tutorEls = { context: {}, analysisCard: {}, analysis: {}, latency: {}, error: {},
+    sheet: { scrollIntoView() {} } };
+  let finish, translation = "old";
+  const saveAnalysis = {};
+  const context = { tutor, tutorEls, saveAnalysis, pronunciation: { sync() {} }, grammar: {},
+    state: { effectiveDirection: "zh2en" }, setTutorBusy() {}, renderSkeleton() {},
+    startTutorRequest: () => tutor.controller = controller,
+    streamTutor: () => new Promise(resolve => { finish = resolve; }),
+    currentTutorContext: () => ({ source: "例", translation }) };
+  vm.runInNewContext(source.slice(source.indexOf("  function syncTutorContext()"),
+    source.indexOf("  function setTutorBusy(")) + source.slice(source.indexOf("  async function runTutorAnalyze"),
+    source.indexOf("  function appendTutorMessage")), context);
+  const pending = context.runTutorAnalyze();
+  translation = "new";
+  context.syncTutorContext();
+  finish({ markdown: "old explanation", target_text: "old" });
+  await pending;
+  assert.ok(controller.signal.aborted);
+  assert.equal(tutor.controller, null);
+  assert.equal(tutorEls.analysisCard.hidden, true);
+  assert.equal(tutorEls.analysis.textContent, "");
+  assert.equal(saveAnalysis.hidden, true);
+  assert.equal(tutor.history.length, 1);
+});
