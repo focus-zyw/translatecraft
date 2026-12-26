@@ -2041,9 +2041,14 @@
   refreshSettings();
   window.chrome?.webview?.addEventListener("message", ({data}) => {
     if (typeof data?.source !== "string") return;
+    if ((els.sourceInput.value || state.lastResult || state.abortController) &&
+        !window.confirm("桌面工作台发来了内容。替换当前原文和译文吗？")) return;
+    discardActiveTranslation();
     els.sourceInput.value = data.source;
     updateCounter();
-    if (data.answer) {
+    const normalize = text => text.trim().replace(/\r\n?/g, "\n");
+    if (typeof data.answer?.source_text === "string" &&
+        normalize(data.answer.source_text) === normalize(data.source)) {
       setGear(data.answer.gear, false);
       renderResult(data.answer);
     }

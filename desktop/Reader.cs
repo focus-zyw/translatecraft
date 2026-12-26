@@ -55,6 +55,7 @@ public partial class Shell
     {
         var host = Dialog("TranslateCraft · 学习工具", new Grid(), 1220, 860);
         WebView2? web = null;
+        var source = Source.Text;
         var answer = result?.DeepClone();
         if (answer != null)
         {
@@ -62,7 +63,7 @@ public partial class Shell
             else answer["translation"] = Target.Text;
         }
         host.Content = web = Surface(host, "/", () => web!.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(
-            new { mode, source = Source.Text, answer })), _ => { });
+            new { mode, source, answer })), _ => { });
         host.ShowDialog();
     }
 
