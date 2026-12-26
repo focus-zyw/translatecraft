@@ -54,7 +54,7 @@ internal sealed partial class PronunciationLab
             for (int i = 0; i < count; i++) starts[i + 1] = starts[i] + Math.Max(2, data[i]!["text"]!.ToString().Length);
             for (int i = 0; i <= count; i++) starts[i] *= length / starts[count];
         }
-        beatInfo.Text = timed ? "建议节拍 · 逐词时间" : "建议节拍 · 估算时间";
+        beatInfo.Text = timed ? "建议节拍 · 逐词时间（声学参考）" : "建议节拍 · 估算词边界（非声学对齐）";
         var grid = new Grid();
         var strip = new WrapPanel();
         bool wrap = count > 12;

@@ -200,6 +200,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             self._send_file(STATIC_DIR / rel)
             return
+        if path == "/api/flow/catalog":
+            self._send_json(flow.catalog())
+            return
         if path == "/api/speech/rate":
             self._send_json({"rate": load_rate()})
             return
@@ -389,6 +392,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except (OSError, sqlite3.Error):
                 self._send_json({"error": "训练记录不可用"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        if path == "/api/flow/catalog":
+            self._send_json(flow.catalog())
             return
         if path == "/api/speech/rate":
             origin = self.headers.get("Origin", "")
@@ -616,8 +622,13 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"tokens": tokens})
             return
         if path == "/api/flow":
+            body = self._read_json_body()
             try:
-                self._send_json(flow.analyze(self._read_json_body().get("text")))
+                self._send_json(flow.analyze(
+                    body.get("text"),
+                    lang=body.get("lang", "en-US"),
+                    focus=body.get("focus"),
+                ))
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return

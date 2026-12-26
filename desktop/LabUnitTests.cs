@@ -31,6 +31,7 @@ internal static class LabUnitTests
         Run("AbxContextKeysAndMultiModeMistakes", TestAbxContextAndMistakes);
         Run("GroupFilterSearchAndMultiGroupSoundLinks", TestGroupFilterAndSoundLinks);
         Run("FullBatchCCoverageAndSpecialDrills", TestBatchCCoverageAndSpecialDrills);
+        Run("LongTextSegmentationPreservesOffsets", TestLongTextSegmentation);
 
         results.Add($"ALL {results.Count} C# LAB UNIT TESTS PASSED");
         var text = string.Join(Environment.NewLine, results);
@@ -420,6 +421,25 @@ internal static class LabUnitTests
 
         var specialOnly = PairQuizState.FilterGroups(bank, "special", "");
         Assert(specialOnly.Count == 7, $"Expected 7 special groups, got {specialOnly.Count}");
+    }
+
+    static void TestLongTextSegmentation()
+    {
+        // Long multi-clause text (> 45 words) must split cleanly without silent truncation and preserve offsets
+        string longText = "When the distributed service restarts under heavy traffic, every client waits briefly before retrying, "
+            + "because immediate retries can overload the gateway, and careful backoff keeps latency predictable across all regions. "
+            + "Finally, operators inspect the metrics carefully before promoting the release.";
+        var segs = PronunciationLab.SegmentLongText(longText, "译文");
+        Assert(segs.Count >= 2, $"Expected >= 2 segments, got {segs.Count}");
+        foreach (var seg in segs)
+        {
+            Assert(seg.Text.Length <= 540, "Segment exceeded char limit");
+            Assert(seg.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 32, "Segment exceeded word limit");
+            Assert(longText.Substring(seg.SourceOffset, seg.SourceLength) == seg.Text,
+                $"Segment offset mismatch: '{longText.Substring(seg.SourceOffset, seg.SourceLength)}' != '{seg.Text}'");
+        }
+        // Ensure final word "release." was NOT silently truncated!
+        Assert(segs[^1].Text.Contains("release."), "Tail of long text was silently truncated");
     }
 }
 #endif

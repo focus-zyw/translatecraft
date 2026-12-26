@@ -169,33 +169,30 @@ internal sealed partial class PronunciationLab : UserControl
         var input = text.Trim();
         if (input != lastInput || translation != lastTranslation)
         {
-            lastInput = input; lastTranslation = translation; lines.Clear();
-            if (Regex.IsMatch(input, "[a-zA-Z]"))
-            {
-                var sentences = Regex.Split(input, @"(?<=[.!?])\s+|[\r\n]+").Where(x => Regex.IsMatch(x, "[a-zA-Z]")).ToList();
-                foreach (var s in sentences)
-                {
-                    var words = s.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                    foreach (var chunk in words.Chunk(32)) lines.Add((string.Join(" ", chunk), sentences.Count == 1 && words.Length <= 32 ? translation : ""));
-                }
-            }
+            lastInput = input; lastTranslation = translation;
+            lines.Clear();
+            lines.AddRange(SegmentLongText(input, translation));
             sentence = 0;
+            selectedFocus = null;
+            focusPickMode = false;
+            showAllCues = false;
         }
         principles = pairs = false;
         Reload();
     }
     internal void Leave()
     {
+        flowRevision++;
         Stop(); quizState.ResetToCompare(0); ClearDual(); ForgetRecording(); reference = null; cache.Clear(); reviewing = false; retry.Clear();
         trace.Audio = null;
     }
     void ChangeVoice()
     {
+        flowRevision++;
         Stop();
         if (principles) { MapNote(); return; }
         if (pairs) { ClearDual(); UpdateTracks(); if (quiz && !answered) Replay(); else if (quizState.Mode == PairMode.DualSpeak) BuildPairs(); else Tell("朗读设置已更新"); }
-        else if (analysis == null) Reload();
-        else { reference = null; trace.Audio = null; trace.InvalidateVisual(); UpdateTracks(); Prepare(); }
+        else Reload();
     }
     void SelectMode(bool pair)
     {

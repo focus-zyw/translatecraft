@@ -307,7 +307,8 @@ internal sealed partial class PronunciationLab
         await Idle();
         if (lines.Count != 2 || analysis == null) throw new Exception("Import failed");
         var flowHeader = (System.Windows.Controls.Grid)page.Children[0];
-        var drill = (System.Windows.Controls.Button)((System.Windows.Controls.StackPanel)flowHeader.Children[1]).Children[0];
+        var headerRight = (System.Windows.Controls.StackPanel)flowHeader.Children[1];
+        var drill = (System.Windows.Controls.Button)headerRight.Children[1];
         drill.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
         if (!drill.ContextMenu.IsOpen) throw new Exception("Drill menu did not open");
         drill.ContextMenu.IsOpen = false;
@@ -318,6 +319,24 @@ internal sealed partial class PronunciationLab
         snapshot("lab-drill");
         RunFragment(3); await Idle();
         if (note.Text != "片段播放完成") throw new Exception("Practice gap failed");
+
+        // Batch D verification: interactive focus shift on "I didn't say he stole the money." + thought groups + rapid switch safety
+        StartDrill("对比焦点", 10); await Idle();
+        if (analysis?["focusIndex"]?.GetValue<int>() != 3 || analysis?["focusChanged"]?.GetValue<bool>() != true
+            || !(analysis?["focusExplanation"]?.ToString().Contains("不是他") == true))
+            throw new Exception("Focus drill failed");
+        snapshot("lab-focus");
+        SelectFocusWord(4); await Idle();
+        if (analysis?["focusIndex"]?.GetValue<int>() != 4 || !(analysis?["focusExplanation"]?.ToString().Contains("不是偷") == true))
+            throw new Exception("Focus shift failed");
+
+        // Thought group segmentation & rapid switch cancellation safety
+        StartDrill("意群", 11);
+        StartDrill("意群", 11); // rapid re-trigger must cancel old request cleanly
+        await Idle();
+        if ((analysis?["thoughtGroups"]?.AsArray().Count ?? 0) < 2)
+            throw new Exception("Thought groups missing");
+        snapshot("lab-thought");
         File.WriteAllText("lab-check.txt", $"{correct}/{attempts} | {cache.Count} cached | {reference?.Duration:F2}s");
     }
 }
