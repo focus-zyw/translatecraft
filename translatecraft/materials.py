@@ -38,6 +38,16 @@ CREATE TABLE IF NOT EXISTS material_schedule (
     due INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_material_due ON material_schedule(due);
+-- Keep only aggregate counts when deleting a material cascades to its schedule.
+CREATE TABLE IF NOT EXISTS deleted_introductions (
+    day TEXT PRIMARY KEY,
+    total INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS count_deleted_introductions
+AFTER DELETE ON material_schedule BEGIN
+    INSERT INTO deleted_introductions(day,total) VALUES(OLD.introduced,1)
+    ON CONFLICT(day) DO UPDATE SET total=total+1;
+END;
 CREATE TABLE IF NOT EXISTS material_origins (
     material_id INTEGER NOT NULL REFERENCES personal_materials(id) ON DELETE CASCADE,
     channel TEXT NOT NULL CHECK(channel IN ('web','hud','extension')),

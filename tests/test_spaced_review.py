@@ -86,3 +86,36 @@ class DailyReviewTests(unittest.TestCase):
         self.request("delete", kind="sentence", id=card["id"], base=2)
         self.assertIsNone(self.request()["upcoming"])
         self.assertEqual(self.store.load_review(), [])
+
+    def test_deleting_rated_card_does_not_reopen_daily_slot(self):
+        for i in range(11):
+            self.save("word" + str(i))
+        batch = self.request()
+        for _ in range(10):
+            card = batch["card"]
+            self.score(card, "easy")
+            self.request("delete", kind="word", id=card["id"], base=card["current_version"])
+            batch = self.request()
+        other = TranslationStore(self.path)
+        self.addCleanup(other.close)
+        batch = other.material_request(dict(action="daily"))
+        self.assertEqual(batch["new"], 0)
+        self.assertIsNone(batch["card"])
+        self.assertEqual(datetime.fromtimestamp(batch["upcoming"]), datetime(2026, 1, 11))
+        self.clock.now.return_value = datetime(2026, 1, 11)
+        self.assertEqual(self.request()["card"]["source_text"], "word10")
+
+    def test_revision_and_restore_keep_existing_schedule(self):
+        self.save(notes="original")
+        card = self.request()["card"]
+        scheduled = self.score(card, "good")["scheduled"]
+        key = dict(kind="word", id=card["id"])
+        self.request("save", **key, base=1, notes="edited")
+        self.assertEqual(self.request()["upcoming"], scheduled)
+        self.request("save", **key, base=2, content="您好")
+        self.assertEqual(self.request()["upcoming"], scheduled)
+        self.request("restore", **key, base=3, version=1)
+        self.assertEqual(self.request()["upcoming"], scheduled)
+        self.clock.now.return_value = datetime.fromtimestamp(scheduled)
+        current = self.request()["card"]
+        self.assertEqual((current["attempts"], current["content"], current["notes"]), (1, "你好", "original"))

@@ -50,7 +50,10 @@ def exchange(db, data):
     now = int(datetime.now().timestamp())
     today = datetime.fromtimestamp(now).date()
     day = today.isoformat()
-    introduced = db.execute("SELECT count(*) FROM material_schedule WHERE introduced=?", (day,)).fetchone()[0]
+    introduced = db.execute("""
+        SELECT count(*) + coalesce((SELECT total FROM deleted_introductions WHERE day=?), 0)
+        FROM material_schedule WHERE introduced=?
+    """, (day, day)).fetchone()[0]
     scheduled = None
     if data["action"] == "rate":
         scheduled = _rate(db, data, now, today, introduced < NEW_PER_DAY)
