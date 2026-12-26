@@ -466,11 +466,19 @@ function setupPronunciation(speech, getEnglish, collect) {
     timer = setTimeout(async () => {
       const hit = wordAt(region, x, y);
       if (!hit) return;
+      const readText = () => region === input ? input.value : region.textContent;
+      const original = readText();
+      function stillCurrent() {
+        if (id !== hoverId) return false;
+        if (region.isConnected && readText() === original) return true;
+        hide();
+        return false;
+      }
       try {
         const data = await lookup(hit.word);
-        if (id !== hoverId || !region.isConnected) return;
+        if (!stillCurrent()) return;
         function show(token, message) {
-          if (id !== hoverId || !region.isConnected) return;
+          if (!stillCurrent()) return;
           render(card, data, token, message, hit.context !== hit.word, hit.context === hit.word ? "" : hit.context);
           card.hidden = false;
           const below = hit.rect.bottom + 6;
