@@ -62,6 +62,14 @@ public partial class Shell
         var cfg = await Api.Request("/api/settings");
         var panel = new StackPanel { Margin = new Thickness(28, 10, 28, 22) };
         var win = Dialog("运行设置", Scroll(panel), 640, 740);
+        panel.Children.Add(Caption("本机服务已连接  ·  " + Api.Address, 17));
+        panel.Children.Add(Caption($"网页选文未送达时，请将扩展端口设为 {Api.Address.Port}，并重新加载扩展。"));
+        try
+        {
+            int count = NAudio.Wave.WaveInEvent.DeviceCount;
+            panel.Children.Add(Caption(count > 0 ? $"检测到 {count} 个录音设备，可在发音实验室切换。" : "未检测到麦克风，请检查系统声音输入和桌面应用权限。"));
+        }
+        catch (Exception ex) { panel.Children.Add(Caption("无法枚举录音设备 · " + ex.Message)); }
         var fields = new Dictionary<string, TextBox>();
         void Edit(string key, string name)
         {
@@ -162,7 +170,8 @@ public partial class Shell
         goal.Width = 85;
         var bar = new WrapPanel();
         var day = stats["days"]!.AsArray().Last()!;
-        bar.Children.Add(Caption($"今日 {day["total"]} 项    连续 {stats["streak"]} 天    每日目标   "));
+        var total = Caption($"今日 {day["total"]} 项    连续 {stats["streak"]} 天    每日目标   ");
+        bar.Children.Add(total);
         bar.Children.Add(goal);
         bar.Children.Add(ActionButton("更新", async () =>
         {
@@ -199,7 +208,12 @@ public partial class Shell
                 ratings.Children.Add(ActionButton(name + (interval == 0 ? " · 10 分钟" : $" · {interval} 天"), async () =>
                 {
                     ratings.IsEnabled = false;
-                    try { ShowCard(await Api.Request("/api/materials", new { action = "rate", id = card["id"], @base = card["current_version"], attempts = card["attempts"], rating = key })); }
+                    try
+                    {
+                        ShowCard(await Api.Request("/api/materials", new { action = "rate", id = card["id"], @base = card["current_version"], attempts = card["attempts"], rating = key }));
+                        var latest = await Api.Request("/api/learning");
+                        total.Text = $"今日 {latest["days"]!.AsArray().Last()!["total"]} 项    连续 {latest["streak"]} 天    每日目标   ";
+                    }
                     finally { ratings.IsEnabled = true; }
                 }));
             }

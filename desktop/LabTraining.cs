@@ -21,7 +21,6 @@ internal sealed partial class PronunciationLab
         var take = Take.Parse(text, lang, result);
         var previous = training.Matches(text, lang).FirstOrDefault();
         training.Add(take);
-        DrawDaily();
         graded = true;
         string summary = ProgressLabel(take, previous);
         report.Children.Add(Split(Text($"同一练习   ·   第 {training.Matches(text, lang).Count()} 次    {summary}    {training.Error}", 14, "Accent"),
@@ -54,7 +53,7 @@ internal sealed partial class PronunciationLab
             {
                 if (MessageBox.Show(win, "删除所有口音的跟读文本和评分？此操作无法撤销。", "清空训练档案",
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-                try { training.Clear(); report.Children.Clear(); shadowDone.Clear(); DrawDaily(); win.Close(); }
+                try { training.Clear(); report.Children.Clear(); shadowDone.Clear(); win.Close(); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { MessageBox.Show(win, "无法清空档案，请检查文件权限。"); }
             }), new Thickness(0, 0, 0, 15));
         DockPanel.SetDock(header, Dock.Top); root.Children.Add(header);

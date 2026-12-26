@@ -145,15 +145,23 @@ public partial class Shell
 
     string Generated => (Variants is { Count: > 0 } v ? v[variant]!["text"] : result?["translation"])?.ToString() ?? "";
 
-    void Import(Shell other)
+    bool Import(Shell other)
     {
+        if (!CanReplace(this)) return false;
+        bool target = other.Target.SelectionLength > 0;
+        var selection = target ? other.Target : other.Source;
         ShowLab(false);
         direction = other.direction;
         gear = other.gear;
         Source.Text = other.Source.Text;
         Reset();
         if (other.result != null) { Present(other.result); Choose(other.variant); }
+        importedOrigin = "hud";
         Reveal();
+        var editor = target ? Target : Source;
+        editor.Focus();
+        editor.Select(selection.SelectionStart, selection.SelectionLength);
+        return true;
     }
 
     string expression = "", meaning = "", phonetic = "";

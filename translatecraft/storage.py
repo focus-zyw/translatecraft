@@ -110,13 +110,14 @@ class TranslationStore:
 
     def material_request(self, data: dict) -> dict:
         with self._lock, self._conn:
-            write = data.get("action") in ("save", "restore", "delete", "rate", "mastery", "book_save")
+            write = data.get("action") in ("save", "restore", "delete", "rate", "mastery", "book_save", "enroll", "unenroll")
             self._conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             if data.get("action") in ("wordbooks", "mastery", "book_save"):
                 return wordbooks.exchange(self._conn, data)
             if data.get("action") in ("daily", "rate"):
                 return spaced_review.exchange(self._conn, data)
-            return materials.exchange(self._conn, data)
+            origin = data.get("origin") if data.get("action") == "save" else None
+            return materials.exchange(self._conn, data, origin if origin in ("hud", "extension") else "web")
 
     @staticmethod
     def _cache_hash(text: str, gear: int, direction: str, glossary_fp: str) -> str:

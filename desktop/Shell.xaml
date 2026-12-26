@@ -9,14 +9,14 @@
    <Grid DockPanel.Dock="Bottom" Height="255" x:Name="Landscape">
     <Image Source="{DynamicResource Vista}" Stretch="Fill"/>
     <DockPanel VerticalAlignment="Bottom" Margin="18,16" LastChildFill="False">
-     <Button Foreground="White" Tag="settings" Content="⚙　设置" ToolTip="设置与术语表"/>
+     <Button Foreground="White" Tag="settings" Content="⚙ 设置与诊断" ToolTip="设置与术语表"/>
      <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Foreground="White" Content="&#xE7E8;" Tag="exit" ToolTip="退出 TranslateCraft"/>
      <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Foreground="White" Content="&#xE790;" Tag="theme" ToolTip="切换明暗"/>
     </DockPanel>
    </Grid>
    <StackPanel Margin="16,0">
     <ContentControl ContentTemplate="{StaticResource Brand}" Content="brand" FontSize="19" Margin="9,26"/>
-    <Button Tag="history" HorizontalContentAlignment="Left" Background="{DynamicResource Paper}" Foreground="{DynamicResource Muted}" Padding="14,10" Margin="2,0,2,18" Content="搜索记录　　　   Ctrl K"/>
+    <Button Tag="library" HorizontalContentAlignment="Left" Background="{DynamicResource Paper}" Foreground="{DynamicResource Muted}" Padding="14,10" Margin="2,0,2,18" Content="搜索资料　　　   Ctrl K"/>
     <StackPanel x:Name="Nav"/>
    </StackPanel>
   </DockPanel>
@@ -44,6 +44,12 @@
     <TextBlock x:Name="Status" VerticalAlignment="Center" Text="正在连接本机服务…" FontSize="12" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"/>
    </DockPanel>
   </Border>
+  <DockPanel DockPanel.Dock="Top" x:Name="Offer" Visibility="Collapsed" Margin="38,6">
+   <Button DockPanel.Dock="Right" Tag="ignore" Content="忽略"/>
+   <Button DockPanel.Dock="Right" Tag="accept" Content="放入原文" Foreground="{DynamicResource Accent}"/>
+   <TextBlock DockPanel.Dock="Left" Text="浏览器选文　" VerticalAlignment="Center"/>
+   <TextBlock x:Name="OfferText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+  </DockPanel>
   <Grid>
   <ContentControl x:Name="LabHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
   <DockPanel x:Name="Page" Margin="38,17,38,16">

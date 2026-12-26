@@ -1221,7 +1221,8 @@
       learn("count").textContent = today.total + " / " + data.goal + " 项";
       learn("meter").max = data.goal;
       learn("meter").value = today.total;
-      learn("detail").textContent = "跟读 " + today.practice + " · 记住了 " + today.known + " · 还要练 " + today.retry;
+      learn("detail").textContent = "跟读 " + today.practice + " · 记住了 " + today.known + " · 还要练 " + today.retry +
+        " · 发音 " + (today.shadow || 0) + " · 盲听 " + (today.listening || 0) + " · 听写 " + (today.dictation || 0) + " · 复述 " + (today.recall || 0);
       const left = Math.max(0, data.goal - today.total);
       learn("status").textContent = (write ? "已保存 · " : "") + (left ? "今天还差 " + left + " 项" : "今日目标已达成");
       learn("stats").textContent = "连续学习 " + data.streak + " 天 · 累计 " + data.lifetime + " 项";
@@ -1232,7 +1233,7 @@
         const col = document.createElement("div");
         const bar = document.createElement("i");
         bar.style.height = (day.total / peak * 76 + 2) + "px";
-        col.title = day.day + " · 训练 " + day.practice + " · 复习 " + (day.known + day.retry);
+        col.title = day.day + " · 训练 " + (day.practice + (day.completed || 0)) + " · 复习 " + (day.known + day.retry);
         col.append(String(day.total), bar, index === 6 ? "今天" : day.day.slice(5).replace("-", "/"));
         return col;
       }));

@@ -60,6 +60,7 @@ public partial class Shell
         if (grade["reviewed"]!.GetValue<int>() != 1) throw new Exception("grade failed");
         var books = await Api.Request(materials, new { action = "wordbooks", exam = "cet4", page = 1 });
         if (books["items"]!.AsArray().Count == 0) throw new Exception("no CET4 words");
+        if (Environment.GetEnvironmentVariable("TC_TEST_STUDY") == "1") { Show(); await CheckToday(); CheckLibrary(); }
         if (Environment.GetEnvironmentVariable("TC_TEST_LAB") == "1")
         {
             app.Theme(false);
@@ -70,7 +71,12 @@ public partial class Shell
             ShowLab(false);
             if (Page.Visibility != Visibility.Visible) throw new Exception("Home navigation failed");
         }
-        if (Environment.GetEnvironmentVariable("TC_TEST_READER") == "1") await CheckReader();
+        if (Environment.GetEnvironmentVariable("TC_TEST_READER") == "1")
+        {
+            Source.Text = "Good design makes complex things feel simple.";
+            await Translate("fast");
+            await CheckReader();
+        }
     }
 
     async Task CheckReader()

@@ -50,6 +50,8 @@ internal sealed partial class PronunciationLab
             if (!shadowing || player.Recording || !beats.Any(b => b.BorderThickness.Bottom > 0)) throw new Exception("Shadow mode");
             snapshot("lab-shadow"); await Idle();
             if (shadowing || recording != null || !note.Text.Contains("未开启麦克风")) throw new Exception("Shadow cleanup");
+            var persisted=await RefreshPlan();
+            if(!persisted["completed"]!.AsArray().Any(x=>x!.ToString()==TaskKey(Target)))throw new Exception("Shadow progress lost");
             var sample = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine("..", "..", "tests", "wpf_score.json")))!;
             recording = reference;
             UpdateTracks();
@@ -64,7 +66,6 @@ internal sealed partial class PronunciationLab
             var plan = DailyPlan(DateTime.Today);
             if (plan.Count != 3 || plan[0].Text != "meet" || plan[1].Text != Target || plan.Any(l => l.Done)) throw new Exception("Daily selection failed");
             shadowDone.Add((DateTime.Today, Lang, "meet"));
-            ToggleDaily(); await Idle(); snapshot("lab-daily"); ToggleDaily();
             if (!DailyPlan(DateTime.Today)[0].Done) throw new Exception("Daily progress failed");
             shadowDone.Clear(); training.Clear();
             training.Add(fixture with { Total = 70, Phones = [new SoundGrade("ship", "ɪ", 50)] });

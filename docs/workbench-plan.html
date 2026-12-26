@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TranslateCraft · 山岚工作台设计提案</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#182d50;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;display:grid;grid-template-columns:225px 1fr;min-height:100vh}button,input,textarea{font:inherit;color:inherit}button{border:0;cursor:pointer;background:transparent;border-radius:8px;padding:9px 15px}button:hover{background:#e9f0ff;color:#215acb}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #75b3ff}button:disabled{opacity:.45;cursor:default}aside{display:flex;flex-direction:column;gap:6px;background:#eef3fb url(../desktop/Assets/day.png) no-repeat bottom center/100% auto;padding:27px 17px 190px}aside button{text-align:left}aside b{font:700 20px "Segoe UI",sans-serif;margin:0 6px 25px;display:flex;align-items:center;gap:9px}b i{font:italic 800 20px Georgia;background:#275fec;color:white;width:30px;line-height:30px;border-radius:9px;text-align:center}.search{display:flex;justify-content:space-between;background:white;margin-bottom:16px;color:#597195;font-size:14px}small,span{color:#667a98;font-size:13px}aside small{margin:16px 14px 4px}aside em{font-style:normal;display:inline-block;width:30px;font-size:18px}aside .on,.main,.main:hover{background:#245bd6;color:white}.on:hover{color:white;background:#244eb8}.main:hover{background:#1947b3}main{min-width:0}header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{height:70px;padding:0 4%;border-bottom:1px solid #dfe7f3}header span{font-size:14px}section{width:92%;max-width:1140px;margin:38px auto}h1{font-size:27px;font-weight:600;margin:2px 0 8px}h2{font-size:18px;font-weight:600;margin:0}p{margin:7px 0 20px}article{margin:20px 0;padding:22px 25px;border:1px solid #dae4f3;border-radius:15px}article .row+div{margin-top:20px}.dual{display:grid;grid-template-columns:1fr 1fr;gap:18px}textarea{width:100%;resize:vertical;border:none;background:transparent;padding:0;font-size:20px;line-height:1.85;margin:22px 0 12px;min-height:155px}.en{font:24px/1.55 Georgia,serif}footer{padding:12px 0 0;border-top:1px solid #e3eafa}.accent{color:#255acc}.teal{color:#107668}.hint{background:#eff5ff;padding:21px 24px;border-radius:14px;margin:15px 0 25px}.hint p{margin-bottom:0}.hint span{font-size:14px}.large{font-size:22px;max-width:760px;margin:24px 0}.meter{height:7px;border-radius:5px;background:#e4ebf7;margin-top:14px}.meter div{background:#168477;height:7px;border-radius:5px}input{border:1px solid #ccd8eb;padding:12px 16px;border-radius:8px;width:100%;margin:14px 0}.task{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e1e9f5;padding:18px 0;gap:16px}.task button{flex-shrink:0}#notice{min-height:24px;color:#107668;margin-top:16px}.tag{background:#edf3ff;color:#2155b9;padding:5px 10px;border-radius:7px}.beat{display:flex;align-items:end;gap:8px;margin:30px 0}.beat div{flex:auto;text-align:center;border-bottom:2px solid #c8d5ea;font-family:Georgia;font-size:17px;padding-bottom:9px}.beat .stress{font-weight:700;border-bottom:7px solid #2862dc;color:#245bd6}.beat .now{background:#e4f7f3;border-color:#0f8b7e}.help{margin:24px 0;color:#60718e;font-size:14px}a{color:#2356b9}button{white-space:nowrap}#content{overflow-wrap:anywhere}@media(max-width:900px){body{display:block}aside{flex-direction:row;flex-wrap:wrap;background-image:none;padding:10px}aside b,aside small{display:none}aside button,.search{margin:0;padding:6px 9px}.dual{grid-template-columns:1fr;gap:0}textarea{min-height:98px}.beat{flex-wrap:wrap}section{margin:20px auto}header{height:auto;padding:15px 4%}}
+</style>
+<aside>
+<b><i>T</i> TranslateCraft</b>
+<button class="search" data-page="library">搜索资料 <span>Ctrl K</span></button>
+<button data-page="desk"><em>⇄</em>互译工作台</button>
+<button data-page="library"><em>▤</em>个人资料库</button>
+<small>学习中心</small>
+<button data-page="today"><em>◷</em>今日学习</button>
+<button data-page="lab"><em>◫</em>发音实验室</button>
+<small>应用</small>
+<button data-page="settings"><em>⚙</em>设置与诊断</button>
+</aside>
+<main>
+<header><span id="crumb"></span><div><small>交互原型 · 仅当前页面有效</small>　<button onclick="location.reload()">重置演示</button></div></header>
+<section><div id="content"></div><div id="notice" role="status"></div><div class="help">建议体验顺序　保存定稿 → 加入练习 → 今日学习 → 资料库插入原文。所有内容均为演示数据，不调用模型、麦克风或本机服务。</div></section>
+</main>
+<script>
+const get=id=>document.getElementById(id), box=get('content'), msg=get('notice')
+const original='Retry only if the operation is idempotent.'
+const state={source:original,target:'只有当操作具备幂等性时，才重试。',saved:null,queued:false,recalled:false,echo:false,answer:'',page:'desk'}
+const names={desk:'互译工作台',library:'个人资料库',today:'今日学习',lab:'发音实验室',settings:'设置与诊断'}
+let timer
+const btn=(label,run,primary=false)=>'<button class="'+(primary?'main':'accent')+'" onclick="'+run+'">'+label+'</button>'
+function nav(page){
+clearInterval(timer);state.page=page;msg.textContent=''
+get('crumb').textContent='山岚工作台　 /　'+names[page]
+document.querySelectorAll('aside button').forEach(b=>b.classList.toggle('on',b.dataset.page===page&&!b.classList.contains('search')))
+;({desk,library,today,lab,settings})[page]()
+}
+function desk(){
+box.innerHTML='<div class="row"><h1>互译工作台</h1><button onclick="nav(\'library\')">从资料库插入 ↗</button></div>'+
+'<div class="dual"><article><div class="row"><h2>英文原文</h2><span>技术文档</span></div><textarea id="source" class="en" aria-label="英文原文"></textarea><footer><span>示例任务 · 接口重试策略</span><button onclick="toggleHint()">精读选句</button></footer></article>'+
+'<article><div class="row"><h2>中文译文</h2><span class="teal">可编辑</span></div><textarea id="target" aria-label="中文译文"></textarea><footer><span>保留原始版本</span>'+btn('保存定稿','save()',true)+'</footer></article></div>'+
+'<div id="insight" class="hint" hidden><b>only if　必要条件</b><p>不具备幂等性时不能重试。具备幂等性时，原句没有要求一定重试。</p></div>'+
+'<div id="next"></div>'
+for(const id of ['source','target']){get(id).value=state[id];get(id).oninput=e=>{state[id]=e.target.value;get('next').innerHTML='';msg.textContent='草稿已更改，保存后可在资料库查找。'}}
+if(state.saved&&state.saved.source===state.source&&state.saved.target===state.target)next()
+}
+function toggleHint(){if(state.source!==original){msg.textContent='此原型仅提供初始例句的精读说明。';return}get('insight').hidden=!get('insight').hidden}
+function save(){
+if(!state.source.trim()||!state.target.trim()){msg.textContent='请先补齐原文和译文。';return}
+if(!state.saved||state.source!==state.saved.source||state.target!==state.saved.target){
+state.saved={source:state.source,target:state.target};state.queued=false;state.echo=false;state.recalled=false;state.answer=''}
+next()
+}
+function next(){
+get('next').innerHTML='<div class="row hint"><b class="teal">✓ 已保存至个人资料库</b><div>'+btn('查看定稿',"nav('library')")+btn(state.queued?'去今日学习':'加入练习','queue()',true)+'</div></div>'
+}
+function queue(){state.queued=true;nav('today')}
+function library(){
+box.innerHTML='<h1>个人资料库</h1><input id="filter" aria-label="搜索" placeholder="搜索原文或定稿，例如 idempotent"><div id="hits"></div>'
+function search(){
+const s=state.saved,hits=get('hits')
+if(!s||!(s.source+' '+s.target).toLowerCase().includes(get('filter').value.trim().toLowerCase())){hits.innerHTML='<div class="hint">没有匹配的定稿。请尝试其他关键词，或先在工作台保存。</div>';return}
+hits.innerHTML='<article><span class="tag">个人定稿</span><p class="en" id="en"></p><p id="zh"></p><footer>'+btn('加入练习','queue()')+btn('插入原文到写作草稿','insert()',true)+'</footer></article>'
+get('en').textContent=s.source;get('zh').textContent=s.target
+}
+box.insertAdjacentHTML('beforeend','<h2>写作草稿</h2><textarea id="draft" aria-label="写作草稿" class="en" placeholder="在这里放置光标，插入已保存的表达。"></textarea>')
+get('draft').value=state.draft||'';get('draft').oninput=e=>state.draft=e.target.value;get('filter').oninput=search;search();get('filter').focus()
+}
+function insert(){const draft=get('draft');draft.setRangeText(state.saved.source,draft.selectionStart,draft.selectionStart,'end');state.draft=draft.value;draft.focus();msg.textContent='已插入草稿，原定稿未改变。'}
+function today(){
+const done=+state.recalled+Number(state.echo&&state.queued)
+box.innerHTML='<div class="row"><h1>今日学习</h1><b class="teal">'+done+' / '+(state.queued?2:0)+' 项</b></div><div class="meter"><div style="width:'+done*50+'%"></div></div>'
+if(!state.queued){box.insertAdjacentHTML('beforeend','<article>今天还没有练习。保存后可以自行选择加入。 '+btn('前往工作台',"nav('desk')",true)+'</article>');return}
+box.insertAdjacentHTML('beforeend','<article><div class="row"><span class="tag">01　原句回忆</span><span>来自个人定稿</span></div><p class="large" id="prompt"></p><textarea id="attempt" aria-label="回忆答案" placeholder="先试着用英语写出原句，再对照自己的版本。"></textarea><div id="answer" hidden><span>原文参考</span><p class="en" id="ref"></p><button class="main" onclick="finish()">完成对照</button></div><button id="reveal" onclick="reveal()">查看原文</button></article><div class="task"><div><b>02　影子跟读</b>　<span>同一条材料</span></div>'+btn(state.echo?'已练 · 再练':'练习节奏',"nav('lab')",true)+'</div>')
+get('prompt').textContent=state.saved.target;get('attempt').value=state.answer;get('attempt').oninput=e=>state.answer=e.target.value
+if(state.recalled)get('reveal').textContent='✓ 已完成 · 再看原文'
+}
+function reveal(){if(!state.answer.trim()){msg.textContent='请写下你的尝试。';return}msg.textContent='';get('reveal').hidden=true;get('answer').hidden=false;get('ref').textContent=state.saved.source}
+function finish(){state.recalled=true;today();msg.textContent='已完成一次对照。仅记录完成，不自动判为掌握。'}
+function lab(){
+box.innerHTML='<div class="row"><h1>发音实验室</h1><span class="tag">自然语流</span></div><article><span>蓝色为示例重读位置，绿色跟随播放进度</span><p class="en" id="phrase"></p><div class="beat" id="beats"></div><footer><span>节拍演示 · 不播放声音</span>'+btn('开始跟读演示','play()',true)+'</footer></article>'+btn('回到今日学习',"nav('today')")
+const text=state.saved?.source||original;get('phrase').textContent=text
+text.trim().split(/\s+/).forEach((word,i)=>{const el=document.createElement('div');el.textContent=word;if(text===original&&[0,1,4,6].includes(i))el.className='stress';get('beats').append(el)})
+}
+function play(){clearInterval(timer);const list=[...get('beats').children];let i=0;timer=setInterval(()=>{list.forEach((el,n)=>el.classList.toggle('now',i===n));if(i++>=list.length){clearInterval(timer);if(state.queued)state.echo=true;msg.textContent=state.queued?'本轮已计入今日学习。':'演示结束，未加入计划。'}},350)}
+function settings(){box.innerHTML='<h1>设置与诊断</h1><p>预览不同故障下的处理方式。以下状态为模拟。</p>'+[['本机服务','连接中断时保留草稿，允许手动重连。'],['模型服务','不可用时可查词、搜索定稿和复习。'],['麦克风与朗读','没有输入设备也能进行听辨和无录音跟读。'],['评分与隐私','发送前显示服务、文本、时长和费用提示。'],['个人数据','分别管理历史、定稿、训练记录、导出和恢复。']].map(r=>'<div class="task"><b>'+r[0]+'</b><div>'+r[1]+'</div></div>').join('')}
+document.querySelectorAll('[data-page]').forEach(el=>el.onclick=()=>nav(el.dataset.page))
+document.onkeydown=e=>{if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();nav('library')}}
+nav('desk')
+</script></html>

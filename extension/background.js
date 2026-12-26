@@ -161,8 +161,25 @@ async function collectMaterial(kind, english, chinese = "") {
   }
 }
 
+async function sendSelection(text) {
+  if (!text?.trim() || text.length > 12000) return "请选取 1 至 12000 个字符";
+  try {
+    const { port } = await getSettings();
+    const response = await fetch(`http://127.0.0.1:${port}/api/desktop/selection`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }), signal: AbortSignal.timeout(8000),
+    });
+    const result = await response.json();
+    return response.ok && result.sent ? "已发送至工作台，请确认选文" : result.error || "请更新工作台";
+  } catch {
+    return "请检查工作台是否启动及扩展端口设置";
+  }
+}
+
 function registerContextMenus() {
   chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: "tc-open-desk", title: "发送选文到互译工作台",
+      contexts: ["selection"], documentUrlPatterns: ["http://*/*", "https://*/*"] });
     for (const [kind, name] of Object.entries(materialNames)) {
       chrome.contextMenus.create({ id: "tc-collect-" + kind, title: "收藏选文到" + name,
         contexts: ["selection"], documentUrlPatterns: ["http://*/*", "https://*/*"] });
@@ -188,13 +205,14 @@ chrome.runtime.onStartup.addListener(registerContextMenus);
 
 function handleContextMenu(info, tab) {
   if (!tab || !tab.id) return;
-  if (String(info.menuItemId).startsWith("tc-collect-")) {
+  const desk = info.menuItemId === "tc-open-desk";
+  if (desk || String(info.menuItemId).startsWith("tc-collect-")) {
     const kind = info.menuItemId.slice("tc-collect-".length);
-    return collectMaterial(kind, info.selectionText).then(async message => {
+    return (desk ? sendSelection(info.selectionText) : collectMaterial(kind, info.selectionText)).then(async message => {
       const reply = await sendToTabWithAutoInject(tab.id, { type: "TC_COLLECTION_STATUS", message });
       if (!reply.ok) {
         chrome.action.setTitle({ tabId: tab.id, title: message });
-        chrome.action.setBadgeText({ tabId: tab.id, text: message.startsWith("已收藏") ? "✓" : "!" });
+        chrome.action.setBadgeText({ tabId: tab.id, text: message.startsWith("已") ? "✓" : "!" });
       }
     });
   }

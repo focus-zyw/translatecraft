@@ -11,6 +11,7 @@ internal sealed partial class PronunciationLab
     void ForgetRecording()
     {
         recording = null;
+        recordingAttempt = null;
         graded = false;
         trace.Visibility = Visibility.Visible;
         tracks.Children.Clear();
@@ -41,7 +42,7 @@ internal sealed partial class PronunciationLab
             {
                 var result = await api.Request("/api/speech/assess", new { text, lang, pcm = mine.Samples, consent = true }, ct);
                 ct.ThrowIfCancellationRequested();
-                if (recording == mine) { RenderScore(result, mine, lang); SaveTake(text, lang, result); }
+                if (recording == mine) { RenderScore(result, mine, lang); SaveTake(text, lang, result); await Complete(text, "shadow", "complete", recordingAttempt); }
             }
             finally { assessing = false; RecordControls(); }
         });

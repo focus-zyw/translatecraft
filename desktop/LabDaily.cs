@@ -1,14 +1,10 @@
-using System.Windows;
-using System.Windows.Controls;
-
 namespace TranslateCraft;
 
 internal sealed partial class PronunciationLab
 {
     internal record Lesson(string Text, string Reason, bool Done);
-    readonly StackPanel daily = new();
     readonly HashSet<(DateTime Date, string Accent, string Text)> shadowDone = new();
-    List<Lesson> DailyPlan(DateTime today)
+    internal List<Lesson> DailyPlan(DateTime today)
     {
         var date = today.Date;
         var history = training.Items.Where(t => t.Lang == Lang).ToArray();
@@ -39,34 +35,5 @@ internal sealed partial class PronunciationLab
         for (int i = 0; i < samples.Length && plan.Count < 3; i++)
             Add(samples[(date.DayOfYear + i) % samples.Length].Text, "影子跟读");
         return plan;
-    }
-    void DrawDaily()
-    {
-        daily.Children.Clear();
-        if (daily.Visibility == Visibility.Collapsed) return;
-        var plan = DailyPlan(DateTime.Today);
-        var count = plan.Count(l => l.Done);
-        daily.Children.Add(Split(Text($"今日训练    {count} / {plan.Count}     ·     {Lang}", 16, "Accent"),
-            Btn("收起", () => daily.Visibility = Visibility.Collapsed), new Thickness(0)));
-        foreach (var lesson in plan)
-        {
-            var btn = Btn(lesson.Done ? "已练 · 再练" : "开始", () =>
-            {
-                daily.Visibility = Visibility.Collapsed;
-                Enter(lesson.Text, "");
-            });
-            var info = Text(lesson.Reason, 13, lesson.Done ? "Pitch" : "Muted"); info.Width = 173;
-            var title = Text(lesson.Text, 16, "Ink", "Georgia");
-            title.TextWrapping = TextWrapping.NoWrap; title.TextTrimming = TextTrimming.CharacterEllipsis; title.ToolTip = lesson.Text;
-            var line = new DockPanel(); line.Children.Add(info); line.Children.Add(title);
-            daily.Children.Add(Split(line, btn, new Thickness(0, 3, 0, 3)));
-        }
-        daily.Children.Add(Text("完成影子跟读或获得评分即计入今日训练。未评分的跟读进度仅本次运行有效。", 12, "Muted"));
-    }
-    void ToggleDaily()
-    {
-        daily.Visibility = daily.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        if (daily.Visibility == Visibility.Visible) scroll.ScrollToTop();
-        DrawDaily();
     }
 }

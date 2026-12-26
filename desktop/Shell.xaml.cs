@@ -78,15 +78,12 @@ public partial class Shell : Window
             };
             Editors.Height = 300;
             NavItem("互译工作台", "home", "\uE8C1");
-            NavItem("长难句精读", "grammar", "\uE736");
-            NavItem("翻译历史", "history", "\uE81C");
-            NavItem("个人定稿", "final", "\uE8A5");
+            NavItem("个人资料库", "library", "\uE8F1");
             var label = new TextBlock { Text = "学习中心", Margin = new Thickness(16, 20, 0, 10), FontSize = 12 };
             label.SetResourceReference(ForegroundProperty, "Muted");
             Nav.Children.Add(label);
+            NavItem("今日学习", "today", "\uE72C");
             NavItem("发音实验室", "lab", "\uE9D9");
-            NavItem("个人材料库", "materials", "\uE8F1");
-            NavItem("今日复习", "review", "\uE72C");
             AllowDrop = true;
             PreviewDragOver += (_, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) { e.Effects = DragDropEffects.Copy; e.Handled = true; } };
             PreviewDrop += async (_, e) =>
@@ -98,7 +95,9 @@ public partial class Shell : Window
             foreach (var (title, tag) in new[] { ("表达解析", "lookup"), ("音标与朗读", "ipa"), ("句法分析", "grammar"), ("AI 精讲", "ai"), ("语法检查", "proof"), ("追问", "ask"), ("跟读", "practice") })
                 Tabs.Children.Add(new Button { Content = title, Tag = tag });
         }
-        Source.TextChanged += (_, _) => Reset();
+        Source.GotKeyboardFocus += (_, _) => sourceLastFocused = true;
+        Target.GotKeyboardFocus += (_, _) => sourceLastFocused = false;
+        Source.TextChanged += (_, _) => { importedOrigin = "web"; Reset(); };
         Target.TextChanged += (_, _) => OutputHint.Visibility = Target.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Closing += (_, e) =>
         {
@@ -173,6 +172,12 @@ public partial class Shell : Window
     void Keys(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (!hud && Keyboard.Modifiers == ModifierKeys.Control && key == Key.K)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) _ = Run("library");
+            return;
+        }
         if (LabHost.IsVisible)
         {
             if (!e.IsRepeat) e.Handled = lab?.Shortcut(key) == true;
@@ -229,7 +234,9 @@ public partial class Shell : Window
                 case "hide": Dismiss(); return;
                 case "pin": pinned = !pinned; Pin.SetResourceReference(ForegroundProperty, pinned ? "Accent" : "Muted"); Report(pinned ? "已固定，复制后保留窗口" : "已取消固定"); return;
                 case "home": Source.Focus(); return;
-                case "new": direction = "auto"; gear = 1; Source.Clear(); Reset(); Source.Focus(); return;
+                case "ignore": ClearOffer(); return;
+                case "accept": AcceptOffer(); return;
+                case "new": if (!CanReplace(this)) return; direction = "auto"; gear = 1; Source.Clear(); Reset(); Source.Focus(); return;
                 case "input": app.Hud.Pop(""); return;
                 case "sourceCopy": CopyText(Source.Text); return;
                 case "copy":
@@ -238,7 +245,7 @@ public partial class Shell : Window
                     return;
                 case "desk":
                 case "read":
-                    app.Desk.Import(this);
+                    if (!app.Desk.Import(this)) return;
                     if (!pinned) Dismiss();
                     if (action == "read") await app.Desk.Run("lookup");
                     return;
@@ -280,6 +287,8 @@ public partial class Shell : Window
                 case "learning": await Statistics(); break;
                 case "settings": await Settings(); break;
                 case "review": await Review(); break;
+                case "library": StopLab(); Library(); break;
+                case "today": await Today(); break;
                 case "history": case "final": case "materials": await Browse(action); break;
                 case "stop": Cancel(); Api.Command("stop"); Report("已停止"); break;
                 case "sourceAudio":

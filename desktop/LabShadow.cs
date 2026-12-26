@@ -186,10 +186,13 @@ internal sealed partial class PronunciationLab
                     Tell(mine.Quiet || mine.Pitch.All(p => p == 0) ? "录音较弱，未取得稳定音高，请检查耳机与麦克风。" : "跟读完成 · 点击对比或查看音高对齐");
                 }
                 else Tell("影子跟读完成 · 未开启麦克风");
-                if ((!record || recording is { Quiet: false }) && DailyPlan(DateTime.Today).Any(l => l.Text == Target))
-                    shadowDone.Add((DateTime.Today, Lang, Target));
-                DrawDaily();
                 Timeline(0);
+                if (!record || recording is { Quiet: false })
+                {
+                    var id = Guid.NewGuid().ToString("N");
+                    if (record) recordingAttempt = id;
+                    await Complete(Target, "shadow", "complete", id);
+                }
             }
             finally
             {

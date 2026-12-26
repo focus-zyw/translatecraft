@@ -310,11 +310,34 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         qs = parse_qs(parsed_url.query)
-        if path == "/api/materials/collect":
+        if path in ("/api/learning/today", "/api/learning/attempts"):
+            from . import study
+            body = self._read_json_body()
+            if not self._is_workbench_json():
+                self._send_json({"error": "仅限本机工作台"}, status=HTTPStatus.FORBIDDEN)
+                return
+            try:
+                self._send_json(study.exchange(self.server.engine.store, body, write=path.endswith("/attempts")))
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except (OSError, sqlite3.Error):
+                self._send_json({"error": "学习进度未保存，请重试"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        if path in ("/api/materials/collect", "/api/desktop/selection"):
             body = self._read_json_body()
             if (not _EXT_ORIGIN_RE.fullmatch(self.headers.get("Origin", "")) or
                     self.headers.get_content_type() != "application/json"):
                 self._send_json({"error": "仅限浏览器扩展"}, status=HTTPStatus.FORBIDDEN)
+                return
+            if path == "/api/desktop/selection":
+                text = body.get("text")
+                if set(body) != {"text"} or not isinstance(text, str) or not text.strip() or len(text)>12000:
+                    self._send_json({"error": "请选取 1 至 12000 个字符"}, status=400)
+                elif self.server.on_selection is None:
+                    self._send_json({"error": "请启动 WPF 工作台"}, status=503)
+                else:
+                    self.server.on_selection(text)
+                    self._send_json({"sent": True})
                 return
             store = self.server.engine.store
             if not store or store.db_path is None:
@@ -841,9 +864,11 @@ class WorkbenchServer:
         engine: TranslationEngine,
         port: int | None = None,
         icon_path: Path | None = None,
+        on_selection: Callable[[str], None] | None = None,
     ) -> None:
         self.config = config
         self.engine = engine
+        self._on_selection = on_selection
         self._requested_port = config.web_port if port is None else port
         self._icon_path = icon_path or (Path.home() / ".translatecraft" / "translatecraft.ico")
         self._httpd: _WorkbenchHTTPServer | None = None
@@ -878,6 +903,7 @@ class WorkbenchServer:
                 self._icon_path,
             )
 
+        self._httpd.on_selection = self._on_selection
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,
             name="tc-workbench-http",

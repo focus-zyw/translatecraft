@@ -135,6 +135,7 @@ internal sealed partial class PronunciationLab
         if (index == answer) correct++;
         string message = index == answer ? "答对了" : "听到的是 " + CurrentPair[answer].Word + "，你选了 " + CurrentPair[index].Word;
         history.Append(new PairAttempt(DateTimeOffset.Now, CurrentPair[0].Word, CurrentPair[1].Word, answer, index));
+        _ = Complete(CurrentPair[0].Word + "|" + CurrentPair[1].Word, "listening", index == answer ? "known" : "retry");
         BuildPairs(); Tell(message + (history.Error == null ? "" : "  ·  " + history.Error));
     }
     void StartQuestion()

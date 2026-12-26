@@ -68,6 +68,7 @@ public partial class App : Application
         switch (kind)
         {
             case "settings": case "ready": case "status": Desk.Report(text); Hud.Report(text); break;
+            case "handoff": Desk.OfferSelection(text); break;
             case "show": Desk.Reveal(); break;
             case "selection": case "input": Hud.Pop(text); break;
             case "error": MessageBox.Show(text, "TranslateCraft"); Quit(); break;

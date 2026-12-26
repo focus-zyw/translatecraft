@@ -23,6 +23,11 @@ CREATE TABLE IF NOT EXISTS personal_materials (
 """
 SCHEMA = _MATERIALS + """
 CREATE INDEX IF NOT EXISTS idx_material_recent ON personal_materials(kind, updated_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS study_lessons (
+    material_id INTEGER NOT NULL REFERENCES personal_materials(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK(mode IN ('recall','dictation')),
+    PRIMARY KEY(material_id,mode)
+);
 CREATE TABLE IF NOT EXISTS material_schedule (
     material_id INTEGER PRIMARY KEY REFERENCES personal_materials(id) ON DELETE CASCADE,
     introduced TEXT NOT NULL,
@@ -218,9 +223,75 @@ def capture(db, data, channel):
     return True
 
 
+def _library(db, data):
+    kind = data.get("kind", "")
+    origin = data.get("origin", "")
+    days = data.get("days", 0)
+    if (kind not in ("", "history", *KINDS) or origin not in ("", "web", "extension", "hud")
+            or type(days) is not int or days not in (0, 1, 7, 30)):
+        raise ValueError("无效的搜索范围")
+    query = _text(data, "query", 500, optional=True).strip()
+    offset = _number(data, "offset", 0) if "offset" in data else 0
+    detail = "id" in data
+    if detail and not kind:
+        raise ValueError("请指定类型")
+    params = dict(kind=kind, origin=origin, query=query, offset=offset,
+                  since=int((time.time()-days*86400)*1000) if days else 0,
+                  item=_number(data, "id") if detail else 0, size=100000 if detail else 160)
+    rows = db.execute("""
+        WITH entries AS (
+            SELECT m.kind,m.id,m.source_text,v.content,m.topic,m.updated_at,m.direction,
+                m.current_version,(SELECT group_concat(channel) FROM material_origins
+                                    WHERE material_id=m.id) AS channels
+            FROM personal_materials m JOIN material_versions v
+                ON v.material_id=m.id AND v.version=m.current_version
+            UNION ALL
+            SELECT 'history',id,source_text,translation,'',updated_at*1000,direction,0,''
+            FROM translation_records
+        )
+        SELECT kind,id,substr(source_text,1,:size) AS source_text,substr(content,1,:size) AS content,
+            updated_at,direction,current_version,channels,topic FROM entries
+        WHERE (:kind='' OR kind=:kind) AND (:item=0 OR id=:item) AND updated_at>=:since
+            AND (:origin='' OR instr(channels,:origin))
+            AND (:query='' OR instr(lower(source_text),lower(:query))
+                OR instr(lower(content),lower(:query)) OR instr(lower(topic),lower(:query)))
+        ORDER BY CASE kind WHEN 'final' THEN 0 WHEN 'history' THEN 2 ELSE 1 END,
+            updated_at DESC,id DESC LIMIT 21 OFFSET :offset
+    """, params).fetchall()
+    return {"items": [dict(r) for r in rows[:20]], "more": len(rows)>20}
+
+
 def exchange(db, data, channel="web"):
     """Caller owns the connection lock and transaction."""
     action = data.get("action")
+    if action == "library":
+        return _library(db, data)
+    if action == "lessons":
+        rows = db.execute("""SELECT m.id,m.current_version,m.kind,l.mode,m.direction,m.created_at
+            FROM study_lessons l JOIN personal_materials m ON m.id=l.material_id
+            ORDER BY m.updated_at DESC,m.id DESC""")
+        return {"items": [dict(r) for r in rows]}
+    if action in ("enroll", "unenroll"):
+        mid, mode = _number(data, "id"), data.get("mode")
+        if mode not in ("recall", "dictation"):
+            raise ValueError("请选择听写或复述")
+        row = db.execute("""SELECT m.current_version,m.direction,m.source_text,v.content
+            FROM personal_materials m JOIN material_versions v ON m.id=v.material_id AND m.current_version=v.version
+            WHERE m.id=?""", (mid,)).fetchone()
+        if not row or row["current_version"] != _number(data, "base"):
+            raise Conflict("材料已变化，请刷新后重试")
+        if action == "enroll":
+            english, chinese = row["source_text"], row["content"]
+            if row["direction"] == "zh2en":
+                english, chinese = chinese, english
+            if not english.strip() or len(english)>500 or not any("a" <= c <= "z" for c in english.lower()):
+                raise ValueError("请先保存一段不超过 500 字符的英文材料")
+            if mode == "recall" and not chinese.strip():
+                raise ValueError("复述练习需要中文提示，请先补充译文")
+            db.execute("INSERT OR IGNORE INTO study_lessons VALUES (?,?)", (mid,mode))
+        else:
+            db.execute("DELETE FROM study_lessons WHERE material_id=? AND mode=?", (mid,mode))
+        return {"ok": True}
     kind = data.get("kind", "final")
     if not isinstance(kind, str) or kind not in KINDS:
         raise ValueError("无效的材料类型")

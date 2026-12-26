@@ -96,6 +96,8 @@ public partial class Shell
         foreach (var day in stats["days"]!.AsArray())
         {
             panel.Children.Add(Caption($"{day!["day"]}     跟读 {day["practice"]}    掌握 {day["known"]}    再练 {day["retry"]}"));
+            panel.Children.Add(Caption($"发音 {day["shadow"]}    盲听 {day["listening"]}    听写 {day["dictation"]}    复述 {day["recall"]}    共练 {day["attempts"]} 次",14));
+            if(day["first"]!.GetValue<int>()>0)panel.Children.Add(Caption($"跨日首次独立完成 {day["passed"]} / {day["first"]}",14));
             panel.Children.Add(new ProgressBar { Maximum = stats["goal"]!.GetValue<int>(), Value = day["total"]!.GetValue<int>(), Height = 6, Margin = new Thickness(2, 0, 2, 12) });
         }
         panel.Children.Add(Caption($"每日目标 {stats["goal"]} 项，可在今日复习中调整。"));

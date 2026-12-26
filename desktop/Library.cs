@@ -19,6 +19,7 @@ public partial class Shell
         var payload = new
         {
             action = "save",
+            origin = hud ? "hud" : importedOrigin,
             kind,
             source_text,
             direction = dir,
@@ -97,6 +98,7 @@ public partial class Shell
                         {
                             if (history)
                             {
+                                if (!CanReplace(window)) return;
                                 window.Close();
                                 direction = "auto";
                                 Source.Text = item["source_text"]!.ToString();

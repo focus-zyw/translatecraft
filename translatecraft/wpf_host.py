@@ -66,7 +66,8 @@ def main():
         cfg.auto_copy_gear1 = False
     icon = Path.home() / ".translatecraft" / "translatecraft.ico"
     engine = TranslationEngine(cfg)
-    server = WorkbenchServer(cfg, engine, icon_path=icon)
+    server = WorkbenchServer(cfg, engine, icon_path=icon,
+                             on_selection=lambda text: emit("handoff", text=text))
     capture_lock = threading.Lock()
 
     def selection():

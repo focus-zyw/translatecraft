@@ -4,7 +4,7 @@ from contextlib import closing
 from datetime import date, timedelta
 import sqlite3
 
-from . import speech_config
+from . import speech_config, study
 
 
 def init(db):
@@ -24,9 +24,10 @@ def summary(store, goal=None):
         row = db.execute("SELECT target FROM daily_goal WHERE id=1").fetchone()
         target = row[0] if row else 10
         practice = dict(db.execute("SELECT day,count FROM daily_practice"))
+        sessions = study.counts(db)
     reviews, favorites, pending = store.learning_counts() if store else ({}, 0, 0)
     today = date.today()
-    active = set(practice) | set(reviews)
+    active = set(practice) | set(reviews) | set(sessions)
     cursor = today if today.isoformat() in active else today - timedelta(days=1)
     streak = 0
     while cursor.isoformat() in active:
@@ -37,6 +38,10 @@ def summary(store, goal=None):
         key = (today - timedelta(days=offset)).isoformat()
         known, retry = reviews.get(key, (0, 0))
         trained = practice.get(key, 0)
-        days.append(dict(day=key, practice=trained, known=known, retry=retry, total=trained+known+retry))
+        stats = dict(attempts=0, first=0, passed=0, completed=0, shadow=0, listening=0, dictation=0, recall=0)
+        stats.update(sessions.get(key, {}))
+        days.append(dict(day=key, practice=trained, known=known, retry=retry,
+                         total=trained+known+retry+stats["completed"], **stats))
     return dict(days=days, goal=target, streak=streak, favorites=favorites, pending=pending,
-                lifetime=sum(practice.values()) + sum(sum(pair) for pair in reviews.values()))
+                lifetime=sum(practice.values()) + sum(sum(pair) for pair in reviews.values())
+                + sum(s["completed"] for s in sessions.values()))

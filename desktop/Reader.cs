@@ -79,9 +79,14 @@ public partial class Shell
         DockPanel.SetDock(side, Dock.Right);
         if (mode == "proof") panel.Children.Add(side);
         WebView2? web = null;
-        string original = English, draft = original;
         bool source = EnglishSource;
-        string text = Target.Text.Length > 0 ? Target.Text : Source.Text;
+        var input = source ? Source : Target;
+        string full = input.Text;
+        int offset = input.SelectionLength > 0 ? input.SelectionStart : 0;
+        string original = input.SelectionLength > 0 ? input.SelectedText : full, draft = original;
+        if (mode == "proof" && input.SelectionLength > 0) win.Title += " · 当前选区";
+        string text = Target.SelectionLength > 0 ? Target.SelectedText :
+            Source.SelectionLength > 0 ? Source.SelectedText : Target.Text.Length > 0 ? Target.Text : Source.Text;
         int revision = 0;
         string dialect = "us";
         void Send()
@@ -140,11 +145,13 @@ public partial class Shell
             Switch("还原", () => draft = original);
             bar.Children.Add(ActionButton("应用修改", () =>
             {
-                if (English != original || EnglishSource != source) throw new Exception("正文已变化，请重新校对。");
+                if (English != full || EnglishSource != source) throw new Exception("正文已变化，请重新校对。");
                 if (draft != original)
                 {
-                    if (source) Source.Text = draft;
-                    else Target.Text = draft;
+                    if (source && result != null && !CanReplace(win, true)) return Task.CompletedTask;
+                    input.Select(offset, original.Length);
+                    input.SelectedText = draft;
+                    input.Select(offset, draft.Length);
                 }
                 win.Close(); return Task.CompletedTask;
             }, true));

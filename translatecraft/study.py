@@ -1,0 +1,123 @@
+"""Local learning ledger. No transcripts, user answers or audio in this database."""
+from contextlib import closing
+from datetime import date, timedelta
+import hashlib
+import re
+import sqlite3
+
+from . import speech_config
+
+MODES = ("shadow", "listening", "dictation", "recall")
+LANGS = ("en-US", "en-GB")
+
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS study_attempts(
+        uid TEXT PRIMARY KEY, day TEXT NOT NULL, mode TEXT NOT NULL, task TEXT NOT NULL,
+        lang TEXT NOT NULL, outcome TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS study_by_day ON study_attempts(day, mode, task, lang)")
+    db.execute("CREATE INDEX IF NOT EXISTS study_by_task ON study_attempts(task, lang, mode, day)")
+    db.execute("""CREATE TABLE IF NOT EXISTS study_pending(
+        task TEXT NOT NULL, mode TEXT NOT NULL, lang TEXT NOT NULL, day TEXT NOT NULL,
+        status TEXT NOT NULL, PRIMARY KEY(task, mode, lang))""")
+
+
+def _identity(body):
+    key, mode, lang = (body.get(k) for k in ("task", "mode", "lang"))
+    if (not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key)
+            or mode not in MODES or lang not in LANGS):
+        raise ValueError("无效的练习标识、类型或口音")
+    return key, mode, lang
+
+
+def _write(db, body, today):
+    key, mode, lang = _identity(body)
+    outcome = body.get("outcome")
+    if outcome in ("started", "skip"):
+        db.execute("INSERT OR REPLACE INTO study_pending VALUES (?,?,?,?,?)",
+                   (key, mode, lang, today.isoformat(), outcome))
+        return {"saved": True}
+    uid = body.get("attempt_id")
+    if not isinstance(uid, str) or not re.fullmatch("[0-9a-f]{32}", uid):
+        raise ValueError("无效的提交编号")
+    if outcome not in (("complete",) if mode == "shadow" else ("known", "retry")):
+        raise ValueError("无效的练习结果")
+    previous = db.execute("SELECT day,task,mode,lang,outcome FROM study_attempts WHERE uid=?", (uid,)).fetchone()
+    if previous:
+        if previous[1:] != (key, mode, lang, outcome):
+            raise ValueError("提交编号与练习内容不一致")
+        return {"saved": True, "duplicate": True, "day": previous[0]}
+    db.execute("INSERT INTO study_attempts VALUES (?,?,?,?,?,?)",
+               (uid, today.isoformat(), mode, key, lang, outcome))
+    db.execute("DELETE FROM study_pending WHERE task=? AND mode=? AND lang=?", (key, mode, lang))
+    return {"saved": True, "duplicate": False, "day": today.isoformat()}
+
+
+def _today(db, store, lang, today):
+    if lang not in LANGS:
+        raise ValueError("无效的练习口音")
+    day = today.isoformat()
+    done = [row[0] for row in db.execute(
+        "SELECT DISTINCT task FROM study_attempts WHERE day=? AND lang=? AND mode='shadow'", (day, lang))]
+    pending = {(key, mode): state for key, mode, state in db.execute(
+        "SELECT task,mode,status FROM study_pending WHERE lang=? AND (status='started' OR day=?)", (lang, day))}
+    tasks = []
+    if store and store.db_path is not None:
+        for row in store.material_request({"action": "lessons"})["items"]:
+            mode = row["mode"]
+            key = hashlib.sha256(f"{row['id']}/{row['created_at']}/{row['current_version']}/{mode}".encode()).hexdigest()
+            state = pending.get((key, mode))
+            last = db.execute("""SELECT day,outcome FROM study_attempts
+                WHERE task=? AND mode=? AND lang=? ORDER BY day DESC,rowid DESC LIMIT 1""",
+                              (key, mode, lang)).fetchone()
+            due = None
+            if last:
+                streak = 0
+                for result, in db.execute("""SELECT outcome FROM study_attempts a
+                    WHERE task=? AND mode=? AND lang=? AND rowid=(SELECT max(rowid)
+                    FROM study_attempts WHERE task=a.task AND mode=a.mode AND lang=a.lang AND day=a.day)
+                    ORDER BY day DESC LIMIT 3""", (key, mode, lang)):
+                    if result != "known":
+                        break
+                    streak += 1
+                due = date.fromisoformat(last[0]) + timedelta(days=(1, 2, 4, 7)[streak])
+            status = ("done" if last and last[0] == day else state or
+                      ("later" if due and due > today else "due"))
+            tasks.append(dict(row, task=key, status=status, due=due.isoformat() if due else day))
+    tasks.sort(key=lambda t: (("started", "due", "skip", "done", "later").index(t["status"]), t["due"]))
+    return dict(day=day, lang=lang, completed=done, tasks=tasks,
+                skipped=[k for (k, m), s in pending.items() if m == "shadow" and s == "skip"])
+
+
+def exchange(store, body, *, write, today=None):
+    today = today or date.today()
+    path = speech_config.RATE_FILE.with_name("practice.sqlite3")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=2)) as db, db:
+        init(db)
+        if write:
+            db.execute("BEGIN IMMEDIATE")
+            return _write(db, body, today)
+        return _today(db, store, body.get("lang"), today)
+
+
+def counts(db):
+    init(db)
+    result = {}
+    for day, mode, count, tries, tests, passed in db.execute("""
+        WITH sessions AS (
+            SELECT day,mode,task,lang,min(rowid) AS first,count(*) AS tries,
+                   min(day) OVER (PARTITION BY task,mode,lang) AS introduced
+            FROM study_attempts GROUP BY day,mode,task,lang)
+        SELECT s.day,s.mode,count(*),sum(tries),sum(s.day>introduced),
+               sum(s.day>introduced AND a.outcome='known')
+        FROM sessions s JOIN study_attempts a ON a.rowid=s.first GROUP BY s.day,s.mode
+    """):
+        stats = result.setdefault(day, dict(attempts=0, first=0, passed=0, completed=0))
+        stats[mode] = count
+        stats["attempts"] += tries
+        stats["completed"] += count
+        if mode in ("dictation", "recall"):
+            stats["first"] += tests
+            stats["passed"] += passed
+    return result

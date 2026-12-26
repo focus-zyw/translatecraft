@@ -93,6 +93,23 @@ public partial class Shell
             View();
             panel.Children.Add(old);
             var actions = new WrapPanel();
+            if (kind is "word" or "sentence" or "expression" or "final")
+            {
+                var feedback = Caption("使用最近一次保存的版本，可在今日学习中移出。", 13);
+                var practice = new WrapPanel();
+                foreach (var (mode, name) in new[] { ("dictation", "加入听写"), ("recall", "加入复述") })
+                    practice.Children.Add(ActionButton(name, async () =>
+                    {
+                        await Api.Request("/api/materials", new { action = "enroll", id = item!["id"], @base = item["current_version"], mode });
+                        feedback.Text = "已加入今日学习 · " + name[2..];
+                    }));
+                practice.Children.Add(ActionButton("跟读英文", () =>
+                {
+                    var target = item!["direction"]!.ToString() == "zh2en" ? latest!["content"]!.ToString() : src.Text;
+                    win.Close(); if (owner != this) owner.Close(); StartLesson(target); return Task.CompletedTask;
+                }));
+                panel.Children.Add(Caption("加入练习", 17)); panel.Children.Add(practice); panel.Children.Add(feedback);
+            }
             actions.Children.Add(ActionButton("查看生成稿", () => { old.Text = versions[pick.SelectedIndex]!["generated"]?.ToString() ?? ""; return Task.CompletedTask; }));
             actions.Children.Add(ActionButton("恢复所选版本", async () =>
             {

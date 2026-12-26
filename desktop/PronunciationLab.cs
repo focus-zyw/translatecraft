@@ -13,7 +13,7 @@ public partial class Shell
     PronunciationLab? lab;
     internal void StopLab() => lab?.Stop();
     internal void RefreshLab() => lab?.Refresh();
-    void ShowLab(bool open)
+    void ShowLab(bool open, string? lesson = null)
     {
         if (hud || (LabHost.Visibility == Visibility.Visible) == open) return;
         if (open && !Api.Ready) { Report("请等待本机服务连接后再试"); return; }
@@ -22,7 +22,7 @@ public partial class Shell
             var text = SelectedEnglish.Length > 0 ? SelectedEnglish : English;
             lab ??= new PronunciationLab(Api, Report);
             LabHost.Content = lab;
-            lab.Enter(text, SelectedEnglish.Length == 0 ? Chinese : "");
+            lab.Enter(lesson ?? text, lesson == null && SelectedEnglish.Length == 0 ? Chinese : "");
         }
         else lab?.Leave();
         Page.Visibility = Header.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
@@ -91,15 +91,13 @@ internal sealed partial class PronunciationLab : UserControl
         meter.Tick += (_, _) => MeterTick();
         trackClock.Tick += (_, _) => AdvanceTracks();
         level.SetResourceReference(ForegroundProperty, "Pitch");
-        var top = Split(crumb, Row(DeviceMenu(), Btn("今日训练", ToggleDaily), Btn("训练档案", ShowTraining), Btn("返回工作台", () => ((Shell)Window.GetWindow(this)).ReturnHome())), new Thickness(40, 9, 38, 9));
+        var top = Split(crumb, Row(DeviceMenu(), Btn("今日学习", () => ((Shell)Window.GetWindow(this)).OpenToday()), Btn("训练档案", ShowTraining), Btn("返回工作台", () => ((Shell)Window.GetWindow(this)).ReturnHome())), new Thickness(40, 9, 38, 9));
         DockPanel.SetDock(top, Dock.Top); layout.Children.Add(top);
         var settings = Row(Options(["美式朗读", "英式朗读"], language, n => language = n),
             Text("  │  ", 14, "Line"), Options(["0.75 ×", "1.0 ×", "1.25 ×"], speed, n => speed = n));
         var menu = Split(tabs, settings, new Thickness(40, 8, 40, 8));
         DockPanel.SetDock(menu, Dock.Top); layout.Children.Add(menu);
         var rule = Rule(); DockPanel.SetDock(rule, Dock.Top); layout.Children.Add(rule);
-        daily.Margin = new Thickness(40, 6, 40, 10); daily.Visibility = Visibility.Collapsed;
-        DockPanel.SetDock(daily, Dock.Top); layout.Children.Add(daily);
         page.Margin = new Thickness(40, 12, 40, 16);
         scroll = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         layout.Children.Add(scroll);
@@ -188,14 +186,12 @@ internal sealed partial class PronunciationLab : UserControl
     }
     internal void Leave()
     {
-        daily.Visibility = Visibility.Collapsed; daily.Children.Clear();
         Stop(); ForgetRecording(); reference = null; cache.Clear(); quiz = reviewing = false; retry.Clear();
         trace.Audio = null;
     }
     void ChangeVoice()
     {
         Stop();
-        DrawDaily();
         if (principles) { MapNote(); return; }
         if (pairs) { UpdateTracks(); if (quiz && !answered) Replay(); else Tell("朗读设置已更新"); }
         else if (analysis == null) Reload();
