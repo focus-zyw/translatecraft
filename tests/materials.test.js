@@ -8,7 +8,7 @@ const source = fs.readFileSync(require.resolve("../translatecraft/static/materia
 function fixture(fetchOverride) {
   const elements = {}, events = {};
   const element = () => ({ hidden: true, dataset: {}, classList: { toggle() {} },
-    focus() {}, append() {}, setAttribute() {}, querySelectorAll: () => [], showModal() { this.open = true; } });
+    replaceChildren() {}, add() {}, focus() {}, append() {}, setAttribute() {}, querySelectorAll: () => [], showModal() { this.open = true; } });
   const get = id => elements[id] ||= element();
   let timer, calls = 0, now = new Date(2026, 0, 1, 23, 59, 58).getTime();
   const midnight = now + 2000;
@@ -16,7 +16,7 @@ function fixture(fetchOverride) {
     document: { getElementById: get, createElement: element },
     window: { addEventListener(name, fn) { events[name] = fn; } },
     Date: class extends Date { static now() { return now; } },
-    AbortController, queueMicrotask, Blob, location: {}, examNames: {},
+    Option: class {}, appendVocabulary() {}, AbortController, queueMicrotask, Blob, location: {}, examNames: {},
     clearTimeout(id) { if (id === timer) timer = null; },
     setTimeout(fn, delay) { timer = { fn, delay }; return timer; },
     async fetch(url, options) {
@@ -26,9 +26,9 @@ function fixture(fetchOverride) {
         now: now / 1000, upcoming: calls > 2 ? null : midnight / 1000 + 86400, due: 0, new: 0, limit: 10 }) };
     },
   };
-  vm.runInNewContext(source + "\ncreateMaterialLibrary()", context);
+  const library = vm.runInNewContext(source + "\ncreateMaterialLibrary()", context);
   get("learn-daily").onclick();
-  return { get, events, midnight, get calls() { return calls; }, get timer() { return timer; },
+  return { library, get, events, midnight, get calls() { return calls; }, get timer() { return timer; },
     advance(time) { now = time; } };
 }
 
@@ -132,4 +132,37 @@ test("hung review reads abort on timeout and on dialog close", async () => {
   await flush();
   assert.ok(signal.aborted);
   assert.equal(app.timer, null);
+});
+
+test("lost save response can be checked without resending or replacing a newer draft", async () => {
+  const actions = [];
+  let material = null;
+  const app = fixture((call, now, options) => {
+    const body = JSON.parse(options.body);
+    actions.push(body.action);
+    if (body.action === "save") {
+      material = { id: 7, source_text: "example", current_version: 1,
+        versions: [{ version: 1, content: body.content, context: "", us: "", uk: "", notes: "" }] };
+      throw new Error("response lost");
+    }
+    return { ok: true, json: async () => ({ material }) };
+  });
+  await flush();
+  app.library.collect("sentence", "example");
+  await flush();
+  const field = app.get("final-text"), check = app.get("final-verify");
+  field.value = "saved";
+  app.get("final-save").onclick();
+  await flush();
+  assert.equal(check.hidden, false);
+  check.onclick();
+  field.value = "newer";
+  await flush();
+  assert.equal(field.value, "newer");
+  field.value = "saved";
+  check.onclick();
+  await flush();
+  assert.match(app.get("final-title").textContent, /V1/);
+  assert.equal(check.hidden, true);
+  assert.deepEqual(actions, ["get", "save", "get", "get"]);
 });

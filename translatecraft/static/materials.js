@@ -4,7 +4,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   const dialog = el("dialog"), editor = el("editor"), library = el("library");
   const daily = key => document.getElementById("daily-" + key);
   const shelf = key => document.getElementById("books-" + key);
-  let dailyRead, wakeTimer, wakeAt, retries = 0;
+  let pendingRead, wakeTimer, wakeAt, retries = 0;
   const retryDelays = [5000, 15000, 60000];
   function retryReview() {
     if (retries >= retryDelays.length) return;
@@ -16,7 +16,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     if (dialog.open && !daily("panel").hidden && Date.now() >= wakeAt) reviewDaily(null, true);
   }
   function leaveDaily() {
-    dailyRead?.abort();
+    pendingRead?.abort();
     clearTimeout(wakeTimer);
     wakeAt = undefined;
     daily("panel").hidden = true;
@@ -83,33 +83,36 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     if (busy) return;
     clearTimeout(queryTimer);
     const token = ++generation;
-    dailyRead?.abort();
-    const controller = payload.action === "daily" ? new AbortController() : null;
-    dailyRead = controller;
+    pendingRead?.abort();
+    const controller = ["daily", "save", "restore", "get"].includes(payload.action) ? new AbortController() : null;
+    pendingRead = write ? null : controller;
     const timeout = controller && setTimeout(() => controller.abort(), 15000);
     if (!dialog.open) dialog.showModal();
     status(write ? "正在写入本机…" : "正在读取材料…");
     busy = write;
     if (write) editor.inert = daily("panel").inert = shelf("panel").inert = true;
+    let awaitingResponse = false;
     try {
       const body = JSON.stringify({ ...payload, kind });
       if (new Blob([body]).size > 512000) throw new Error("内容超过本机接口容量，请分段保存。");
+      awaitingResponse = true;
       const response = await fetch("/api/materials", {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller?.signal,
       });
       const data = await response.json();
       if (token !== generation) return;
       controller?.signal.throwIfAborted();
+      awaitingResponse = false;
       if (!response.ok) throw new Error(data.error || "操作失败");
       done(data);
     } catch (error) {
       if (token === generation) {
-        status(controller?.signal.aborted ? "读取复习队列超时，请稍后刷新。" : error.message, true);
-        onFailure?.();
+        status(controller?.signal.aborted ? "材料请求超时，请稍后核对。" : error.message, true);
+        onFailure?.(awaitingResponse);
       }
     } finally {
       if (controller) clearTimeout(timeout);
-      if (dailyRead === controller) dailyRead = null;
+      if (pendingRead === controller) pendingRead = null;
       if (token === generation && !shelf("panel").hidden) shelf("list").inert = false;
       if (write) {
         editor.inert = daily("panel").inert = shelf("panel").inert = false;
@@ -445,6 +448,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     });
   }
   function show(material, proposal, message) {
+    el("verify").hidden = true;
+    el("verify").onclick = null;
     current = material;
     candidate = proposal;
     const version = material.current_version;
@@ -534,6 +539,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
              (dirty() ? "未保存的编辑将丢失。" : ""))) return;
       payload.version = selected.version;
     } else if (!confirm("永久删除本条" + books[kind][1] + "及全部版本？原互译记录不受影响。")) return;
+    const draft = snapshot();
+    el("verify").hidden = true;
     request(payload, data => {
       if (data.deleted) {
         queueMicrotask(() => search());
@@ -542,7 +549,24 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
       const message = data.unchanged ? "内容与最新版本相同，未重复保存。" :
         (action === "restore" ? "已恢复为 " : "已保存 ") + "V" + data.material.current_version;
       show(data.material, null, message);
-    }, true);
+    }, true, uncertain => {
+      if (!uncertain || action === "delete") return;
+      el("verify").hidden = false;
+      el("verify").onclick = () => {
+        request({ action: "get", ...identity }, ({ material }) => {
+          const latest = material?.versions[0];
+          const keys = [...fields, "generated", "model", "gear", "variant"];
+          const matches = latest && latest.version === payload.base + 1 &&
+            (action === "restore" ? latest.restored_from === payload.version :
+              keys.every(key => !(key in payload) || latest[key] === payload[key]));
+          if (!matches || snapshot() !== draft) {
+            status("未能核对保存结果或编辑内容已变化。已保留草稿，请复制后再重新打开。", true);
+            return;
+          }
+          show(material, null, "已核对本机保存版本 V" + latest.version);
+        });
+      };
+    });
   }
   for (const action of ["save", "restore", "delete"]) el(action).onclick = () => write(action);
   el("copy").onclick = async () => {
