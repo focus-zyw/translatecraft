@@ -370,3 +370,36 @@ test("independent extension clients merge preferences despite a stale acknowledg
     assert.equal(client.labeled("跟读留白").value, "4");
   }
 });
+
+test("reopening extension practice retains failed choices until confirmed without replay", async () => {
+  const prefs = { order: "both", rounds: 1, gap: 2 };
+  let saves = 0, release;
+  const { click, labeled, note, rec } = await fixture({
+    async exchange(body) {
+      if (body.prefs) { saves++; return null; }
+      const snapshot = { ...prefs };
+      if (saves && !release) await new Promise(resolve => { release = resolve; });
+      return { prefs: snapshot };
+    },
+  });
+  const gap = labeled("跟读留白");
+  gap.value = "0";
+  gap.onchange({ isTrusted: true });
+  await tick();
+  click("跟读");
+  prefs.rounds = 3;
+  click("跟读");
+  await tick();
+  release();
+  await tick();
+  assert.equal(gap.value, "0");
+  assert.equal(labeled("轮数").value, "3");
+  assert.match(note.textContent, /未保存/);
+  prefs.gap = 0;
+  await rec.refreshPractice();
+  assert.doesNotMatch(note.textContent, /未保存/);
+  prefs.gap = 4;
+  await rec.refreshPractice();
+  assert.equal(gap.value, "4");
+  assert.equal(saves, 1);
+});

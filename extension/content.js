@@ -512,6 +512,7 @@
   let practiceRevision = 0;
   let readerAction = 0;
   const latestPracticeWrite = new WeakMap();
+  const unsavedPrefs = new Map();
   function savePractice(payload, note, run) {
     const version = ++practiceRevision;
     const generation = pageGeneration;
@@ -533,6 +534,12 @@
       if (run && body.progress.done) body.session = run.session;
       else if (run) body.stage = true;
       const saved = await safeSendMessage({ type: "TC_PRACTICE", body });
+      if (body.prefs) {
+        for (const [name, value] of Object.entries(body.prefs)) {
+          if (saved?.prefs?.[name] === value) unsavedPrefs.delete(name);
+          else unsavedPrefs.set(name, value);
+        }
+      }
       if (!saved?.prefs) {
         if (run) run.blocked = true;
         const currentPreference = generation === pageGeneration && note.isConnected &&
@@ -812,6 +819,11 @@
         }
         session = data.session;
         for (const [name, field] of Object.entries({order, rounds, gap})) {
+          if (unsavedPrefs.has(name) && data.prefs[name] !== unsavedPrefs.get(name)) {
+            field.value = String(unsavedPrefs.get(name));
+            continue;
+          }
+          unsavedPrefs.delete(name);
           if (data.prefs[name] != null) field.value = practicePrefs[name] = String(data.prefs[name]);
         }
         const p = data.progress;
@@ -820,6 +832,7 @@
         offset = done < total ? done : 0;
         resume.hidden = !offset;
         note.textContent = done ? (done === total ? "上次训练已完成" : `已练 ${done}/${total} 项`) : "";
+        if (unsavedPrefs.size) note.textContent += " 训练设置未保存";
         return { version, data };
       };
     }
