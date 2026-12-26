@@ -323,28 +323,40 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "tc-batch-stream") return;
 
-  let activeController = null;
-  let disconnected = false;
+  const controller = new AbortController();
+  let started = false;
+  let closed = false;
 
-  port.onDisconnect.addListener(() => {
-    disconnected = true;
-    if (activeController) {
-      activeController.abort();
-      activeController = null;
+  function close() {
+    closed = true;
+    controller.abort();
+  }
+  port.onDisconnect.addListener(close);
+
+  function forward(ev) {
+    if (closed) return;
+    try {
+      port.postMessage(ev);
+    } catch {
+      close();
+      return;
     }
-  });
+    if (ev.type === "done" || ev.type === "error") close();
+  }
 
   port.onMessage.addListener(async (req) => {
+    if (closed || started) return;
+    started = true;
     if (!req || !Array.isArray(req.items) || !req.items.length) {
-      if (!disconnected) port.postMessage({ type: "done", total: 0 });
+      forward({ type: "done", total: 0 });
       return;
     }
 
-    const settings = cachedSettings || (await getSettings());
-    const apiPort = settings.port;
-    activeController = new AbortController();
-
+    let apiPort;
     try {
+      const settings = cachedSettings || (await getSettings());
+      if (closed) return;
+      apiPort = settings.port;
       const resp = await fetch(`http://127.0.0.1:${apiPort}/api/translate/batch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -353,7 +365,7 @@ chrome.runtime.onConnect.addListener((port) => {
           direction: req.direction || settings.direction || "auto",
           bypass_cache: Boolean(req.bypassCache),
         }),
-        signal: activeController.signal,
+        signal: controller.signal,
       });
 
       if (!resp.ok || !resp.body) {
@@ -365,41 +377,41 @@ chrome.runtime.onConnect.addListener((port) => {
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
 
-      while (true) {
+      function consume(line) {
+        if (!line.trim()) return;
+        let ev;
+        try {
+          ev = JSON.parse(line);
+        } catch {
+          return; // Keep later complete items, even after a damaged line.
+        }
+        if (typeof ev?.type === "string") forward(ev);
+      }
+
+      while (!closed) {
         const { done, value } = await reader.read();
-        if (done || disconnected) break;
+        if (closed) return;
+        if (done) {
+          consume(buffer + decoder.decode());
+          if (!closed) forward({ type: "error", error: "翻译连接中断，请手动重试未完成的段落" });
+          return;
+        }
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          try {
-            const ev = JSON.parse(trimmed);
-            if (!disconnected) port.postMessage(ev);
-          } catch {
-            /* ignore malformed line */
-          }
-        }
-      }
-
-      if (buffer.trim() && !disconnected) {
-        try {
-          port.postMessage(JSON.parse(buffer.trim()));
-        } catch {
-          /* ignore */
+          consume(line);
+          if (closed) return;
         }
       }
     } catch (err) {
-      if (!disconnected && err && err.name !== "AbortError") {
-        const rawMsg = String(err.message || err);
-        const friendly = rawMsg.includes("Failed to fetch")
+      if (closed) return;
+      const rawMsg = String(err?.message || err);
+      const friendly = !apiPort ? "扩展设置暂不可用，请手动重试" :
+        rawMsg.includes("Failed to fetch")
           ? `未连接到本机 TranslateCraft 守护进程 (127.0.0.1:${apiPort})，请先启动桌面托盘。`
           : rawMsg;
-        port.postMessage({ type: "error", error: friendly });
-      }
-    } finally {
-      activeController = null;
+      forward({ type: "error", error: friendly });
     }
   });
 });
