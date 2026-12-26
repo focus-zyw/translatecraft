@@ -172,11 +172,13 @@ class TranslationPerformanceTests(unittest.TestCase):
         store._conn.set_trace_callback(queries.append)
         results = self.engine.translate_batch(items, "en2zh")
         self.assertEqual([r["translation"] for r in results], [i["text"] for i in items])
-        self.assertEqual(sum(q.startswith("SELECT") for q in queries), 1)
+        clock = "SELECT tick FROM refresh_clock WHERE id=1"
+        self.assertEqual(queries.count(clock), 1)
+        self.assertEqual(sum(q.startswith("SELECT * FROM translation_cache") for q in queries), 1)
         self.assertEqual(queries.count("COMMIT"), 1)
         queries.clear()
         self.assertEqual(self.engine.translate_batch(items, "en2zh"), results)
-        self.assertEqual(queries, [])
+        self.assertEqual(queries, [clock])
         self.assertFalse(self.workers)
 
     def test_each_segment_gets_first_preview_even_in_same_burst(self):
@@ -304,3 +306,37 @@ class TranslationPerformanceTests(unittest.TestCase):
                 self.release.set()
             self.assertEqual(first.result(2).translation, "valid")
             self.assertTrue(self.engine.translate("blocked").cached)
+
+    def test_separate_engine_sees_forced_refresh(self):
+        other = TranslationEngine(self.config)
+        self.addCleanup(other.close)
+        with patch.object(other, "_run_turn", return_value=("fresh", {}, "fixture")):
+            with patch.object(self.engine, "_run_turn", return_value=("old", {}, "fixture")):
+                self.engine.translate("Warm cache.")
+                other.translate("Warm cache.", bypass_cache=True)
+                self.assertEqual(self.engine.translate("Warm cache.").translation, "fresh")
+
+    def test_late_provider_cannot_replace_another_instances_forced_result(self):
+        other = TranslationEngine(self.config)
+        self.addCleanup(other.close)
+        for forced in (False, True):
+            with self.subTest(forced=forced):
+                text = f"Shared file {forced}."
+                started, release = Event(), Event()
+
+                def slow(**kwargs):
+                    started.set()
+                    self.assertTrue(release.wait(5))
+                    return "late", {}, "fixture"
+
+                with patch.object(self.engine, "_run_turn", side_effect=slow), \
+                        patch.object(other, "_run_turn", return_value=("fresh", {}, "fixture")):
+                    first = self.pool.submit(self.engine.translate, text, bypass_cache=forced)
+                    try:
+                        self.assertTrue(started.wait(2))
+                        other.translate(text, bypass_cache=True)
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result(2).translation, "late")
+                    self.assertEqual(self.engine.history(query=text)[0]["translation"], "fresh")
+                    self.assertEqual(self.engine.translate(text).translation, "fresh")

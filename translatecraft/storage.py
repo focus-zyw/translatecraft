@@ -59,6 +59,16 @@ class TranslationStore:
                 CREATE INDEX IF NOT EXISTS idx_cache_updated
                     ON translation_cache(updated_at DESC);
 
+                CREATE TABLE IF NOT EXISTS refresh_clock (
+                    id INTEGER PRIMARY KEY CHECK(id=1), tick INTEGER NOT NULL
+                );
+                INSERT OR IGNORE INTO refresh_clock VALUES(1,0);
+                CREATE TABLE IF NOT EXISTS forced_translations (
+                    cache_key TEXT PRIMARY KEY REFERENCES translation_cache(cache_key) ON DELETE CASCADE,
+                    dedup_key TEXT NOT NULL, started INTEGER NOT NULL, published INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_forced_record ON forced_translations(dedup_key);
+
                 CREATE TABLE IF NOT EXISTS translation_records (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     dedup_key TEXT NOT NULL UNIQUE,
@@ -197,7 +207,29 @@ class TranslationStore:
             is_markdown=bool(row["is_markdown"]),
         )
 
-    def put_cached(self, glossary_fp: str, result: TranslationResult) -> None:
+    def _tick(self, advance: bool) -> int:
+        if advance:
+            self._conn.execute("UPDATE refresh_clock SET tick=tick+1 WHERE id=1")
+        return self._conn.execute("SELECT tick FROM refresh_clock WHERE id=1").fetchone()[0]
+
+    def refresh_stamp(self, forced: bool) -> int:
+        """One clock read per request or batch. Only explicit refreshes advance it."""
+        with self._lock, self._conn:
+            return self._tick(forced)
+
+    def _superseded(self, stamp, forced, *, cache_key=None, dedup_key=None) -> bool:
+        if stamp is None:
+            return False
+        self._conn.execute("BEGIN IMMEDIATE")
+        # Forced requests compete by start order. Other reads must see the publication.
+        column = "started" if forced else "published"
+        key = "cache_key" if cache_key is not None else "dedup_key"
+        return self._conn.execute(
+            f"SELECT 1 FROM forced_translations WHERE {key}=? AND {column}>? LIMIT 1",
+            (cache_key or dedup_key, stamp),
+        ).fetchone() is not None
+
+    def put_cached(self, glossary_fp: str, result: TranslationResult, *, stamp=None, forced=False) -> bool:
         """Persist a translation result into the bounded SQLite cache."""
         key = self._cache_hash(result.source_text, result.gear, result.direction, glossary_fp)
         now = int(time.time())
@@ -205,6 +237,8 @@ class TranslationStore:
         variants_json = json.dumps(list(result.variants), ensure_ascii=False)
 
         with self._lock, self._conn:
+            if self._superseded(stamp, forced, cache_key=key):
+                return False
             self._conn.execute(
                 """
                 INSERT INTO translation_cache (
@@ -238,6 +272,10 @@ class TranslationStore:
                     now,
                 ),
             )
+            if forced:
+                dedup = self._record_hash(result.source_text, result.gear, result.direction)
+                self._conn.execute("INSERT OR REPLACE INTO forced_translations VALUES(?,?,?,?)",
+                                   (key, dedup, stamp, self._tick(True)))
             self._conn.execute(
                 """
                 DELETE FROM translation_cache
@@ -250,7 +288,9 @@ class TranslationStore:
                 (self._max_cache_entries,),
             )
 
-    def record(self, result: TranslationResult) -> int:
+        return True
+
+    def record(self, result: TranslationResult, *, stamp=None, forced=False) -> int:
         """Upsert a Translation Record while preserving any existing ``starred`` flag."""
         dedup = self._record_hash(result.source_text, result.gear, result.direction)
         now = int(time.time())
@@ -258,6 +298,8 @@ class TranslationStore:
         variants_json = json.dumps(list(result.variants), ensure_ascii=False)
 
         with self._lock, self._conn:
+            if self._superseded(stamp, forced, dedup_key=dedup):
+                return 0
             self._conn.execute(
                 """
                 INSERT INTO translation_records (

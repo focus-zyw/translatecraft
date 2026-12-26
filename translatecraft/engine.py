@@ -117,6 +117,7 @@ class TranslationEngine:
 
         self._state_lock = threading.Lock()
         self._write_orders = WeakValueDictionary()
+        self._refresh_stamp = 0
         self._pending: dict[tuple[str, int, str, str], _PendingTranslation] = {}
         self._closed = False
         self._warming: list[CodexWorker] = []
@@ -602,12 +603,20 @@ class TranslationEngine:
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
 
-    def _translation_writer(self, text: str, gear: int, direction: str, fingerprint: str, forced: bool):
+    def _begin_translation(self, forced: bool) -> int:
+        stamp = self.store.refresh_stamp(forced) if self.store else 0
+        with self._state_lock:
+            if stamp > self._refresh_stamp:
+                self.cache.clear()
+                self._refresh_stamp = stamp
+        return stamp
+
+    def _translation_writer(self, text: str, gear: int, direction: str, fingerprint: str, forced: bool, stamp: int):
         key = self.cache.make_key(text, gear, direction, fingerprint)
         with self._state_lock:
             order = self._write_orders.setdefault(key, _WriteOrder())
             order.issued += 1
-            ticket = order.issued
+            ticket = stamp if self.store else order.issued
 
         def commit(result: TranslationResult, *, cache=False, history=False):
             with order.lock:
@@ -615,12 +624,15 @@ class TranslationEngine:
                     return
                 if cache:
                     if self.store is not None and not result.cached:
-                        self.store.put_cached(fingerprint, result)
-                    self.cache.put(fingerprint, result)
+                        if not self.store.put_cached(fingerprint, result, stamp=stamp, forced=forced):
+                            return
+                    with self._state_lock:
+                        if stamp == self._refresh_stamp:
+                            self.cache.put(fingerprint, result)
                     if forced:
                         order.last_forced = ticket
                 if history:
-                    self._record_history(result)
+                    self._record_history(result, stamp=stamp, forced=forced)
 
         return commit
 
@@ -643,7 +655,8 @@ class TranslationEngine:
         direction = detect_direction(cleaned, override=direction_override)
         glossary_snap = self._cache_snapshot(gear)
 
-        commit = self._translation_writer(cleaned, gear, direction, glossary_snap.fingerprint, bypass_cache)
+        stamp = self._begin_translation(bypass_cache)
+        commit = self._translation_writer(cleaned, gear, direction, glossary_snap.fingerprint, bypass_cache, stamp)
         local = self._local_translation(cleaned, direction, glossary_snap) if gear == 1 and not bypass_cache else None
         if local is not None:
             result = local
@@ -851,8 +864,9 @@ class TranslationEngine:
         for entry in normalized:
             dedup_groups.setdefault((entry["direction"], entry["text"]), []).append(entry)
 
+        stamp = self._begin_translation(bypass_cache)
         writers = {
-            pair: self._translation_writer(pair[1], 1, pair[0], glossary_snap.fingerprint, bypass_cache)
+            pair: self._translation_writer(pair[1], 1, pair[0], glossary_snap.fingerprint, bypass_cache, stamp)
             for pair in dedup_groups
         }
 
@@ -1066,9 +1080,9 @@ class TranslationEngine:
 
         return [results_by_pos[i] for i in range(len(normalized)) if i in results_by_pos]
 
-    def _record_history(self, result: TranslationResult) -> None:
+    def _record_history(self, result: TranslationResult, *, stamp: int, forced: bool) -> None:
         if self.store is not None:
-            self.store.record(result)
+            self.store.record(result, stamp=stamp, forced=forced)
             return
 
         with self._state_lock:
