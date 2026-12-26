@@ -980,6 +980,11 @@ def _default_app_root() -> Path:
 def build_startup_command(app_root: Path | None = None) -> str:
     """Build a silent Windows startup command pointing to the current TranslateCraft install."""
     root = (app_root or _default_app_root()).resolve()
+    desktop = Path(os.environ.get("TRANSLATECRAFT_DESKTOP_EXE", ""))
+    if (app_root is None and desktop.name.lower() == "translatecraft.exe"
+            and desktop.is_absolute() and desktop.is_file()
+            and desktop.resolve().is_relative_to(root / "desktop" / "bin")):
+        return f'"{desktop}"'
     venv_gui = root / ".venv" / "Scripts" / "translatecraft-gui.exe"
     if venv_gui.is_file():
         return f'"{venv_gui}"'

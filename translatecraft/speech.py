@@ -43,7 +43,18 @@ try {
     if (-not $voice) { exit 3 }
     $s.SelectVoice($voice.VoiceInfo.Name)
     $s.SetOutputToWaveStream($stream)
+    $timed = [Console]::ReadLine() -eq "timed"
+    if ($timed) {
+        Register-ObjectEvent -InputObject $s -EventName SpeakProgress -SourceIdentifier WordTimes | Out-Null
+    }
     $s.Speak($text)
+    if ($timed) {
+        foreach ($tick in (Get-Event -SourceIdentifier WordTimes -ErrorAction SilentlyContinue)) {
+            $a = $tick.SourceEventArgs
+            [Console]::Error.WriteLine(("{0}:{1}" -f $a.CharacterPosition, [int]$a.AudioPosition.TotalMilliseconds))
+        }
+        Unregister-Event -SourceIdentifier WordTimes
+    }
     $s.SetOutputToNull()
     $audio = $stream.ToArray()
     [Console]::OpenStandardOutput().Write($audio, 0, $audio.Length)
@@ -51,16 +62,18 @@ try {
     $s.Dispose()
     $stream.Dispose()
 }
+exit 0
 """
 
 
-def _windows(text: str, lang: str, rate: float) -> bytes:
+def _windows(text: str, lang: str, rate: float, marks=None) -> bytes:
     exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     try:
         result = subprocess.run(
             [str(exe), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_SCRIPT],
-            input=f"{lang}\n{round((rate - 1) * 8)}\n".encode() + b64encode(text.encode()) + b"\n",
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
+            input=f"{lang}\n{round((rate - 1) * 8)}\n".encode() + b64encode(text.encode())
+                  + (b"\ntimed\n" if marks is not None else b"\n\n"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -69,6 +82,11 @@ def _windows(text: str, lang: str, rate: float) -> bytes:
         raise SpeechError(f"未找到 {lang} 系统语音，请在 Windows 语言设置中安装对应语音包")
     if result.returncode or not result.stdout.startswith(b"RIFF") or len(result.stdout) <= 44:
         raise SpeechError("本机语音合成失败，请检查 Windows 语音包")
+    if marks is not None:
+        for line in result.stderr.splitlines():
+            if re.fullmatch(rb"[0-9]{1,4}:[0-9]{1,7}", line):
+                marks.append(tuple(map(int, line.split(b":"))))
+        marks.sort()
     return result.stdout
 
 
@@ -222,7 +240,7 @@ def _azure(text: str, lang: str, wav: bool, rate: float, on_audio=None) -> bytes
             conn.close()
 
 
-def synthesize(text: str, lang: str, provider: str, *, wav=False, rate=1, on_audio=None) -> tuple[str, bytes]:
+def synthesize(text: str, lang: str, provider: str, *, wav=False, rate=1, on_audio=None, marks=None) -> tuple[str, bytes]:
     if (not isinstance(text, str) or not text.strip() or len(text) > 600
             or rate not in RATES or not isinstance(lang, str) or lang not in AZURE_VOICES
             or provider not in ("local", "azure")
@@ -233,6 +251,6 @@ def synthesize(text: str, lang: str, provider: str, *, wav=False, rate=1, on_aud
     try:
         if provider == "azure":
             return ("audio/wav" if wav else "audio/mpeg"), _azure(text, lang, wav, rate, on_audio)
-        return "audio/wav", _windows(text, lang, rate)
+        return "audio/wav", _windows(text, lang, rate, marks)
     finally:
         _slots[provider].release()

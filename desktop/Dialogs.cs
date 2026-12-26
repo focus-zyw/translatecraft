@@ -1,0 +1,258 @@
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Input;
+
+namespace TranslateCraft;
+
+public partial class Shell
+{
+    Window Dialog(string title, UIElement content, int width = 680, int height = 640, Window? owner = null)
+    {
+        var win = new Window
+        {
+            Title = title,
+            Owner = owner ?? this,
+            Width = Math.Min(width, SystemParameters.WorkArea.Width),
+            Height = Math.Min(height, SystemParameters.WorkArea.Height),
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            FontFamily = FontFamily,
+            FontSize = 14,
+            Background = (Brush)FindResource("Paper"),
+            Foreground = Foreground,
+            Content = content
+        };
+        win.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) win.Close(); };
+        return win;
+    }
+
+    static TextBlock Caption(string text, int size = 14) => new() { Text = text, FontSize = size, Margin = new Thickness(2, 9, 2, 7), TextWrapping = TextWrapping.Wrap };
+    static ScrollViewer Scroll(UIElement content) => new() { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    static Button ActionButton(string text, Func<Task> run, bool primary = false)
+    {
+        var button = new Button { Content = text };
+        if (primary) button.SetResourceReference(StyleProperty, "Primary");
+        button.Click += async (_, _) =>
+        {
+            button.IsEnabled = false;
+            try { await run(); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { MessageBox.Show(ex.Message, "TranslateCraft"); }
+            finally { button.IsEnabled = true; }
+        };
+        return button;
+    }
+
+    TextBox Field(string value = "", int height = 40)
+    {
+        return new TextBox
+        {
+            Text = value,
+            Height = height,
+            AcceptsReturn = height > 40,
+            Padding = new Thickness(10, 8, 10, 8),
+            Background = (Brush)FindResource("Side"),
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+    }
+
+    async Task Settings()
+    {
+        var cfg = await Api.Request("/api/settings");
+        var panel = new StackPanel { Margin = new Thickness(28, 10, 28, 22) };
+        var win = Dialog("运行设置", Scroll(panel), 640, 740);
+        var fields = new Dictionary<string, TextBox>();
+        void Edit(string key, string name)
+        {
+            panel.Children.Add(Caption(name));
+            fields[key] = Field(cfg[key]?.ToString() ?? "");
+            panel.Children.Add(fields[key]);
+        }
+        CheckBox Toggle(string key, string name)
+        {
+            var c = new CheckBox { Content = name, IsChecked = cfg[key]?.GetValue<bool>() == true, Foreground = Foreground, Margin = new Thickness(4, 12, 0, 5) };
+            panel.Children.Add(c);
+            return c;
+        }
+        panel.Children.Add(Caption("翻译与快捷键", 21));
+        Edit("gear1_model", "即译模型");
+        Edit("gear2_model", "精修模型");
+        Edit("hotkey_selection", "划词翻译");
+        Edit("hotkey_input", "输入互译");
+        var copy = Toggle("auto_copy_gear1", "悬浮窗即译后自动复制");
+        var startup = Toggle("launch_at_startup", "登录 Windows 后启动 TranslateCraft");
+        var agy = Toggle("antigravity_enabled", "启用 Antigravity 回退");
+        panel.Children.Add(Caption("备用模型", 20));
+        var backup = Toggle("fallback_enabled", "启用备用 API");
+        Edit("fallback_url", "接口地址");
+        Edit("fallback_model", "备用模型名称");
+        panel.Children.Add(Caption(cfg["fallback_has_key"]?.GetValue<bool>() == true ? "已保存密钥，地址不变时留空保留" : "API Key"));
+        var secret = new PasswordBox { Padding = new Thickness(8) };
+        panel.Children.Add(secret);
+        var clear = Toggle("fallback_clear_key", "清除已存密钥");
+        var rate = await Api.Request("/api/speech/rate");
+        var rates = new ComboBox { ItemsSource = new[] { .5, .75, .9, 1, 1.25, 1.5 }, SelectedItem = rate["rate"]?.GetValue<double>() ?? 1, Padding = new Thickness(8) };
+        panel.Children.Add(Caption("朗读语速"));
+        panel.Children.Add(rates);
+        var controls = new WrapPanel { Margin = new Thickness(0, 18, 0, 0) };
+        panel.Children.Add(controls);
+        Dictionary<string, object> Payload()
+        {
+            var data = fields.ToDictionary(f => f.Key, f => (object)f.Value.Text.Trim());
+            data["auto_copy_gear1"] = copy.IsChecked == true;
+            if (startup.IsChecked != cfg["launch_at_startup"]?.GetValue<bool>())
+                data["launch_at_startup"] = startup.IsChecked == true;
+            data["antigravity_enabled"] = agy.IsChecked == true;
+            data["fallback_enabled"] = backup.IsChecked == true;
+            data["fallback_clear_key"] = clear.IsChecked == true;
+            data["fallback_key"] = secret.Password;
+            return data;
+        }
+        controls.Children.Add(ActionButton("保存设置", async () =>
+        {
+            if (string.Equals(fields["hotkey_input"].Text, fields["hotkey_selection"].Text, StringComparison.OrdinalIgnoreCase))
+                throw new Exception("请使用不同的快捷键");
+            await Api.Request("/api/settings", Payload());
+            Api.Command("reload");
+            await Api.Request("/api/speech/rate", new { rate = rates.SelectedItem });
+            win.Close();
+        }, true));
+        controls.Children.Add(ActionButton("重新预热", async () => { await Api.Request("/api/warmup", new { }); MessageBox.Show(win, "已请求预热"); }));
+        controls.Children.Add(ActionButton("测试备用 API", async () =>
+        {
+            var test = await Api.Request("/api/settings/test-fallback", Payload());
+            MessageBox.Show(win, test["message"]?.ToString() ?? test.ToString());
+        }));
+        controls.Children.Add(ActionButton("术语表", () => Glossary(win)));
+        win.ShowDialog();
+    }
+
+    async Task Glossary(Window owner)
+    {
+        var data = await Api.Request("/api/glossary");
+        var panel = new StackPanel { Margin = new Thickness(24) };
+        var win = Dialog("术语表", Scroll(panel), 700, 660, owner);
+        var terms = Field(data["terms"]!.ToJsonString(new System.Text.Json.JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        }), 300);
+        var dnt = Field(string.Join("\n", data["do_not_translate"]!.AsArray()), 145);
+        panel.Children.Add(Caption("固定译法 · JSON 键值对", 18));
+        panel.Children.Add(terms);
+        panel.Children.Add(Caption("保留原文 · 每行一条"));
+        panel.Children.Add(dnt);
+        panel.Children.Add(ActionButton("保存术语表", async () =>
+        {
+            var map = JsonNode.Parse(terms.Text)?.AsObject() ?? throw new Exception("请输入术语对象");
+            if (map.Any(p => p.Value?.GetValueKind() != System.Text.Json.JsonValueKind.String)) throw new Exception("译文必须是字符串");
+            await Api.Request("/api/glossary", new { terms = map, do_not_translate = dnt.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) });
+            win.Close();
+        }, true));
+        win.ShowDialog();
+    }
+
+    async Task Review()
+    {
+        var panel = new StackPanel { Margin = new Thickness(30) };
+        var win = Dialog("今日复习", Scroll(panel), 740, 680);
+        var stats = await Api.Request("/api/learning");
+        var goal = Field(stats["goal"]!.ToString());
+        goal.Width = 85;
+        var bar = new WrapPanel();
+        var day = stats["days"]!.AsArray().Last()!;
+        bar.Children.Add(Caption($"今日 {day["total"]} 项    连续 {stats["streak"]} 天    每日目标   "));
+        bar.Children.Add(goal);
+        bar.Children.Add(ActionButton("更新", async () =>
+        {
+            var updated = await Api.Request("/api/learning", new { goal = int.Parse(goal.Text) });
+            goal.Text = updated["goal"]!.ToString();
+        }));
+        bar.Children.Add(ActionButton("收藏复习", () => Favorites(win)));
+        bar.Children.Add(ActionButton("词书中心", () => Books(win)));
+        panel.Children.Add(bar);
+        var view = new StackPanel { Margin = new Thickness(0, 24, 0, 0) };
+        panel.Children.Add(view);
+        void ShowCard(JsonNode data)
+        {
+            view.Children.Clear();
+            view.Children.Add(Caption($"已复习 {data["reviewed"]}    到期 {data["due"]}    新材料 {data["new"]}"));
+            if (data["card"] is not JsonNode card)
+            {
+                view.Children.Add(Caption("本轮复习已完成", 24));
+                if (data["upcoming"] is JsonNode time) view.Children.Add(Caption("下次复习  " + DateTimeOffset.FromUnixTimeSeconds(time.GetValue<long>()).LocalDateTime));
+                return;
+            }
+            view.Children.Add(Caption(card["source_text"]!.ToString(), 23));
+            if (card["topic"]?.ToString() is { Length: > 0 } topic) view.Children.Add(Caption(topic));
+            var answer = new StackPanel { Visibility = Visibility.Collapsed };
+            view.Children.Add(ActionButton("显示答案", () => { answer.Visibility = Visibility.Visible; return Task.CompletedTask; }, true));
+            view.Children.Add(answer);
+            foreach (var field in new[] { "content", "explanation", "uk", "us", "context", "notes" })
+                if (card[field]?.ToString() is { Length: > 0 } text) answer.Children.Add(Caption(text, 17));
+            var ratings = new WrapPanel();
+            answer.Children.Add(ratings);
+            foreach (var (key, name) in new[] { ("again", "再来"), ("hard", "较难"), ("good", "记得"), ("easy", "熟练") })
+            {
+                var interval = card["intervals"]![key]!.GetValue<int>();
+                ratings.Children.Add(ActionButton(name + (interval == 0 ? " · 10 分钟" : $" · {interval} 天"), async () =>
+                {
+                    ratings.IsEnabled = false;
+                    try { ShowCard(await Api.Request("/api/materials", new { action = "rate", id = card["id"], @base = card["current_version"], attempts = card["attempts"], rating = key })); }
+                    finally { ratings.IsEnabled = true; }
+                }));
+            }
+        }
+        ShowCard(await Api.Request("/api/materials", new { action = "daily" }));
+        win.ShowDialog();
+    }
+
+    async Task Favorites(Window owner)
+    {
+        var rows = (await Api.Request("/api/review"))["cards"]!.AsArray();
+        if (rows.Count == 0)
+        {
+            rows = (await Api.Request("/api/history?starred=1"))["items"]!.AsArray();
+            foreach (var row in rows) row!["grade"] = "pending";
+        }
+        if (rows.Count == 0) { MessageBox.Show(owner, "先在翻译历史中标星，再开始复习。"); return; }
+        var view = new StackPanel { Margin = new Thickness(28) };
+        var win = Dialog("收藏复习", Scroll(view), 680, 520, owner);
+        void Next()
+        {
+            view.Children.Clear();
+            var card = rows.FirstOrDefault(c => c!["grade"]!.ToString() == "pending");
+            if (card == null)
+            {
+                view.Children.Add(Caption("本轮完成", 22));
+                var retry = rows.Where(c => c!["grade"]!.ToString() == "retry").ToList();
+                if (retry.Count > 0) view.Children.Add(ActionButton($"重练 {retry.Count} 条", () =>
+                {
+                    foreach (var c in retry) rows.Remove(c);
+                    foreach (var c in retry) { c!["grade"] = "pending"; rows.Add(c); }
+                    Next(); return Task.CompletedTask;
+                }));
+                return;
+            }
+            view.Children.Add(Caption(card["source_text"]!.ToString(), 22));
+            var answer = Caption(card["translation"]!.ToString(), 18);
+            answer.Visibility = Visibility.Collapsed;
+            view.Children.Add(ActionButton("查看译文", () => { answer.Visibility = Visibility.Visible; return Task.CompletedTask; }));
+            view.Children.Add(answer);
+            foreach (var (key, label) in new[] { ("known", "记得"), ("retry", "再练") })
+                view.Children.Add(ActionButton(label, async () =>
+                {
+                    view.IsEnabled = false;
+                    try
+                    {
+                        await Api.Request("/api/review", new { cards = rows.Select(c => new { id = c!["id"], grade = c == card ? key : c["grade"]!.ToString() }) });
+                        card["grade"] = key;
+                        Next();
+                    }
+                    finally { view.IsEnabled = true; }
+                }));
+        }
+        Next(); win.ShowDialog();
+    }
+}

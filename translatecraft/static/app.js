@@ -2017,5 +2017,14 @@
   loadReview();
   refreshHistory();
   refreshSettings();
+  window.chrome?.webview?.addEventListener("message", ({data}) => {
+    if (typeof data?.source !== "string") return;
+    els.sourceInput.value = data.source;
+    updateCounter();
+    if (data.answer) {
+      setGear(data.answer.gear, false);
+      renderResult(data.answer);
+    }
+  });
   setInterval(refreshStatus, 4000);
 })();

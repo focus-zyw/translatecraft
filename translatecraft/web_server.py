@@ -17,7 +17,7 @@ import time
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
-from . import __version__, grammar, learning, materials, phonetics, practice, pronunciation
+from . import __version__, ecdict, flow, grammar, learning, materials, phonetics, practice, pronunciation
 from .prompts import pick_analysis_target
 from .engine import TranslationEngine
 from .speech import SpeechError, azure_available, synthesize, warm_azure
@@ -166,12 +166,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_json_body(self) -> dict:
+    def _read_json_body(self, limit=512_000) -> dict:
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return {}
-        if length <= 0 or length > 512_000:
+        if length <= 0 or length > limit:
             return {}
         raw = self.rfile.read(length)
         try:
@@ -384,14 +384,21 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(body)
             return
-        if path in ("/api/speech", "/api/speech/warm"):
+        if path in ("/api/speech", "/api/speech/warm", "/api/speech/assess"):
             # Only an explicit same-origin workbench action can use the local
             # synthesizer or spend Azure quota. Extension origins are excluded.
-            body = self._read_json_body()
+            body = self._read_json_body(870_000 if path == "/api/speech/assess" else 512_000)
             origin = self.headers.get("Origin")
             if (origin not in self._allowed_origins() or origin != f"http://{self.headers.get('Host')}"
                     or self.headers.get_content_type() != "application/json"):
                 self._send_json({"error": "仅限本机工作台调用"}, status=HTTPStatus.FORBIDDEN)
+                return
+            if path == "/api/speech/assess":
+                from .assessment import assess
+                try:
+                    self._send_json(assess(body))
+                except SpeechError as exc:
+                    self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
             if path == "/api/speech/warm":
                 warm_azure()
@@ -422,7 +429,11 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     except OSError:
                         pass
                     return
-                mime, audio = synthesize(body.get("text"), body.get("lang"), body.get("provider", "local"))
+                options = {}
+                marks = []
+                if body.get("wav") is True:
+                    options = {"wav": True, "rate": body.get("rate", 1), "marks": marks}
+                mime, audio = synthesize(body.get("text"), body.get("lang"), body.get("provider", "local"), **options)
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
@@ -433,6 +444,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", mime)
+            if marks:
+                self.send_header("X-Word-Times", json.dumps(marks[:100], separators=(",", ":")))
             self.send_header("Content-Length", str(len(audio)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -578,6 +591,16 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             else:
                 self._send_json({"tokens": tokens})
+            return
+        if path == "/api/flow":
+            try:
+                self._send_json(flow.analyze(self._read_json_body().get("text")))
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if path == "/api/dictionary":
+            text = self._read_json_body().get("text")
+            self._send_json({"meaning": ecdict.lookup(text) if isinstance(text, str) else ""})
             return
         if path == "/api/pronunciation":
             word = self._read_json_body().get("word")

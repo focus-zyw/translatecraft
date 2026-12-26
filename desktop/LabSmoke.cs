@@ -1,0 +1,239 @@
+#if DEBUG
+using System.IO;
+namespace TranslateCraft;
+
+internal sealed partial class PronunciationLab
+{
+    internal async Task TestLab(Action<string> snapshot, App app)
+    {
+        async Task Idle()
+        {
+            for (int i = 0; i < 250 && operation != null; i++) await Task.Delay(60);
+            if (operation != null) throw new Exception("Timed out: " + note.Text);
+            await Task.Delay(120);
+        }
+        await Idle();
+        if (analysis == null || reference == null || reference.Pitch.All(h => h == 0) || tokens.Count != 7)
+            throw new Exception("Flow: " + note.Text);
+        snapshot("lab-flow");
+        if (Environment.GetEnvironmentVariable("TC_TEST_SHADOW_HUMAN") == "1")
+        {
+            var owner = System.Windows.Window.GetWindow(this);
+            owner.Activate();
+            if (System.Windows.MessageBox.Show(owner, "戴好耳机，点击确定。倒计时 3 秒后，慢半拍跟着读：\n\nI can meet you at the station.\n\n播放时本机录音，随后自动对比回放。不会上传或保存声音。", "山岚 · 影子跟读测试", System.Windows.MessageBoxButton.OKCancel) != System.Windows.MessageBoxResult.OK) return;
+            BeginShadow(true); await Idle();
+            var take = recording ?? throw new Exception(note.Text);
+            var compare = recordingBar.Children.OfType<System.Windows.Controls.Button>().Single(b => Equals(b.Content, "对比"));
+            compare.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); await Idle();
+            if (note.Text != "对比完成" || player.Recording || shadowing) throw new Exception(note.Text);
+            if (alignmentTask != null) await alignmentTask;
+            File.WriteAllText("shadow-check.txt", $"{take.Duration:F2}s | voiced {take.Pitch.Count(p => p > 0)} | peak {LabAudio.Peak(take.Samples)} | comparison passed | aligned {alignment != null}");
+            System.Windows.MessageBox.Show(owner, $"完成 {take.Duration:F1} 秒影子跟读与回放。关闭后丢弃录音。", "本机测试完成");
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TC_TEST_SCORE") == "1")
+        {
+            if (!timed || beats.Count != 7 || BeatAt(starts[4]) != 4) throw new Exception("Rhythm timing failed");
+            int delay = reference.Format.SampleRate / 5 * reference.Format.BlockAlign;
+            int split = reference.Samples.Length / 2 / reference.Format.BlockAlign * reference.Format.BlockAlign;
+            byte[] shifted = [.. new byte[delay], .. reference.Samples[..split], .. new byte[delay], .. reference.Samples[split..]];
+            var testTake = TranslateCraft.Clip.Analyze(shifted, reference.Format);
+            var testMatch = PitchMatch.Align(reference, testTake) ?? throw new Exception("No alignment");
+            if (Math.Abs(testMatch.Map(.45) - .65) > .08 || Math.Abs(testMatch.Map(1.65) - 2.05) > .08
+                || testMatch.Seconds.Zip(testMatch.Seconds.Skip(1)).Any(x => x.First > x.Second)
+                || PitchMatch.Align(reference, TranslateCraft.Clip.Analyze(new byte[delay], reference.Format)) != null)
+                throw new Exception($"Alignment mismatch: {testMatch.Map(.45)} {testMatch.Map(1.65)}");
+            recording = testTake; UpdateTracks(); await alignmentTask!; RecordControls(); await Idle();
+            snapshot("lab-pitch"); ForgetRecording();
+            BeginShadow(false);
+            for (int wait = 0; wait < 100 && player.Progress < .43; wait++) await Task.Delay(60);
+            if (!shadowing || player.Recording || !beats.Any(b => b.BorderThickness.Bottom > 0)) throw new Exception("Shadow mode");
+            snapshot("lab-shadow"); await Idle();
+            if (shadowing || recording != null || !note.Text.Contains("未开启麦克风")) throw new Exception("Shadow cleanup");
+            var sample = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine("..", "..", "tests", "wpf_score.json")))!;
+            recording = reference;
+            UpdateTracks();
+            if (tracks.Children.Count != 4 || LabAudio.Peak([0, 128]) != 32768) throw new Exception("Track or meter error");
+            RecordControls();
+            RenderScore(sample, reference, "en-US");
+            var fixture = Take.Parse(Target, Lang, sample);
+            var path = Path.Combine(Environment.CurrentDirectory, "test-training.json");
+            training.Clear();
+            shadowDone.Clear();
+            training.Add(fixture with { At = DateTimeOffset.Now.AddDays(-2), Total = 68, Phones = [new SoundGrade("meet", "i", 60)] });
+            var plan = DailyPlan(DateTime.Today);
+            if (plan.Count != 3 || plan[0].Text != "meet" || plan[1].Text != Target || plan.Any(l => l.Done)) throw new Exception("Daily selection failed");
+            shadowDone.Add((DateTime.Today, Lang, "meet"));
+            ToggleDaily(); await Idle(); snapshot("lab-daily"); ToggleDaily();
+            if (!DailyPlan(DateTime.Today)[0].Done) throw new Exception("Daily progress failed");
+            shadowDone.Clear(); training.Clear();
+            training.Add(fixture with { Total = 70, Phones = [new SoundGrade("ship", "ɪ", 50)] });
+            SaveTake(Target, Lang, sample);
+            var savedLog = new TrainingLog(path);
+            if (savedLog.Matches(Target, Lang).Count() != 2 || savedLog.Weak(Lang).First().Sound != "ɪ"
+               || savedLog.Weak("en-GB").Any() || savedLog.Items[0].Phones.Length != 18 || savedLog.Items[0].Words.Length != 7)
+                throw new Exception("Progress log error");
+            savedLog.Add(fixture with { Phones = [new SoundGrade("ship", "ɪ", 100), new SoundGrade("ship", "ɪ", 100)] });
+            if (savedLog.Weak(Lang).Any()) throw new Exception("Weak phone did not recover");
+            training.Clear();
+            if (new TrainingLog(path).Items.Count != 0) throw new Exception("History clear failed");
+            RenderScore(sample, reference, "en-US");
+            RecordControls();
+            await Idle();
+            snapshot("lab-score");
+            var tiles = (System.Windows.Controls.WrapPanel)report.Children[3];
+            if (tiles.Children.Count != 7) throw new Exception("Missing word scores");
+            var tile = (System.Windows.Controls.StackPanel)((System.Windows.Controls.Border)tiles.Children[0]).Child;
+            var phones = (System.Windows.Controls.WrapPanel)tile.Children[1];
+            var first = (System.Windows.Controls.Button)phones.Children[0];
+            first.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            if (operation == null) throw new Exception("Missing phone playback");
+            await Idle();
+            if (!((System.Windows.Controls.TextBlock)report.Children[2]).Text.Contains("/aɪ/"))
+                throw new Exception("Missing phone feedback");
+            ForgetRecording(); RecordControls();
+        }
+        if (Environment.GetEnvironmentVariable("TC_TEST_MIC") == "1")
+        {
+            void Click(string label)
+            {
+                var button = recordingBar.Children.OfType<System.Windows.Controls.Button>()
+                    .Single(b => Equals(b.Content, label));
+                button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            }
+            bool human = Environment.GetEnvironmentVariable("TC_TEST_HUMAN") == "1";
+            if (human)
+            {
+                var owner = System.Windows.Window.GetWindow(this);
+                owner.Activate();
+                if (System.Windows.MessageBox.Show(owner, "点击确定后倒计时 3 秒，随后请读：\n\nI can meet you at the station.\n\n录音 7 秒后自动对比回放。仅在本机处理，不保存录音、不上传。", "山岚 · 真人跟读测试", System.Windows.MessageBoxButton.OKCancel) != System.Windows.MessageBoxResult.OK) return;
+                var prompt = Text("", 28, "Accent");
+                page.Children.Insert(0, prompt);
+                for (int i = 3; i > 0; i--) { prompt.Text = $"准备跟读   {i}"; await Task.Delay(1000); }
+                prompt.Text = "请朗读   I can meet you at the station.";
+            }
+            Click("录音对比");
+            await Task.Delay(350);
+            if (Environment.GetEnvironmentVariable("TC_TEST_MIC_REFERENCE") == "1")
+            {
+                using var speaker = new LabAudio();
+                await speaker.Play(reference, CancellationToken.None);
+            }
+            else await Task.Delay(human ? 6000 : 2200);
+            await Task.Delay(650);
+            if (player.Recording) Click("结束录音");
+            else if (!human || recording == null) throw new Exception("Microphone: " + note.Text);
+            await Idle();
+            var audio = recording ?? throw new Exception(note.Text);
+            var peak = audio.Samples.Chunk(2).Max(b => Math.Abs((int)BitConverter.ToInt16(b)));
+            File.WriteAllText("mic-check.txt", $"{audio.Duration:F2}s | peak {peak}/32768 | voiced {audio.Pitch.Count(p => p > 0)} | quiet {audio.Quiet}");
+            if (audio.Quiet != (peak < 200)) throw new Exception("Incorrect volume warning");
+            if (peak == 0 || audio.Duration < 2) throw new Exception("Missing microphone signal");
+            Click("对比"); await Idle();
+            if (note.Text != "对比完成") throw new Exception(note.Text);
+            File.AppendAllText("mic-check.txt", " | comparison passed");
+            if (human)
+            {
+                var message = audio.Pitch.Any(h => h > 0) ? "已检测到人声基频。" : "未检测到稳定音高，请检查麦克风。";
+                System.Windows.MessageBox.Show(System.Windows.Window.GetWindow(this), $"已完成 {audio.Duration:F1} 秒跟读与回放。{message}\n关闭后丢弃录音，本次不进行云端评分。", "本机测试完成");
+            }
+            return;
+        }
+        if (trace.End <= trace.Start) throw new Exception("No word timing: " + System.Text.Json.JsonSerializer.Serialize(reference.Marks));
+        PlayFragment(); await Idle();
+        if (note.Text != "片段播放完成") throw new Exception(note.Text);
+        SelectCue(1);
+        PlayFragment(); await Idle();
+        if (note.Text != "片段播放完成") throw new Exception(note.Text);
+        if (cue != 1 || prompts.Count < 3) throw new Exception("Missing cues");
+        TogglePlay();
+        await Idle();
+        if (note.Text != "播放完成") throw new Exception("Play: " + note.Text);
+        SelectMode(true);
+        await Idle();
+        snapshot("lab-pairs");
+        app.Theme(true);
+        await Idle();
+        snapshot("lab-pairs-night");
+        app.Theme(false);
+        Alternate();
+        await Idle();
+        if (cache.Count < 3 || !note.Text.StartsWith("点击卡片")) throw new Exception("Compare: " + note.Text);
+        StartQuestion(); await Idle();
+        if (!heard) throw new Exception("Blind listen: " + note.Text);
+        Pick(answer); Pick(answer);
+        if (attempts != 1 || correct != 1) throw new Exception("Duplicate grade");
+        StartQuestion(); await Idle(); Pick(1 - answer);
+        if (attempts != 2 || correct != 1) throw new Exception("Grade mismatch");
+        var saved = new LabHistory(HistoryPath);
+        if (saved.Error != null || saved.Items.Count < 2 || saved.Items[0].Correct || !saved.Items[1].Correct)
+            throw new Exception("History reload failed");
+        var failed = (group, pair);
+        if (!Mistakes().Contains(failed)) throw new Exception("Missing mistake");
+        ReviewPairs([failed]); await Idle();
+        if (!heard || !reviewing || (group, pair) != failed) throw new Exception("Review failed");
+        snapshot("lab-quiz");
+        Shortcut(answer == 0 ? System.Windows.Input.Key.D1 : System.Windows.Input.Key.D2);
+        if (!answered || Mistakes().Contains(failed) || attempts != 3 || correct != 2)
+            throw new Exception("Keyboard grading failed");
+        Shortcut(System.Windows.Input.Key.Enter);
+        if (quiz || reviewing) throw new Exception("Review did not end");
+        foreach (var item in groups)
+            foreach (var words in item.Rows)
+                if (words.Split(' ').Length != 6) throw new Exception(words);
+        ChangePair(7, 2);
+        ((System.Windows.Controls.Button)tabs.Children[2]).RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        if (!principles) throw new Exception("Map navigation failed");
+        if (Order.Distinct().Count() != 47 || Sounds.Select(s => s.Ipa).Distinct().Count() != 47) throw new Exception("Incomplete chart");
+        foreach (int i in Order)
+        {
+            SwitchSound(i);
+            if (Other < 0 || Sounds[i].Words.Length != 4 || Sounds[i].Pitfall.Length < 10) throw new Exception(Symbol(i));
+            var demo = Tract(Symbol(i));
+            var bar = (System.Windows.Controls.DockPanel)demo.Children[1];
+            var slider = (System.Windows.Controls.Slider)bar.Children[3];
+            foreach (double t in new[] { 0, .28, .55, .75, 1 }) slider.Value = t;
+        }
+        SwitchSound(23); await Idle();
+        var mapGrid = (System.Windows.Controls.Grid)page.Children[0];
+        var mapRight = (System.Windows.Controls.StackPanel)((System.Windows.Controls.Border)mapGrid.Children[1]).Child;
+        var animation = (System.Windows.Controls.StackPanel)mapRight.Children[1];
+        var controls = (System.Windows.Controls.DockPanel)animation.Children[1];
+        var progress = (System.Windows.Controls.Slider)controls.Children[3];
+        var animate = (System.Windows.Controls.Button)controls.Children[0];
+        void ToggleDemo() => animate.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        ToggleDemo(); await Task.Delay(430);
+        double pos = progress.Value;
+        await Task.Delay(240);
+        if (progress.Value <= pos) throw new Exception("Tongue animation did not move");
+        ToggleDemo(); pos = progress.Value;
+        await Task.Delay(150);
+        if (progress.Value != pos) throw new Exception("Pause failed");
+        progress.Value = .65; await Idle(); snapshot("lab-glide");
+        PracticeSound(0); await Idle();
+        if (principles || Current.Text != "eye" || analysis == null) throw new Exception("Single word practice failed");
+        ((System.Windows.Controls.Button)tabs.Children[2]).RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        SwitchSound(0); await Idle(); snapshot("lab-map");
+        SwitchSound(13); await Idle(); snapshot("lab-nasal");
+        PracticeSound(0); await Idle();
+        if (!pairs || CurrentPair[chosen].Word != "sing") throw new Exception("Map practice failed");
+        SelectMode(false); await Idle();
+        Enter("We can try it. Listen again.", "");
+        await Idle();
+        if (lines.Count != 2 || analysis == null) throw new Exception("Import failed");
+        var flowHeader = (System.Windows.Controls.Grid)page.Children[0];
+        var drill = (System.Windows.Controls.Button)((System.Windows.Controls.StackPanel)flowHeader.Children[1]).Children[0];
+        drill.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        if (!drill.ContextMenu.IsOpen) throw new Exception("Drill menu did not open");
+        drill.ContextMenu.IsOpen = false;
+        var itemDrill = (System.Windows.Controls.MenuItem)drill.ContextMenu.Items[3];
+        itemDrill.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+        await Idle();
+        if (analysis?["cues"]?[cue]?["kind"]?.ToString() != "同化" || trace.End <= trace.Start) throw new Exception("Drill failed");
+        snapshot("lab-drill");
+        RunFragment(3); await Idle();
+        if (note.Text != "片段播放完成") throw new Exception("Practice gap failed");
+        File.WriteAllText("lab-check.txt", $"{correct}/{attempts} | {cache.Count} cached | {reference?.Duration:F2}s");
+    }
+}
+#endif

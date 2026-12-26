@@ -1,0 +1,165 @@
+{
+  "PronScore": 98.8,
+  "FluencyScore": 100.0,
+  "AccuracyScore": 98.0,
+  "CompletenessScore": 100.0,
+  "Words": [
+    {
+      "Word": "i",
+      "AccuracyScore": 97.0,
+      "ErrorType": "None",
+      "Phonemes": [
+        {
+          "Phoneme": "aɪ",
+          "Offset": 500000,
+          "Duration": 1700000,
+          "AccuracyScore": 97.0
+        }
+      ]
+    },
+    {
+      "Word": "can",
+      "AccuracyScore": 100.0,
+      "ErrorType": "None",
+      "Phonemes": [
+        {
+          "Phoneme": "k",
+          "Offset": 2300000,
+          "Duration": 700000,
+          "AccuracyScore": 100.0
+        },
+        {
+          "Phoneme": "ə",
+          "Offset": 3100000,
+          "Duration": 400000,
+          "AccuracyScore": 100.0
+        },
+        {
+          "Phoneme": "n",
+          "Offset": 3600000,
+          "Duration": 400000,
+          "AccuracyScore": 100.0
+        }
+      ]
+    },
+    {
+      "Word": "meet",
+      "AccuracyScore": 97.0,
+      "ErrorType": "None",
+      "Phonemes": [
+        {
+          "Phoneme": "m",
+          "Offset": 4100000,
+          "Duration": 700000,
+          "AccuracyScore": 97.0
+        },
+        {
+          "Phoneme": "i",
+          "Offset": 4900000,
+          "Duration": 700000,
+          "AccuracyScore": 97.0
+        },
+        {
+          "Phoneme": "t",
+          "Offset": 5700000,
+          "Duration": 600000,
+          "AccuracyScore": 97.0
+        }
+      ]
+    },
+    {
+      "Word": "you",
+      "AccuracyScore": 97.0,
+      "ErrorType": "None",
+      "Phonemes": [
+        {
+          "Phoneme": "ju",
+          "Offset": 6400000,
+          "Duration": 1700000,
+          "AccuracyScore": 97.0
+        }
+      ]
+    },
+    {
+      "Word": "at",
+      "AccuracyScore": 100.0,
+      "ErrorType": "None",
+      "Phonemes": [
+        {
+          "Phoneme": "æ",
+          "Offset": 8200000,
+          "Duration": 600000,
+          "AccuracyScore": 100.0
+        },
+        {
+          "Phoneme": "t",
+          "Offset": 8900000,
+          "Duration": 400000,
+          "AccuracyScore": 100.0
+        }
+      ]
+    },
+    {
+      "Word": "the",
+      "AccuracyScore": 97.0,
+      "ErrorType": "None",
+      "Phonemes": [
+        {
+          "Phoneme": "ð",
+          "Offset": 9400000,
+          "Duration": 400000,
+          "AccuracyScore": 97.0
+        },
+        {
+          "Phoneme": "ə",
+          "Offset": 9900000,
+          "Duration": 500000,
+          "AccuracyScore": 97.0
+        }
+      ]
+    },
+    {
+      "Word": "station",
+      "AccuracyScore": 97.0,
+      "ErrorType": "None",
+      "Phonemes": [
+        {
+          "Phoneme": "s",
+          "Offset": 10500000,
+          "Duration": 500000,
+          "AccuracyScore": 100.0
+        },
+        {
+          "Phoneme": "t",
+          "Offset": 11100000,
+          "Duration": 900000,
+          "AccuracyScore": 100.0
+        },
+        {
+          "Phoneme": "eɪ",
+          "Offset": 12100000,
+          "Duration": 700000,
+          "AccuracyScore": 100.0
+        },
+        {
+          "Phoneme": "ʃ",
+          "Offset": 12900000,
+          "Duration": 900000,
+          "AccuracyScore": 100.0
+        },
+        {
+          "Phoneme": "ə",
+          "Offset": 13900000,
+          "Duration": 700000,
+          "AccuracyScore": 100.0
+        },
+        {
+          "Phoneme": "n",
+          "Offset": 14700000,
+          "Duration": 2100000,
+          "AccuracyScore": 81.0
+        }
+      ]
+    }
+  ]
+}
