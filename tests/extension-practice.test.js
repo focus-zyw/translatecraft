@@ -19,7 +19,10 @@ async function fixture({ exchange, materialKey } = {}) {
   const data = { session: "old", prefs: { order: "both", rounds: 1 },
     progress: { order: "both", rounds: 1, done: 1 } };
   const context = {
-    rec, state: { elementsById: new Map() }, window: { addEventListener() {}, setInterval() {} },
+    rec, state: { elementsById: new Map() }, window: {
+      addEventListener(event, handler) { this[event] = handler; }, setInterval() {},
+      speechSynthesis: { getVoices() {} }, SpeechSynthesisUtterance: class {},
+    },
     document: { createElement, addEventListener() {} }, Option: class {},
     reader: {
       stop() {},
@@ -38,8 +41,9 @@ async function fixture({ exchange, materialKey } = {}) {
       return { conflict: true };
     },
   };
+  context.localReader = () => context.reader;
   context.chrome = { runtime: { sendMessage: context.send } };
-  vm.runInNewContext(source.slice(source.indexOf("  const rates = ["), source.indexOf("  const MAX_CONCURRENT_PORTS")) +
+  vm.runInNewContext(source.slice(source.indexOf("  const reader = window.speechSynthesis"), source.indexOf("  const MAX_CONCURRENT_PORTS")) +
     '\naddReader(rec, "你好");', context);
   const click = label => elements.find(el => el.textContent === label).onclick({
     isTrusted: true, preventDefault() {}, stopPropagation() {},
@@ -47,7 +51,7 @@ async function fixture({ exchange, materialKey } = {}) {
   click("跟读");
   await tick();
   const labeled = label => elements.find(el => el["aria-label"] === label);
-  return { data, click, plays, writes, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
+  return { data, click, plays, writes, pagehide: context.window.pagehide, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
 }
 
 test("extension rechecks saved progress before resuming", async () => {
@@ -156,4 +160,47 @@ test("a disconnected key lookup recovers on reopening without sending unkeyed pr
   await tick();
   assert.equal(plays[0].start, 1);
   assert.ok(reads.every(key => key === "a".repeat(64)));
+});
+
+test("pagehide cancels a resume awaiting a background response", async () => {
+  let resolveRead, reads = 0;
+  const { click, pagehide, plays, writes } = await fixture({
+    exchange(body, data) {
+      if (++reads === 1) return data;
+      return new Promise(resolve => { resolveRead = () => resolve(data); });
+    },
+  });
+  click("继续训练");
+  await tick();
+  pagehide();
+  resolveRead();
+  await tick();
+  assert.equal(plays.length, 0);
+  assert.equal(writes.length, 0);
+});
+
+test("pagehide cancels an unsent start still waiting for its material identifier", async () => {
+  let resolveKey;
+  const { click, pagehide, writes } = await fixture({
+    materialKey: () => new Promise(resolve => { resolveKey = resolve; }),
+  });
+  click("开始训练");
+  pagehide();
+  resolveKey("a".repeat(64));
+  await tick();
+  assert.equal(writes.length, 0);
+});
+
+test("navigation keeps already completed sides but ignores later playback callbacks", async () => {
+  let resolveKey;
+  const { click, pagehide, writes, plays } = await fixture({
+    materialKey: () => new Promise(resolve => { resolveKey = resolve; }),
+  });
+  click("开始训练");
+  plays[0].checkpoint(1);
+  pagehide();
+  plays[0].checkpoint(2);
+  resolveKey("a".repeat(64));
+  await tick();
+  assert.deepEqual(writes.map(w => w.progress.done), [0, 1]);
 });

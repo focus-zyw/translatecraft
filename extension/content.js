@@ -485,9 +485,15 @@
 
   const reader = window.speechSynthesis && window.SpeechSynthesisUtterance
     ? localReader(window.speechSynthesis, window.SpeechSynthesisUtterance) : null;
+  let pageGeneration = 0;
   if (reader) {
     window.speechSynthesis.getVoices();
-    window.addEventListener("pagehide", reader.stop);
+    window.addEventListener("pagehide", () => {
+      ++pageGeneration;
+      ++readerAction;
+      ++practiceRevision;
+      reader.stop();
+    });
   }
 
   const rates = [1, 1.25, 1.5, 0.5, 0.75, 0.9];
@@ -500,6 +506,12 @@
     practiceWrites = practiceWrites.then(async () => {
       if (run?.blocked) return;
       const body = await payload;
+      // Do not start a run after navigation. Keep checkpoints for sides
+      // already completed while the page was active.
+      if (run && !body.progress.done && !run.completedSide && !run.isCurrent()) {
+        run.blocked = true;
+        return;
+      }
       if (run && !body.key) {
         run.blocked = true;
         note.textContent = "训练记录暂不可用，请重新展开跟读面板";
@@ -703,7 +715,11 @@
         if (!Array.isArray(sides) || ![1,2,3,5].includes(count) || !["auto",0,2,4,6].includes(rest)) return;
         const runKey = requestKey();
         const selected = order.value;
-        const run = { session: start ? session : undefined };
+        const generation = pageGeneration;
+        const run = {
+          session: start ? session : undefined,
+          isCurrent: () => generation === pageGeneration && host.isConnected,
+        };
         resume.hidden = true;
         reader.play(sides, speechRate, async (message, phase, finished) => {
           if (!finished) {
@@ -714,17 +730,18 @@
           report("播放结束 · 正在确认训练进度");
           const version = reportVersion;
           await practiceWrites;
-          if (version !== reportVersion || !host.isConnected) return;
+          if (version !== reportVersion || !run.isCurrent()) return;
           // A lost acknowledgement is ambiguous. Read once without replaying the write.
           const refreshed = await rec.refreshPractice();
-          if (version !== reportVersion || !host.isConnected) return;
+          if (version !== reportVersion || !run.isCurrent()) return;
           const saved = refreshed?.data || run.acknowledged;
           const confirmed = saved && run.session !== undefined && saved.session === run.session &&
             saved.progress?.order === selected && saved.progress.rounds === count &&
             saved.progress.done === sides.length * count;
           report(confirmed ? message : "播放结束 · 训练进度未确认，请核对续练位置");
         }, count, rest, start, done => {
-          if (run.blocked || (start && done === start)) return;
+          if (run.blocked || !run.isCurrent() || (start && done === start)) return;
+          if (done > start) run.completedSide = true;
           note.textContent = `已练 ${done}/${sides.length * count} 项`;
           const progress = { order: selected, rounds: count, done };
           savePractice(runKey.then(key => ({key, progress})), note, run);
