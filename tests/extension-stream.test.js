@@ -90,7 +90,7 @@ function page({ fail = "" } = {}) {
     return port;
   }
   const ctx = {
-    chrome: { runtime: { connect } }, document: {}, window: {}, reader: null,
+    chrome: { runtime: { connect } }, document: {}, window: { addEventListener(name, fn) { this[name] = fn; } }, reader: null,
     MAX_CONCURRENT_PORTS: 1, MAX_WAVE_ITEMS: 15, MAX_WAVE_CHARS: 3800,
     state, updateFloatingPill() {}, addReader() {}, applyElementPresentation() {},
     renderInlineCodeSafe(wrap, text) { wrap.textContent = text; },
@@ -146,4 +146,48 @@ test("blank or duplicate final events never replace a completed translation", ()
   assert.equal(state.pageMemCache.size, 1);
   records[1].wrap.onclick({ isTrusted: false, stopPropagation() {} });
   assert.equal(sent.length, 1);
+});
+
+test("late port messages and disconnects cannot alter a restarted page", () => {
+  const { records, ports, state, ctx } = page();
+  const old = ports[0];
+  ctx.stopPageTranslation();
+  assert.equal(state.inFlightIds.size, 0);
+  state.active = true;
+  ctx.enqueueRecord(records[0], true);
+  old.onMessage.fire({ type: "partial", partial: { id: "0", text: "obsolete" } });
+  old.onMessage.fire({ type: "item", item: { id: "0", translation: "obsolete" } });
+  old.onDisconnect.fire();
+  assert.equal(records[0].status, "loading");
+  assert.equal(state.pageMemCache.size, 0);
+  assert.equal(state.inFlightIds.size, 1);
+  ports[1].onMessage.fire({ type: "item", item: { id: "0", translation: "fresh" } });
+  assert.equal(records[0].wrap.textContent, "fresh");
+});
+
+test("pagehide closes active translation ports even without speech support", () => {
+  const { ctx, state, ports, records, sent } = page();
+  const old = ports[0];
+  old.onMessage.fire({ type: "item", item: { id: "0", translation: "complete" } });
+  ctx.window.pagehide();
+  assert.equal(old.disconnected, true);
+  assert.equal(state.active, false);
+  assert.equal(state.activePorts.size, 0);
+  old.onMessage.fire({ type: "item", item: { id: "1", translation: "obsolete" } });
+  assert.deepEqual(records.map(r => r.status), ["done", "idle", "done"]);
+  assert.equal(state.pageMemCache.size, 1);
+  assert.equal(sent.length, 1);
+});
+
+test("late allowlist settings cannot auto-start translation after Stop", async () => {
+  const { ctx } = page();
+  ctx.window.location = { hostname: "example.invalid" };
+  ctx.safeSendMessage = async () => ({ ok: true, settings: { autoHosts: ["example.invalid"] } });
+  let starts = 0;
+  ctx.startPageTranslation = () => ++starts;
+  vm.runInNewContext(content.slice(content.indexOf("  // Boot:"), content.lastIndexOf("})();")), ctx);
+  ctx.stopPageTranslation();
+  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts, 0);
 });

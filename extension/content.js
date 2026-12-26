@@ -816,6 +816,7 @@
 
   const state = {
     active: false, // whether bilingual page translation is currently turned on
+    autoStartCancelled: false,
     roundItems: 0,
     roundChars: 0,
     paused: false,
@@ -1243,7 +1244,7 @@
 
     let closed = false;
     const finishPort = (message = "翻译连接中断，请手动重试未完成的段落") => {
-      if (closed) return;
+      if (closed || !state.activePorts.has(port)) return;
       closed = true;
       state.activePorts.delete(port);
       const unfinished = allWaveRecs.filter(rec => rec.status === "loading");
@@ -1254,7 +1255,7 @@
     };
 
     port.onMessage.addListener((ev) => {
-      if (closed || !ev || typeof ev.type !== "string") return;
+      if (closed || !state.activePorts.has(port) || !ev || typeof ev.type !== "string") return;
       if (ev.type === "partial" && ev.partial) {
         const members = membersByLeadId.get(String(ev.partial.id)) || [];
         for (const rec of members) {
@@ -1425,6 +1426,7 @@
   }
 
   function stopPageTranslation() {
+    state.autoStartCancelled = true;
     reader?.stop();
     state.active = false;
     state.queuedIds.clear();
@@ -1432,14 +1434,17 @@
       clearTimeout(state.flushTimer);
       state.flushTimer = null;
     }
-    state.activePorts.forEach((p) => {
+    // Invalidate ownership before disconnect, even for synchronous callbacks.
+    const ports = [...state.activePorts];
+    state.activePorts.clear();
+    state.inFlightIds.clear();
+    ports.forEach((p) => {
       try {
         p.disconnect();
       } catch {
         /* ignore */
       }
     });
-    state.activePorts.clear();
     if (state.intersectionObserver) {
       state.intersectionObserver.disconnect();
       state.intersectionObserver = null;
@@ -1462,6 +1467,11 @@
     });
     updateFloatingPill();
   }
+
+  window.addEventListener("pagehide", () => {
+    state.autoStartCancelled = true;
+    if (state.active || state.activePorts.size || state.queuedIds.size) stopPageTranslation();
+  });
 
   let lastTogglePageAt = 0;
   let lastToggleModeAt = 0;
@@ -1657,7 +1667,7 @@
     if (!resp || !resp.ok || !resp.settings) return;
     state.settings = { ...state.settings, ...resp.settings };
     const host = window.location.hostname.toLowerCase();
-    if (host && Array.isArray(state.settings.autoHosts) && state.settings.autoHosts.includes(host)) {
+    if (!state.autoStartCancelled && !state.active && host && Array.isArray(state.settings.autoHosts) && state.settings.autoHosts.includes(host)) {
       startPageTranslation();
     }
   });
