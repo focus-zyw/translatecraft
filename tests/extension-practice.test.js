@@ -58,7 +58,7 @@ async function fixture({ exchange, materialKey, saveRate } = {}) {
   click("跟读");
   await tick();
   const labeled = label => elements.find(el => el["aria-label"] === label);
-  return { detach() { elements.forEach(el => { el.isConnected = false; }); context.state.elementsById.clear(); }, observers, data, click, plays, writes, pagehide: context.window.pagehide, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
+  return { labeled, detach() { elements.forEach(el => { el.isConnected = false; }); context.state.elementsById.clear(); }, observers, data, click, plays, writes, pagehide: context.window.pagehide, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
 }
 
 test("extension rechecks saved progress before resuming", async () => {
@@ -312,4 +312,61 @@ test("a new session on readback does not undo an acknowledged completion", async
   assert.equal(writes[1].session, "another-window");
   acknowledge();
   await tick();
+});
+
+test("a delayed preference failure cannot replace a new run's progress", async () => {
+  let release;
+  const patches = [];
+  const { click, labeled, note, writes } = await fixture({
+    exchange(body, data) {
+      if (body.prefs) {
+        patches.push(body.prefs);
+        return new Promise(resolve => { release = resolve; });
+      }
+      return data;
+    },
+  });
+  const gap = labeled("跟读留白");
+  gap.value = "4";
+  gap.onchange({ isTrusted: true });
+  await tick();
+  click("开始训练");
+  assert.match(note.textContent, /0\/2/);
+  release(null);
+  await tick();
+  assert.match(note.textContent, /0\/2/);
+  assert.deepEqual(JSON.parse(JSON.stringify(patches)), [{ gap: 4 }]);
+  assert.equal(writes.length, 1);
+});
+
+test("independent extension clients merge preferences despite a stale acknowledgement", async () => {
+  const prefs = { order: "both", rounds: 1, gap: 0 };
+  const changes = [];
+  let release;
+  function exchange(body) {
+    if (body.prefs) {
+      changes.push(body.prefs);
+      Object.assign(prefs, body.prefs);
+      const snapshot = { prefs: { ...prefs } };
+      if (changes.length === 1) return new Promise(resolve => { release = () => resolve(snapshot); });
+    }
+    return { prefs: { ...prefs } };
+  }
+  const a = await fixture({ exchange });
+  const b = await fixture({ exchange });
+  const gap = a.labeled("跟读留白");
+  gap.value = "4";
+  gap.onchange({ isTrusted: true });
+  await tick();
+  const rounds = b.labeled("轮数");
+  rounds.value = "3";
+  rounds.onchange({ isTrusted: true });
+  await tick();
+  release();
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(changes)), [{ gap: 4 }, { rounds: 3 }]);
+  for (const client of [a, b]) {
+    assert.equal(client.labeled("轮数").value, "3");
+    assert.equal(client.labeled("跟读留白").value, "4");
+  }
 });

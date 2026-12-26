@@ -511,8 +511,11 @@
   let practiceWrites = Promise.resolve();
   let practiceRevision = 0;
   let readerAction = 0;
+  const latestPracticeWrite = new WeakMap();
   function savePractice(payload, note, run) {
-    ++practiceRevision;
+    const version = ++practiceRevision;
+    const generation = pageGeneration;
+    latestPracticeWrite.set(note, version);
     practiceWrites = practiceWrites.then(async () => {
       if (run?.blocked) return;
       const body = await payload;
@@ -532,7 +535,11 @@
       const saved = await safeSendMessage({ type: "TC_PRACTICE", body });
       if (!saved?.prefs) {
         if (run) run.blocked = true;
-        if (!run || run.isCurrent()) note.textContent = saved?.conflict ? "其他窗口已更新进度，本次训练不再保存" : "未连接训练库，本次更改未保存";
+        const currentPreference = generation === pageGeneration && note.isConnected &&
+          latestPracticeWrite.get(note) === version;
+        if (run ? run.isCurrent() : currentPreference) {
+          note.textContent = saved?.conflict ? "其他窗口已更新进度，本次训练不再保存" : "未连接训练库，本次更改未保存";
+        }
       } else if (run) {
         if (!body.progress.done) run.session = saved.session;
         run.acknowledged = saved;
