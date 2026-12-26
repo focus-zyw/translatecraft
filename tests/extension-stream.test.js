@@ -78,10 +78,14 @@ function page({ fail = "", beforeFlush } = {}) {
     intersectionObserver: { observe(el) { observed.push(el); }, unobserve() {}, disconnect() {} },
   };
   state.idByElement = new WeakMap();
+  state.nextId = 3;
+  state.settings = { direction: "auto", displayMode: "target-only" };
+  const watchers = new Map();
   for (const rec of records) {
     const attrs = new Map();
     Object.assign(rec.el, {
       nodeType: 1, tagName: "P", childNodes: [{ nodeType: 3, nodeValue: rec.text }, rec.wrap],
+      appendChild(child) { this.childNodes.push(child); child.parentNode = this; },
       getAttribute: key => attrs.get(key), removeAttribute: key => attrs.delete(key),
       setAttribute: (key, value) => attrs.set(key, value),
     });
@@ -107,18 +111,30 @@ function page({ fail = "", beforeFlush } = {}) {
     return port;
   }
   const ctx = {
-    chrome: { runtime: { connect } }, document: {}, window: { addEventListener(name, fn) { this[name] = fn; } }, reader: null,
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(el, options) { this.el = el; this.options = options; watchers.set(el, this); }
+      disconnect() { watchers.delete(this.el); }
+    },
+    chrome: { runtime: { connect } }, document: {
+      createElement(tag) { return {
+        nodeType: 1, tagName: tag.toUpperCase(), dataset: {}, setAttribute() {},
+        classList: { add() {}, remove() {} }, remove() { this.parentNode = null; },
+      }; },
+    }, window: { getComputedStyle() {}, addEventListener(name, fn) { this[name] = fn; } }, reader: null,
     MAX_CONCURRENT_PORTS: 1, MAX_WAVE_ITEMS: 15, MAX_WAVE_CHARS: 3800,
     state, updateFloatingPill() {}, addReader() {}, applyElementPresentation() {},
     renderInlineCodeSafe(wrap, text) { wrap.textContent = text; },
   };
   vm.runInNewContext(content.slice(content.indexOf("  const FORBIDDEN_TAGS"), content.indexOf("  function isElementVisible(")) +
-    content.slice(content.indexOf("  function retireRecord("),
+    content.slice(content.indexOf("  function applyElementPresentation("),
     content.indexOf("  function observeElement(")) +
+    content.slice(content.indexOf("  function translateSingleHoveredBlock("), content.indexOf("  // Hover single-paragraph")) +
     content.slice(content.indexOf("  function stopPageTranslation("), content.indexOf("  let lastTogglePageAt")), ctx);
   beforeFlush?.(records);
   ctx.flushNextBatch();
-  return { records, observed, sent, ports, state, ctx };
+  ctx.findHoverCandidate = el => el;
+  return { records, observed, sent, ports, state, ctx, watchers };
 }
 
 for (const terminal of ["disconnect", "done", "error"]) {
@@ -237,4 +253,37 @@ test("a detached translation wrapper cannot mark replacement content translated"
   ports[0].onMessage.fire({ type: "item", item: { id: "1", translation: "obsolete" } });
   assert.equal(records[1].el.getAttribute("data-tc-translated"), undefined);
   assert.equal(state.pageMemCache.size, 0);
+});
+
+test("editing a translated paragraph restores the original without dispatching new text", () => {
+  const { ports, records, watchers, state, sent, ctx } = page();
+  ports[0].onMessage.fire({ type: "item", item: { id: "0", translation: "finished" } });
+  const { el, wrap } = records[0];
+  const watcher = watchers.get(el);
+  assert.equal(watcher?.options.characterData, true);
+  watcher.callback([{ target: wrap }]);
+  assert.equal(el.getAttribute("data-tc-translated"), "1");
+  el.childNodes[0].nodeValue = "Edited";
+  watcher.callback([{ target: el.childNodes[0] }]);
+  assert.equal(wrap.parentNode, null);
+  assert.equal(el.getAttribute("data-tc-translated"), undefined);
+  assert.equal(el.getAttribute("data-tc-mode"), undefined);
+  assert.equal(state.idByElement.has(el), false);
+  assert.equal(watchers.has(el), false);
+  assert.equal(sent.length, 1);
+  ctx.stopPageTranslation();
+  assert.equal(watchers.size, 0);
+});
+
+test("explicit hover after Stop translates edited text instead of showing the old result", () => {
+  const { ports, records, ctx, sent, state } = page();
+  ports[0].onMessage.fire({ type: "item", item: { id: "0", translation: "finished" } });
+  ctx.stopPageTranslation();
+  const { el } = records[0];
+  el.childNodes[0].nodeValue = "Edited phrase";
+  ctx.translateSingleHoveredBlock(el);
+  assert.equal(state.active, false);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].items.length, 1);
+  assert.equal(sent[1].items[0].text, "Edited phrase");
 });

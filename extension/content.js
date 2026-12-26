@@ -980,6 +980,15 @@
       rec.el.setAttribute("data-tc-mode", "original");
       return;
     }
+    if (rec.status === "done" && !rec.sourceObserver) {
+      if (!currentRecord(rec)) return;
+      // Site edits can leave the original hidden in target-only mode.
+      // Retire the translation without enqueueing the replacement text.
+      rec.sourceObserver = new MutationObserver(() => {
+        if (!currentRecord(rec)) updateFloatingPill();
+      });
+      rec.sourceObserver.observe(rec.el, { childList: true, characterData: true, subtree: true });
+    }
     const mode = state.settings.displayMode === "target-only" ? "target-only" : "bilingual";
     rec.el.setAttribute("data-tc-mode", mode);
     if (rec.wrap) {
@@ -1004,8 +1013,10 @@
     let id = state.idByElement.get(el);
     if (id && state.elementsById.has(id)) {
       const existing = state.elementsById.get(id);
-      if (singlePinned) existing.singlePinned = true;
-      return existing;
+      if (currentRecord(existing)) {
+        if (singlePinned) existing.singlePinned = true;
+        return existing;
+      }
     }
 
     id = String(state.nextId++);
@@ -1052,6 +1063,7 @@
   function retireRecord(rec) {
     if (state.elementsById.get(rec.id) !== rec) return;
     rec.status = "retired";
+    rec.sourceObserver?.disconnect();
     state.queuedIds.delete(rec.id);
     state.inFlightIds.delete(rec.id);
     state.elementsById.delete(rec.id);
@@ -1478,6 +1490,8 @@
     // Hide translations non-destructively so toggling back on is instant
     state.elementsById.forEach((rec) => {
       rec.singlePinned = false;
+      rec.sourceObserver?.disconnect();
+      rec.sourceObserver = null;
       if (rec.status === "queued" || rec.status === "loading") {
         rec.status = "idle";
         rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
@@ -1552,14 +1566,12 @@
     const existingId = state.idByElement.get(candidate);
     if (existingId && state.elementsById.has(existingId)) {
       const rec = state.elementsById.get(existingId);
-      if (rec.status === "done") {
+      if (rec.status === "done" && currentRecord(rec)) {
         const isHidden = candidate.getAttribute("data-tc-mode") === "original";
         if (!isHidden) reader?.stop();
         rec.singlePinned = isHidden;
-        candidate.setAttribute(
-          "data-tc-mode",
-          isHidden ? state.settings.displayMode : "original"
-        );
+        if (isHidden) applyElementPresentation(rec);
+        else candidate.setAttribute("data-tc-mode", "original");
         return;
       }
     }
