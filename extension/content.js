@@ -1049,8 +1049,30 @@
     return rec;
   }
 
+  function retireRecord(rec) {
+    if (state.elementsById.get(rec.id) !== rec) return;
+    rec.status = "retired";
+    state.queuedIds.delete(rec.id);
+    state.inFlightIds.delete(rec.id);
+    state.elementsById.delete(rec.id);
+    state.idByElement.delete(rec.el);
+    state.intersectionObserver?.unobserve(rec.el);
+    rec.wrap.onclick = null;
+    rec.wrap.remove();
+    rec.el.removeAttribute("data-tc-translated");
+    rec.el.removeAttribute("data-tc-mode");
+  }
+
+  function currentRecord(rec) {
+    if (!rec || state.elementsById.get(rec.id) !== rec) return false;
+    if (rec.el.isConnected && rec.wrap.parentNode === rec.el &&
+        !isElementForbidden(rec.el) && extractBlockText(rec.el) === rec.text) return true;
+    retireRecord(rec);
+    return false;
+  }
+
   function completeRecord(rec, translation) {
-    if (!rec || !rec.el.isConnected) return;
+    if (!currentRecord(rec)) return;
     rec.status = "done";
     rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming", "tc-is-error");
     renderInlineCodeSafe(rec.wrap, translation, document);
@@ -1067,7 +1089,7 @@
   }
 
   function enqueueRecord(rec, immediate = false) {
-    if (!rec || rec.status === "done" || rec.status === "loading" || rec.status === "queued") {
+    if (!currentRecord(rec) || rec.status === "done" || rec.status === "loading" || rec.status === "queued") {
       return;
     }
     const memKey = `${rec.direction || state.resolvedDirection}::${rec.text}`;
@@ -1147,7 +1169,7 @@
     const candidates = [];
     state.queuedIds.forEach((id) => {
       const rec = state.elementsById.get(id);
-      if (!rec || !rec.el.isConnected || (!state.active && !rec.singlePinned)) {
+      if (!currentRecord(rec) || (!state.active && !rec.singlePinned)) {
         state.queuedIds.delete(id);
         return;
       }
@@ -1259,7 +1281,7 @@
       if (ev.type === "partial" && ev.partial) {
         const members = membersByLeadId.get(String(ev.partial.id)) || [];
         for (const rec of members) {
-          if (rec.status === "done" || !rec.el.isConnected) continue;
+          if (rec.status !== "loading" || !currentRecord(rec)) continue;
           rec.wrap.classList.remove("tc-is-loading", "tc-is-error");
           rec.wrap.classList.add("tc-is-streaming");
           renderInlineCodeSafe(rec.wrap, ev.partial.text, document);
@@ -1296,7 +1318,7 @@
     state.lastError = message;
     batch.forEach((rec) => {
       state.inFlightIds.delete(rec.id);
-      if (rec.status === "done") return;
+      if (rec.status === "done" || !currentRecord(rec)) return;
       rec.status = "error";
       rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
       rec.wrap.classList.add("tc-is-error");

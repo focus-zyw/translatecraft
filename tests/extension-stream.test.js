@@ -64,7 +64,7 @@ test("a final event without a newline is delivered once", async () => {
 });
 
 const content = fs.readFileSync(require.resolve("../extension/content.js"), "utf8");
-function page({ fail = "" } = {}) {
+function page({ fail = "", beforeFlush } = {}) {
   const records = ["Alpha", "Beta", "Alpha"].map((text, i) => ({
     text, id: String(i), status: "queued",
     el: { isConnected: true, setAttribute() {} },
@@ -75,8 +75,25 @@ function page({ fail = "" } = {}) {
     active: true, resolvedDirection: "en2zh", roundChars: 0, roundItems: 0,
     elementsById: new Map(records.map(r => [r.id, r])), pageMemCache: new Map(),
     queuedIds: new Set(records.map(r => r.id)), inFlightIds: new Set(), activePorts: new Set(),
-    intersectionObserver: { observe(el) { observed.push(el); }, disconnect() {} },
+    intersectionObserver: { observe(el) { observed.push(el); }, unobserve() {}, disconnect() {} },
   };
+  state.idByElement = new WeakMap();
+  for (const rec of records) {
+    const attrs = new Map();
+    Object.assign(rec.el, {
+      nodeType: 1, tagName: "P", childNodes: [{ nodeType: 3, nodeValue: rec.text }, rec.wrap],
+      getAttribute: key => attrs.get(key), removeAttribute: key => attrs.delete(key),
+      setAttribute: (key, value) => attrs.set(key, value),
+    });
+    Object.assign(rec.wrap, {
+      tagName: "TC-BILINGUAL-BLOCK", nodeType: 1, parentNode: rec.el,
+      remove() {
+        this.parentNode = null;
+        rec.el.childNodes = rec.el.childNodes.filter(n => n !== this);
+      },
+    });
+    state.idByElement.set(rec.el, rec.id);
+  }
   function connect() {
     if (fail === "connect") throw Error("context invalidated");
     const port = { onMessage: event(), onDisconnect: event(),
@@ -95,9 +112,11 @@ function page({ fail = "" } = {}) {
     state, updateFloatingPill() {}, addReader() {}, applyElementPresentation() {},
     renderInlineCodeSafe(wrap, text) { wrap.textContent = text; },
   };
-  vm.runInNewContext(content.slice(content.indexOf("  function completeRecord("),
+  vm.runInNewContext(content.slice(content.indexOf("  const FORBIDDEN_TAGS"), content.indexOf("  function isElementVisible(")) +
+    content.slice(content.indexOf("  function retireRecord("),
     content.indexOf("  function observeElement(")) +
     content.slice(content.indexOf("  function stopPageTranslation("), content.indexOf("  let lastTogglePageAt")), ctx);
+  beforeFlush?.(records);
   ctx.flushNextBatch();
   return { records, observed, sent, ports, state, ctx };
 }
@@ -190,4 +209,32 @@ test("late allowlist settings cannot auto-start translation after Stop", async (
   await Promise.resolve();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(starts, 0);
+});
+
+test("queued text replaced before dispatch is never sent", () => {
+  const { sent } = page({ beforeFlush(records) {
+    records[1].el.childNodes[0].nodeValue = "Replacement";
+  } });
+  assert.deepEqual(Array.from(sent[0].items, item => item.text), ["Alpha"]);
+});
+
+test("a changed lead cannot receive a partial or final meant for its unchanged duplicate", () => {
+  const { ports, records, state, sent } = page();
+  records[0].el.childNodes[0].nodeValue = "Changed";
+  ports[0].onMessage.fire({ type: "partial", partial: { id: "0", text: "partial" } });
+  assert.equal(records[0].wrap.parentNode, null);
+  assert.equal(records[2].wrap.textContent, "partial");
+  ports[0].onMessage.fire({ type: "item", item: { id: "0", translation: "final" } });
+  assert.equal(state.elementsById.has("0"), false);
+  assert.equal(records[2].wrap.textContent, "final");
+  assert.equal(state.pageMemCache.has("en2zh::Changed"), false);
+  assert.equal(sent.length, 1);
+});
+
+test("a detached translation wrapper cannot mark replacement content translated", () => {
+  const { records, ports, state } = page();
+  records[1].wrap.remove();
+  ports[0].onMessage.fire({ type: "item", item: { id: "1", translation: "obsolete" } });
+  assert.equal(records[1].el.getAttribute("data-tc-translated"), undefined);
+  assert.equal(state.pageMemCache.size, 0);
 });
