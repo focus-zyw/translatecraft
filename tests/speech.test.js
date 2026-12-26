@@ -251,6 +251,7 @@ test("active practice uses the acknowledged session and stops writing after conf
   played[0].onended();
   await tick();
   assert.equal(writes.length, 1);
+  assert.equal(writes[0].stage, true);
   acknowledge();
   await tick();
   assert.equal(writes[1].session, "first");

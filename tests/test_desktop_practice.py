@@ -67,7 +67,8 @@ class DesktopPracticeTests(unittest.TestCase):
         self.assertNotEqual(self.read()["session"], original)
         late(2)
         late(3)
-        self.assertEqual(self.read()["progress"]["done"], 0)
+        # Keep the last completed side until the replacement completes one.
+        self.assertEqual(self.read()["progress"]["done"], 1)
         if first == "host":
             self.emit.assert_called_once()
         else:
@@ -130,3 +131,23 @@ class DesktopPracticeTests(unittest.TestCase):
         self.speech.practice.assert_not_called()
         self.hud._start_practice(resume=True)
         self.assertEqual(self.speech.practice.call_args.kwargs["offset"], 1)
+
+    @patch("translatecraft.desktop_speech.subprocess.Popen")
+    @patch("translatecraft.desktop_speech.synthesize", return_value=("audio/wav", b"mock"))
+    def test_failed_first_playback_keeps_previous_resume_point(self, synth, popen):
+        previous = self.start("host")
+        previous(1)
+        previous(2)
+        restart = self.start("hud")
+        events = Queue()
+        player = DesktopSpeech(events)
+        popen.return_value.returncode = 1
+        player._run(player.generation, [(("Hello",), "en-US", "原文")],
+                    "local", 1, 1, 0, checkpoint=restart)
+        self.assertIn("播放失败", list(events.queue)[-1][1][1])
+        self.assertEqual(learning.summary(None)["lifetime"], 2)
+        self.assertEqual(self.read()["progress"]["done"], 2)
+        self.start("host", resume=True)(3)
+        self.assertEqual(learning.summary(None)["lifetime"], 3)
+        restart(1)
+        self.assertEqual(self.read()["progress"]["done"], 3)

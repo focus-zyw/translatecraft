@@ -75,6 +75,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       if (plan?.blocked) return;
       const payload = await body;
       if (plan && payload.progress.done) payload.session = plan.session;
+      else if (plan) payload.stage = true;
       const saved = await exchange(payload);
       if (plan) plan.session = saved.session;
     }).catch(error => {

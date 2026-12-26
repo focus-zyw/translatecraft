@@ -501,6 +501,7 @@
       if (run?.blocked) return;
       const body = await payload;
       if (run && body.progress.done) body.session = run.session;
+      else if (run) body.stage = true;
       const saved = await safeSendMessage({ type: "TC_PRACTICE", body });
       if (!saved?.prefs) {
         if (run) run.blocked = true;

@@ -105,3 +105,39 @@ class PracticeTests(unittest.TestCase):
         for client in (extension, origin):
             save(client, 1, session=second["session"])
         self.assertEqual(learning.summary(None)["lifetime"], 3)
+
+    def test_staged_restart_is_atomic_with_first_count_and_survives_write_failure(self):
+        from contextlib import closing
+        import sqlite3
+        from translatecraft import learning
+
+        def save(done, **extra):
+            item = dict(order="source", rounds=3, done=done)
+            return practice.exchange(dict(key=self.key, progress=item, **extra))
+
+        # Simulate an existing row created before session identifiers.
+        practice.exchange({})
+        path = self.root / "practice.sqlite3"
+        previous = dict(order="both", rounds=2, done=2)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT INTO progress VALUES (?,?)", (self.key, json.dumps(previous)))
+        first = save(0, stage=True)
+        retry = save(0, stage=True)
+        self.assertEqual(retry["progress"]["done"], 0)
+        self.assertEqual(practice.exchange({"key": self.key})["progress"], previous)
+        with self.assertRaises(practice.StaleProgress):
+            save(1, session=first["session"])
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TRIGGER fail_save BEFORE INSERT ON progress
+                          BEGIN SELECT RAISE(ABORT, 'mock disk failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            save(1, session=retry["session"])
+        self.assertEqual(learning.summary(None)["lifetime"], 0)
+        self.assertEqual(practice.exchange({"key": self.key})["progress"], previous)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DROP TRIGGER fail_save")
+        for _ in range(2):
+            save(1, session=retry["session"])
+        self.assertEqual(learning.summary(None)["lifetime"], 1)
+        self.assertEqual(practice.exchange({"key": self.key})["progress"],
+                         dict(order="source", rounds=3, done=1))

@@ -74,6 +74,7 @@ test("extension serializes checkpoints and stops saving a superseded session", a
   plays[0].checkpoint(2);
   await tick();
   assert.deepEqual(writes.map(w => w.progress.done), [0, 1]);
+  assert.equal(writes[0].stage, true);
   assert.equal(writes[1].session, "new");
 });
 
