@@ -952,7 +952,7 @@
     }
     if (state.lastError) {
       dot.className = "tc-pill-dot is-error";
-      text.textContent = "守护进程未连接";
+      text.textContent = `翻译中断 · 已译 ${stats.done} 段`;
     } else if (stats.loading > 0) {
       dot.className = "tc-pill-dot";
       text.textContent = `双语翻译中 ${stats.done}/${stats.total}`;
@@ -1077,6 +1077,8 @@
     }
     if (state.paused && !rec.singlePinned) return;
     rec.status = "queued";
+    rec.wrap.onclick = null;
+    rec.wrap.title = "";
     rec.wrap.classList.remove("tc-is-error", "tc-is-streaming");
     rec.wrap.classList.add("tc-is-loading");
     rec.wrap.textContent = "翻译中…";
@@ -1240,29 +1242,19 @@
     updateFloatingPill();
 
     let closed = false;
-    const finishPort = () => {
+    const finishPort = (message = "翻译连接中断，请手动重试未完成的段落") => {
       if (closed) return;
       closed = true;
       state.activePorts.delete(port);
-      allWaveRecs.forEach((rec) => {
-        state.inFlightIds.delete(rec.id);
-        if (rec.status === "loading") {
-          rec.status = "idle";
-          rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
-          rec.wrap.textContent = "";
-          if (state.active && state.intersectionObserver && rec.el.isConnected) {
-            state.intersectionObserver.observe(rec.el);
-          }
-        }
-      });
-      updateFloatingPill();
-      if (state.queuedIds.size > 0) {
-        scheduleFlush(10);
-      }
+      const unfinished = allWaveRecs.filter(rec => rec.status === "loading");
+      if (unfinished.length) markBatchError(unfinished, message);
+      else updateFloatingPill();
+      try { port.disconnect(); } catch { /* already disconnected */ }
+      if (state.queuedIds.size > 0) scheduleFlush(10);
     };
 
     port.onMessage.addListener((ev) => {
-      if (!ev || typeof ev.type !== "string") return;
+      if (closed || !ev || typeof ev.type !== "string") return;
       if (ev.type === "partial" && ev.partial) {
         const members = membersByLeadId.get(String(ev.partial.id)) || [];
         for (const rec of members) {
@@ -1274,43 +1266,35 @@
       } else if (ev.type === "item" && ev.item) {
         const members = membersByLeadId.get(String(ev.item.id)) || [];
         for (const rec of members) {
+          if (rec.status !== "loading" || typeof ev.item.translation !== "string" ||
+              !ev.item.translation.trim()) continue;
           completeRecord(rec, ev.item.translation);
           state.inFlightIds.delete(rec.id);
         }
         updateFloatingPill();
       } else if (ev.type === "error") {
-        markBatchError(allWaveRecs, ev.error || "翻译请求失败");
-        try {
-          port.disconnect();
-        } catch {
-          /* ignore */
-        }
-        finishPort();
+        finishPort(ev.error || "翻译请求失败");
       } else if (ev.type === "done") {
-        try {
-          port.disconnect();
-        } catch {
-          /* ignore */
-        }
-        finishPort();
+        finishPort("未收到完整译文，请手动重试未完成的段落");
       }
     });
 
-    port.onDisconnect.addListener(() => {
+    port.onDisconnect.addListener(() => finishPort());
+    try {
+      port.postMessage({
+        items: requestItems,
+        direction: state.resolvedDirection,
+        bypassCache: false,
+      });
+    } catch {
       finishPort();
-    });
-
-    port.postMessage({
-      items: requestItems,
-      direction: state.resolvedDirection,
-      bypassCache: false,
-    });
-
+    }
   }
 
   function markBatchError(batch, message) {
     state.lastError = message;
     batch.forEach((rec) => {
+      state.inFlightIds.delete(rec.id);
       if (rec.status === "done") return;
       rec.status = "error";
       rec.wrap.classList.remove("tc-is-loading", "tc-is-streaming");
@@ -1318,6 +1302,7 @@
       rec.wrap.textContent = "翻译失败（点击重试）";
       rec.wrap.title = message;
       rec.wrap.onclick = (e) => {
+        if (!e.isTrusted || rec.status !== "error") return;
         e.stopPropagation();
         rec.wrap.onclick = null;
         state.lastError = "";

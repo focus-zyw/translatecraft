@@ -62,3 +62,88 @@ test("a final event without a newline is delivered once", async () => {
   await port.onMessage.fire(request);
   assert.deepEqual(messages.map(e => e.type), ["done"]);
 });
+
+const content = fs.readFileSync(require.resolve("../extension/content.js"), "utf8");
+function page({ fail = "" } = {}) {
+  const records = ["Alpha", "Beta", "Alpha"].map((text, i) => ({
+    text, id: String(i), status: "queued",
+    el: { isConnected: true, setAttribute() {} },
+    wrap: { classList: { add() {}, remove() {} }, textContent: "loading" },
+  }));
+  const observed = [], sent = [], ports = [];
+  const state = {
+    active: true, resolvedDirection: "en2zh", roundChars: 0, roundItems: 0,
+    elementsById: new Map(records.map(r => [r.id, r])), pageMemCache: new Map(),
+    queuedIds: new Set(records.map(r => r.id)), inFlightIds: new Set(), activePorts: new Set(),
+    intersectionObserver: { observe(el) { observed.push(el); }, disconnect() {} },
+  };
+  function connect() {
+    if (fail === "connect") throw Error("context invalidated");
+    const port = { onMessage: event(), onDisconnect: event(),
+      disconnect() { this.disconnected = true; },
+      postMessage(req) {
+        if (fail === "send") throw Error("port disconnected");
+        sent.push(req);
+      },
+    };
+    ports.push(port);
+    return port;
+  }
+  const ctx = {
+    chrome: { runtime: { connect } }, document: {}, window: {}, reader: null,
+    MAX_CONCURRENT_PORTS: 1, MAX_WAVE_ITEMS: 15, MAX_WAVE_CHARS: 3800,
+    state, updateFloatingPill() {}, addReader() {}, applyElementPresentation() {},
+    renderInlineCodeSafe(wrap, text) { wrap.textContent = text; },
+  };
+  vm.runInNewContext(content.slice(content.indexOf("  function completeRecord("),
+    content.indexOf("  function observeElement(")) +
+    content.slice(content.indexOf("  function stopPageTranslation("), content.indexOf("  let lastTogglePageAt")), ctx);
+  ctx.flushNextBatch();
+  return { records, observed, sent, ports, state, ctx };
+}
+
+for (const terminal of ["disconnect", "done", "error"]) {
+  test(`page keeps completed groups and never requeues interrupted partials on ${terminal}`, () => {
+    const { records, observed, sent, ports, state } = page();
+    const port = ports[0];
+    assert.equal(sent[0].items.length, 2);
+    port.onMessage.fire({ type: "item", item: { id: "0", translation: "finished" } });
+    port.onMessage.fire({ type: "partial", partial: { id: "1", text: "unfinished" } });
+    if (terminal === "disconnect") port.onDisconnect.fire();
+    else port.onMessage.fire({ type: terminal });
+    assert.deepEqual(records.map(r => r.status), ["done", "error", "done"]);
+    assert.equal(records[2].wrap.textContent, "finished");
+    assert.equal(state.pageMemCache.size, 1);
+    assert.equal(state.inFlightIds.size, 0);
+    assert.equal(observed.length, 0);
+    assert.equal(sent.length, 1);
+    records[1].wrap.onclick({ isTrusted: true, stopPropagation() {} });
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].items.length, 1);
+    assert.equal(sent[1].items[0].text, "Beta");
+  });
+}
+
+for (const fail of ["connect", "send"]) {
+  test(`failure during port ${fail} releases all in-flight records`, () => {
+    const { state, records, sent } = page({ fail });
+    assert.equal(state.activePorts.size, 0);
+    assert.equal(state.inFlightIds.size, 0);
+    assert.ok(records.every(rec => rec.status === "error"));
+    assert.equal(sent.length, 0);
+  });
+}
+
+test("blank or duplicate final events never replace a completed translation", () => {
+  const { ports, records, sent, state } = page();
+  const port = ports[0];
+  for (const [id, translation] of [["0", "first"], ["0", "second"], ["1", "  "]]) {
+    port.onMessage.fire({ type: "item", item: { id, translation } });
+  }
+  port.onMessage.fire({ type: "done" });
+  assert.equal(records[0].wrap.textContent, "first");
+  assert.equal(records[1].status, "error");
+  assert.equal(state.pageMemCache.size, 1);
+  records[1].wrap.onclick({ isTrusted: false, stopPropagation() {} });
+  assert.equal(sent.length, 1);
+});
