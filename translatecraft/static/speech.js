@@ -102,6 +102,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       resumeKey = key;
       resume.hidden = !resumeAt;
       progress.textContent = done ? (done === total ? "上次训练已完成" : `已练 ${done}/${total} 项，继续时从下一项开始`) : "";
+      return revision;
     } catch {
       if (revision === practiceRevision) progress.textContent = "本机训练记录暂不可用";
     }
@@ -399,14 +400,21 @@ function createSpeechPlayer(getText, nextCard = () => null) {
     const side = offset % sides.length;
     current = { ...sides[side], plan, round: Math.floor(offset / sides.length) + 1, side,
       provider: provider.value, abort: new AbortController() };
-    checkpoint(plan, offset);
+    // Starting explicitly resets progress. A resume only writes on completion of a side.
+    if (offset === 0) checkpoint(plan, 0);
     playChunk(current, 0);
   }
   practice.addEventListener("click", () => train());
   resume.addEventListener("click", async () => {
-    const revision = practiceRevision;
-    const key = await materialKey();
-    if (resumeAt && revision === practiceRevision && key === resumeKey) train(resumeAt);
+    const key = resumeKey, offset = resumeAt;
+    const previousOrder = order.value, previousRounds = rounds.value;
+    const revision = await refreshPractice();
+    if (revision !== practiceRevision || !panel.open || current?.plan || !resumeAt) return;
+    if (key !== resumeKey || offset !== resumeAt || previousOrder !== order.value || previousRounds !== rounds.value) {
+      progress.textContent += " · 进度已更新，请确认后继续";
+      return;
+    }
+    train(resumeAt);
   });
   skip.addEventListener("click", () => finishRest(current));
   for (const field of [order, rounds, gap]) {

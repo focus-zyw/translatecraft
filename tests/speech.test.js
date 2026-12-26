@@ -18,7 +18,7 @@ test("long speech chunks stay bounded and preserve surrogate pairs", () => {
   assert.ok(parts.every(p => p.length <= 440 && !/[\uD800-\uDBFF]$/.test(p)));
 });
 
-function fixture(sample = "Hello", nextCard) {
+function fixture(sample = "Hello", nextCard, practiceApi) {
   const elements = {};
   const requests = [];
   const controls = [];
@@ -29,10 +29,12 @@ function fixture(sample = "Hello", nextCard) {
       addEventListener(name, cb) { this[name] = cb; },
     };
   }
+  const crypto = practiceApi ? { subtle: { digest: async () => new Uint8Array(32) } } : undefined;
   const context = vm.createContext({
+    crypto, TextEncoder, AbortSignal,
     AbortController, Blob, URL, setTimeout, clearTimeout,
     document: { getElementById: el, addEventListener() {} },
-    window: { addEventListener() {}, confirm() { return true; } },
+    window: { crypto, addEventListener() {}, confirm() { return true; } },
     Audio: class {
       constructor(src) { this.src = src; }
       play() { played.push(this); return Promise.resolve(); }
@@ -42,6 +44,7 @@ function fixture(sample = "Hello", nextCard) {
     },
     fetch(url, opts) {
       if (!opts) return Promise.resolve({ json: () => ({ azure: true }) });
+      if (url === "/api/practice" && practiceApi) return practiceApi(JSON.parse(opts.body));
       if (url !== "/api/speech") {
         controls.push({ url, body: JSON.parse(opts.body) });
         return Promise.resolve({ ok: true });
@@ -178,4 +181,52 @@ test("cloud failure during pause waits for resume, then replays locally", async 
   await tick();
   assert.equal(played.length, 2);
   player.stop();
+});
+
+test("resume cannot overwrite practice completed in another window", async () => {
+  let done = 1;
+  const writes = [];
+  const { el, requests, player } = fixture("Hello", undefined, async body => {
+    if (body.progress) writes.push(body.progress.done);
+    const prefs = { order: "both", rounds: 1 };
+    return { ok: true, json: () => ({ prefs, progress: { ...prefs, done } }) };
+  });
+  const panel = el("practice");
+  panel.open = true;
+  await panel.toggle();
+  assert.equal(el("practice-resume").hidden, false);
+  done = 2;
+  await el("practice-resume").click();
+  await tick();
+  player.stop();
+  assert.deepEqual(writes, []);
+  assert.equal(requests.length, 0);
+  assert.match(el("practice-saved").textContent, /完成/);
+});
+
+test("resume waits for saved progress and writes only after finishing the next side", async () => {
+  let online = true;
+  const writes = [];
+  const { el, requests, played } = fixture("Hello", undefined, async body => {
+    if (!online) throw new Error("offline");
+    if (body.progress) writes.push(body.progress.done);
+    const prefs = { order: "both", rounds: 1, gap: 0 };
+    return { ok: true, json: () => ({ prefs, progress: { ...prefs, done: writes.at(-1) ?? 1 } }) };
+  });
+  const panel = el("practice");
+  panel.open = true;
+  await panel.toggle();
+  online = false;
+  await el("practice-resume").click();
+  assert.equal(requests.length, 0);
+  assert.match(el("practice-saved").textContent, /暂不可用/);
+  online = true;
+  await el("practice-resume").click();
+  assert.equal(requests[0].lang, "zh-CN");
+  requests[0].finish();
+  await tick();
+  assert.deepEqual(writes, []);
+  played[0].onended();
+  await tick();
+  assert.deepEqual(writes, [2]);
 });
