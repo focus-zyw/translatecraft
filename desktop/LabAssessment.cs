@@ -48,21 +48,11 @@ internal sealed partial class PronunciationLab
         });
     }
 
-    static string Tip(string sound)
+    static string Tip(string sound, string locale = "en-US")
     {
-        var key = sound switch
-        {
-            "r" => "ɹ",
-            "g" => "ɡ",
-            "i" => "iː",
-            "u" => "uː",
-            "ɑ" => "ɑː",
-            "ɔ" => "ɔː",
-            "e" => "ɛ",
-            "eə" => "ɛə",
-            _ => sound
-        };
-        return Array.Find(Sounds, s => s.Ipa == key)?.Action ?? "听参考词，再回听自己的片段，放慢速度练习这个音和前后音的衔接。";
+        var resolved = PhonemeCatalog.Default.Resolve(sound, locale);
+        var entry = resolved.Entry != null ? FindSoundById(resolved.Entry.Id) : Array.Find(Sounds, s => s.Ipa == sound);
+        return entry?.Action ?? "听参考词，再回听自己的片段，放慢速度练习这个音和前后音的衔接。";
     }
     static JsonNode Scores(JsonNode node) => node["PronunciationAssessment"] ?? node;
     static double? Accuracy(JsonNode node) => Scores(node)["AccuracyScore"]?.GetValue<double>();
@@ -111,7 +101,7 @@ internal sealed partial class PronunciationLab
             {
                 string ipa = phone["Phoneme"]!.ToString();
                 var points = Accuracy(phone);
-                string hint = $"{name}   /{ipa}/    {Tip(ipa)}";
+                string hint = $"{name}   /{ipa}/    {Tip(ipa, lang)}";
                 if (points < lowest) { lowest = points.Value; advice = "建议先练   " + hint; }
                 var button = Btn(Text($"/{ipa}/  {Mark(points)}", 14, points < 80 ? "Accent" : "Pitch"), () =>
                 {

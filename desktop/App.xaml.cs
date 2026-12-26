@@ -21,6 +21,20 @@ public partial class App : Application
         Hud = new Shell(this, true);
         MainWindow = Desk;
 #if DEBUG
+        if (e.Args.Length >= 1 && e.Args[0] == "--unit-test")
+        {
+            try
+            {
+                Shutdown(LabUnitTests.RunAll(e.Args.Length >= 2 ? e.Args[1] : null));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex);
+                System.IO.File.WriteAllText("unit-test-error.log", ex.ToString());
+                Shutdown(1);
+            }
+            return;
+        }
         if (e.Args is ["--live"])
         {
             Live = true;

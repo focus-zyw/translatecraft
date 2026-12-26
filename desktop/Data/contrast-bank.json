@@ -1,0 +1,653 @@
+{
+  "schemaVersion": 1,
+  "contentVersion": "1.0.0",
+  "sourceMeta": {
+    "lexicon": "CMUdict 1.1.3 (BSD-2-Clause) + ECDICT (MIT) + TranslateCraft P4.1-A core migration",
+    "license": "MIT / BSD-2-Clause compatible local dataset",
+    "notes": "Original 8 groups (32 minimal pairs) migrated from LabPairs.cs and verified against offline CMUdict."
+  },
+  "groups": [
+    {
+      "id": "vowel-kit-fleece",
+      "category": "vowel",
+      "subcategory": "minimal-pair",
+      "titleZh": "短元音 /ɪ/ 与长元音 /iː/",
+      "displayOrder": 1,
+      "contrast": ["kit", "fleece"],
+      "labels": ["ɪ", "iː"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "舌位稍低，略向后收。下颌放松，留意音色，不要只靠时长来判断。",
+        "舌头前部抬向硬腭，嘴角自然展开。保持气流通畅，不要刻意拖长。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-ship-sheep",
+          "legacyKey": "ship|sheep",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "ship", "ipa": "ʃɪp", "meaningZh": "船", "phones": ["ʃ", "ɪ", "p"], "cmu": "SH IH1 P", "stress": [1] },
+            { "text": "sheep", "ipa": "ʃiːp", "meaningZh": "绵羊", "phones": ["ʃ", "iː", "p"], "cmu": "SH IY1 P", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-sit-seat",
+          "legacyKey": "sit|seat",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "sit", "ipa": "sɪt", "meaningZh": "坐", "phones": ["s", "ɪ", "t"], "cmu": "S IH1 T", "stress": [1] },
+            { "text": "seat", "ipa": "siːt", "meaningZh": "座位", "phones": ["s", "iː", "t"], "cmu": "S IY1 T", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-bit-beat",
+          "legacyKey": "bit|beat",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "bit", "ipa": "bɪt", "meaningZh": "一点", "phones": ["b", "ɪ", "t"], "cmu": "B IH1 T", "stress": [1] },
+            { "text": "beat", "ipa": "biːt", "meaningZh": "节拍", "phones": ["b", "iː", "t"], "cmu": "B IY1 T", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-fill-feel",
+          "legacyKey": "fill|feel",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "fill", "ipa": "fɪl", "meaningZh": "填满", "phones": ["f", "ɪ", "l"], "cmu": "F IH1 L", "stress": [1] },
+            { "text": "feel", "ipa": "fiːl", "meaningZh": "感觉", "phones": ["f", "iː", "l"], "cmu": "F IY1 L", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "vowel-dress-trap",
+      "category": "vowel",
+      "subcategory": "minimal-pair",
+      "titleZh": "前元音 /ɛ/ 与 /æ/",
+      "displayOrder": 2,
+      "contrast": ["dress", "trap"],
+      "labels": ["ɛ", "æ"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "舌身前部靠近口腔中间高度，双唇自然展开。",
+        "下颌再打开一些，舌面更低，注意和前一个元音的音色差别。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-bed-bad",
+          "legacyKey": "bed|bad",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "bed", "ipa": "bɛd", "meaningZh": "床", "phones": ["b", "ɛ", "d"], "cmu": "B EH1 D", "stress": [1] },
+            { "text": "bad", "ipa": "bæd", "meaningZh": "糟糕", "phones": ["b", "æ", "d"], "cmu": "B AE1 D", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-pen-pan",
+          "legacyKey": "pen|pan",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "pen", "ipa": "pɛn", "meaningZh": "笔", "phones": ["p", "ɛ", "n"], "cmu": "P EH1 N", "stress": [1] },
+            { "text": "pan", "ipa": "pæn", "meaningZh": "平底锅", "phones": ["p", "æ", "n"], "cmu": "P AE1 N", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-men-man",
+          "legacyKey": "men|man",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "men", "ipa": "mɛn", "meaningZh": "男人们", "phones": ["m", "ɛ", "n"], "cmu": "M EH1 N", "stress": [1] },
+            { "text": "man", "ipa": "mæn", "meaningZh": "男人", "phones": ["m", "æ", "n"], "cmu": "M AE1 N", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-said-sad",
+          "legacyKey": "said|sad",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "said", "ipa": "sɛd", "meaningZh": "说过", "phones": ["s", "ɛ", "d"], "cmu": "S EH1 D", "stress": [1] },
+            { "text": "sad", "ipa": "sæd", "meaningZh": "伤心", "phones": ["s", "æ", "d"], "cmu": "S AE1 D", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "vowel-foot-goose",
+      "category": "vowel",
+      "subcategory": "minimal-pair",
+      "titleZh": "后元音 /ʊ/ 与 /uː/",
+      "displayOrder": 3,
+      "contrast": ["foot", "goose"],
+      "labels": ["ʊ", "uː"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "双唇稍微收圆，舌身放松。",
+        "舌身抬得更高，双唇收圆，注意保持元音音色。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-full-fool",
+          "legacyKey": "full|fool",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "full", "ipa": "fʊl", "meaningZh": "满的", "phones": ["f", "ʊ", "l"], "cmu": "F UH1 L", "stress": [1] },
+            { "text": "fool", "ipa": "fuːl", "meaningZh": "傻瓜", "phones": ["f", "uː", "l"], "cmu": "F UW1 L", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-pull-pool",
+          "legacyKey": "pull|pool",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "pull", "ipa": "pʊl", "meaningZh": "拉", "phones": ["p", "ʊ", "l"], "cmu": "P UH1 L", "stress": [1] },
+            { "text": "pool", "ipa": "puːl", "meaningZh": "水池", "phones": ["p", "uː", "l"], "cmu": "P UW1 L", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-look-luke",
+          "legacyKey": "look|Luke",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "look", "ipa": "lʊk", "meaningZh": "看", "phones": ["l", "ʊ", "k"], "cmu": "L UH1 K", "stress": [1] },
+            { "text": "Luke", "ipa": "luːk", "meaningZh": "卢克", "phones": ["l", "uː", "k"], "cmu": "L UW1 K", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-could-cooed",
+          "legacyKey": "could|cooed",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "could", "ipa": "kʊd", "meaningZh": "能", "phones": ["k", "ʊ", "d"], "cmu": "K UH1 D", "stress": [1] },
+            { "text": "cooed", "ipa": "kuːd", "meaningZh": "咕咕叫过", "phones": ["k", "uː", "d"], "cmu": "K UW1 D", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-s-theta",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "齿龈擦音 /s/ 与齿间擦音 /θ/",
+      "displayOrder": 4,
+      "contrast": ["s", "theta"],
+      "labels": ["s", "θ"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "舌尖靠近上齿龈，气流从窄缝中通过，嘶声较集中。",
+        "舌尖轻靠上齿边缘，让气流持续通过，声带不振动。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-sink-think",
+          "legacyKey": "sink|think",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "sink", "ipa": "sɪŋk", "meaningZh": "下沉", "phones": ["s", "ɪ", "ŋ", "k"], "cmu": "S IH1 NG K", "stress": [1] },
+            { "text": "think", "ipa": "θɪŋk", "meaningZh": "思考", "phones": ["θ", "ɪ", "ŋ", "k"], "cmu": "TH IH1 NG K", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-sick-thick",
+          "legacyKey": "sick|thick",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "sick", "ipa": "sɪk", "meaningZh": "生病", "phones": ["s", "ɪ", "k"], "cmu": "S IH1 K", "stress": [1] },
+            { "text": "thick", "ipa": "θɪk", "meaningZh": "厚的", "phones": ["θ", "ɪ", "k"], "cmu": "TH IH1 K", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-sum-thumb",
+          "legacyKey": "sum|thumb",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "sum", "ipa": "sʌm", "meaningZh": "总和", "phones": ["s", "ʌ", "m"], "cmu": "S AH1 M", "stress": [1] },
+            { "text": "thumb", "ipa": "θʌm", "meaningZh": "拇指", "phones": ["θ", "ʌ", "m"], "cmu": "TH AH1 M", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-mouse-mouth",
+          "legacyKey": "mouse|mouth",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "mouse", "ipa": "maʊs", "meaningZh": "老鼠", "phones": ["m", "aʊ", "s"], "cmu": "M AW1 S", "stress": [1] },
+            { "text": "mouth", "ipa": "maʊθ", "meaningZh": "嘴", "phones": ["m", "aʊ", "θ"], "cmu": "M AW1 TH", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-l-r",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "边近音 /l/ 与近音 /ɹ/",
+      "displayOrder": 5,
+      "contrast": ["l", "r"],
+      "labels": ["l", "ɹ"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "舌尖碰上齿龈，气流从舌头两侧通过。",
+        "舌尖不要碰上齿龈，可稍向后收，保持连续发声。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-light-right",
+          "legacyKey": "light|right",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "light", "ipa": "laɪt", "meaningZh": "光", "phones": ["l", "aɪ", "t"], "cmu": "L AY1 T", "stress": [1] },
+            { "text": "right", "ipa": "ɹaɪt", "meaningZh": "右边", "phones": ["ɹ", "aɪ", "t"], "cmu": "R AY1 T", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-lock-rock",
+          "legacyKey": "lock|rock",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "lock", "ipa": "lɑk", "meaningZh": "锁", "phones": ["l", "ɑ", "k"], "cmu": "L AA1 K", "stress": [1] },
+            { "text": "rock", "ipa": "ɹɑk", "meaningZh": "岩石", "phones": ["ɹ", "ɑ", "k"], "cmu": "R AA1 K", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-lip-rip",
+          "legacyKey": "lip|rip",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "lip", "ipa": "lɪp", "meaningZh": "嘴唇", "phones": ["l", "ɪ", "p"], "cmu": "L IH1 P", "stress": [1] },
+            { "text": "rip", "ipa": "ɹɪp", "meaningZh": "撕开", "phones": ["ɹ", "ɪ", "p"], "cmu": "R IH1 P", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-glass-grass",
+          "legacyKey": "glass|grass",
+          "type": "minimal",
+          "position": "cluster",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "localeNoteZh": "英式南音中元音为 /ɑː/，但 /l/ 与 /ɹ/ 对立同样成立。",
+          "words": [
+            { "text": "glass", "ipa": "ɡlæs", "meaningZh": "玻璃", "phones": ["ɡ", "l", "æ", "s"], "cmu": "G L AE1 S", "stress": [1] },
+            { "text": "grass", "ipa": "ɡɹæs", "meaningZh": "草", "phones": ["ɡ", "ɹ", "æ", "s"], "cmu": "G R AE1 S", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-v-w",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "唇齿擦音 /v/ 与唇软腭近音 /w/",
+      "displayOrder": 6,
+      "contrast": ["v", "w"],
+      "labels": ["v", "w"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "上齿轻触下唇，发出带振动的摩擦声。",
+        "双唇收圆向前，迅速过渡到后面的元音，上齿不咬下唇。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-vine-wine",
+          "legacyKey": "vine|wine",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "vine", "ipa": "vaɪn", "meaningZh": "藤", "phones": ["v", "aɪ", "n"], "cmu": "V AY1 N", "stress": [1] },
+            { "text": "wine", "ipa": "waɪn", "meaningZh": "葡萄酒", "phones": ["w", "aɪ", "n"], "cmu": "W AY1 N", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-vest-west",
+          "legacyKey": "vest|west",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "vest", "ipa": "vɛst", "meaningZh": "背心", "phones": ["v", "ɛ", "s", "t"], "cmu": "V EH1 S T", "stress": [1] },
+            { "text": "west", "ipa": "wɛst", "meaningZh": "西方", "phones": ["w", "ɛ", "s", "t"], "cmu": "W EH1 S T", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-veil-whale",
+          "legacyKey": "veil|whale",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "localeNoteZh": "采用现代普遍合流的 /w/ 读音；少数保守口音 whale 可带清化 /hw/。",
+          "words": [
+            { "text": "veil", "ipa": "veɪl", "meaningZh": "面纱", "phones": ["v", "eɪ", "l"], "cmu": "V EY1 L", "stress": [1] },
+            { "text": "whale", "ipa": "weɪl", "meaningZh": "鲸", "phones": ["w", "eɪ", "l"], "cmu": "W EY1 L", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-vet-wet",
+          "legacyKey": "vet|wet",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "vet", "ipa": "vɛt", "meaningZh": "兽医", "phones": ["v", "ɛ", "t"], "cmu": "V EH1 T", "stress": [1] },
+            { "text": "wet", "ipa": "wɛt", "meaningZh": "湿的", "phones": ["w", "ɛ", "t"], "cmu": "W EH1 T", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-n-ng",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "前鼻音 /n/ 与后鼻音 /ŋ/",
+      "displayOrder": 7,
+      "contrast": ["n", "ng"],
+      "labels": ["n", "ŋ"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "舌尖贴上齿龈，气流从鼻腔出来。",
+        "用舌后部接触软腭，舌尖放松。词尾不用额外加一个爆破音。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-sin-sing",
+          "legacyKey": "sin|sing",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "sin", "ipa": "sɪn", "meaningZh": "罪", "phones": ["s", "ɪ", "n"], "cmu": "S IH1 N", "stress": [1] },
+            { "text": "sing", "ipa": "sɪŋ", "meaningZh": "唱歌", "phones": ["s", "ɪ", "ŋ"], "cmu": "S IH1 NG", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-thin-thing",
+          "legacyKey": "thin|thing",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "thin", "ipa": "θɪn", "meaningZh": "瘦的", "phones": ["θ", "ɪ", "n"], "cmu": "TH IH1 N", "stress": [1] },
+            { "text": "thing", "ipa": "θɪŋ", "meaningZh": "东西", "phones": ["θ", "ɪ", "ŋ"], "cmu": "TH IH1 NG", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-win-wing",
+          "legacyKey": "win|wing",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "win", "ipa": "wɪn", "meaningZh": "赢", "phones": ["w", "ɪ", "n"], "cmu": "W IH1 N", "stress": [1] },
+            { "text": "wing", "ipa": "wɪŋ", "meaningZh": "翅膀", "phones": ["w", "ɪ", "ŋ"], "cmu": "W IH1 NG", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-ran-rang",
+          "legacyKey": "ran|rang",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "ran", "ipa": "ɹæn", "meaningZh": "跑过", "phones": ["ɹ", "æ", "n"], "cmu": "R AE1 N", "stress": [1] },
+            { "text": "rang", "ipa": "ɹæŋ", "meaningZh": "响过", "phones": ["ɹ", "æ", "ŋ"], "cmu": "R AE1 NG", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-esh-ch",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "擦音 /ʃ/ 与塞擦音 /tʃ/",
+      "displayOrder": 8,
+      "contrast": ["esh", "ch"],
+      "labels": ["ʃ", "tʃ"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "双唇微微向前，舌面靠近齿龈后方，持续送气。",
+        "先短暂堵住气流，再松开形成摩擦声。留意开头瞬间的阻塞。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-ship-chip",
+          "legacyKey": "ship|chip",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "ship", "ipa": "ʃɪp", "meaningZh": "船", "phones": ["ʃ", "ɪ", "p"], "cmu": "SH IH1 P", "stress": [1] },
+            { "text": "chip", "ipa": "tʃɪp", "meaningZh": "芯片", "phones": ["tʃ", "ɪ", "p"], "cmu": "CH IH1 P", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-shop-chop",
+          "legacyKey": "shop|chop",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "shop", "ipa": "ʃɑp", "meaningZh": "商店", "phones": ["ʃ", "ɑ", "p"], "cmu": "SH AA1 P", "stress": [1] },
+            { "text": "chop", "ipa": "tʃɑp", "meaningZh": "砍", "phones": ["tʃ", "ɑ", "p"], "cmu": "CH AA1 P", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-share-chair",
+          "legacyKey": "share|chair",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "share", "ipa": "ʃɛɹ", "meaningZh": "分享", "phones": ["ʃ", "ɛ", "ɹ"], "cmu": "SH EH1 R", "stress": [1] },
+            { "text": "chair", "ipa": "tʃɛɹ", "meaningZh": "椅子", "phones": ["tʃ", "ɛ", "ɹ"], "cmu": "CH EH1 R", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-wash-watch",
+          "legacyKey": "wash|watch",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "wash", "ipa": "wɑʃ", "meaningZh": "洗", "phones": ["w", "ɑ", "ʃ"], "cmu": "W AA1 SH", "stress": [1] },
+            { "text": "watch", "ipa": "wɑtʃ", "meaningZh": "手表", "phones": ["w", "ɑ", "tʃ"], "cmu": "W AA1 CH", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    }
+  ]
+}

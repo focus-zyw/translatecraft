@@ -65,7 +65,7 @@ internal sealed partial class PronunciationLab
         foreach (var grade in training.Weak(Lang))
         {
             var btn = Btn($"/{grade.Sound}/  {Mark(grade.Score)}   {grade.Word}", () => Practice(grade.Word));
-            btn.ToolTip = Tip(grade.Sound); weak.Children.Add(btn);
+            btn.ToolTip = Tip(grade.Sound, Lang); weak.Children.Add(btn);
         }
         if (weak.Children.Count == 0) weak.Children.Add(Text("暂无待加强音素", 15, "Pitch"));
         body.Children.Add(weak);

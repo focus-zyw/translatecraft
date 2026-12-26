@@ -46,7 +46,7 @@ internal sealed partial class PronunciationLab
             recording = testTake; UpdateTracks(); await alignmentTask!; RecordControls(); await Idle();
             snapshot("lab-pitch"); ForgetRecording();
             BeginShadow(false);
-            for (int wait = 0; wait < 100 && player.Progress < .43; wait++) await Task.Delay(60);
+            for (int wait = 0; wait < 120 && shadowing && (player.Progress < .43 || !beats.Any(b => b.BorderThickness.Bottom > 0)); wait++) await Task.Delay(50);
             if (!shadowing || player.Recording || !beats.Any(b => b.BorderThickness.Bottom > 0)) throw new Exception("Shadow mode");
             snapshot("lab-shadow"); await Idle();
             if (shadowing || recording != null || !note.Text.Contains("未开启麦克风")) throw new Exception("Shadow cleanup");
@@ -169,23 +169,49 @@ internal sealed partial class PronunciationLab
         var saved = new LabHistory(HistoryPath);
         if (saved.Error != null || saved.Items.Count < 2 || saved.Items[0].Correct || !saved.Items[1].Correct)
             throw new Exception("History reload failed");
-        var failed = (group, pair);
+        var failed = new MistakeItem(CurrentGroup.Id, CurrentPairData.Id, "blind");
         if (!Mistakes().Contains(failed)) throw new Exception("Missing mistake");
         ReviewPairs([failed]); await Idle();
-        if (!heard || !reviewing || (group, pair) != failed) throw new Exception("Review failed");
+        if (!heard || !reviewing || CurrentGroup.Id != failed.GroupId || CurrentPairData.Id != failed.PairId) throw new Exception("Review failed");
         snapshot("lab-quiz");
         Shortcut(answer == 0 ? System.Windows.Input.Key.D1 : System.Windows.Input.Key.D2);
         if (!answered || Mistakes().Contains(failed) || attempts != 3 || correct != 2)
             throw new Exception("Keyboard grading failed");
         Shortcut(System.Windows.Input.Key.Enter);
         if (quiz || reviewing) throw new Exception("Review did not end");
-        foreach (var item in groups)
-            foreach (var words in item.Rows)
-                if (words.Split(' ').Length != 6) throw new Exception(words);
-        ChangePair(7, 2);
+        if (bank.Groups.Count < 8 || bank.VerifiedPairCount < 32) throw new Exception("Incomplete contrast bank");
+        foreach (var item in bank.Groups)
+            foreach (var p in item.Pairs)
+                if (p.Words.Length != 2 || p.Words.Any(w => string.IsNullOrWhiteSpace(w.Text) || string.IsNullOrWhiteSpace(w.Ipa) || string.IsNullOrWhiteSpace(w.MeaningZh)))
+                    throw new Exception("Invalid pair: " + p.Id);
+        // Verify behavior remains invariant when group and pair order are reversed
+        var asm = typeof(ContrastBank).Assembly;
+        using (var st = asm.GetManifestResourceStream("TranslateCraft.Data.contrast-bank.json")!)
+        using (var sr = new StreamReader(st))
+        {
+            var doc = System.Text.Json.Nodes.JsonNode.Parse(sr.ReadToEnd())!.AsObject();
+            var gs = doc["groups"]!.AsArray();
+            var revG = new System.Text.Json.Nodes.JsonArray();
+            for (int gi = gs.Count - 1; gi >= 0; gi--)
+            {
+                var gObj = gs[gi]!.DeepClone().AsObject();
+                var ps = gObj["pairs"]!.AsArray();
+                var revP = new System.Text.Json.Nodes.JsonArray();
+                for (int pi = ps.Count - 1; pi >= 0; pi--) revP.Add(ps[pi]!.DeepClone());
+                gObj["pairs"] = revP;
+                revG.Add(gObj);
+            }
+            doc["groups"] = revG;
+            UseBank(ContrastBank.LoadJson(doc.ToJsonString()));
+        }
+        if (bank.FindPairForSoundAndWord("ng", "sing", Lang)?.Pair.Id != "pair-sin-sing")
+            throw new Exception("Shuffled bank sound mapping failed");
+        UseBank(ContrastBank.Default);
+        SelectPairById("cons-esh-ch", "pair-share-chair");
         ((System.Windows.Controls.Button)tabs.Children[2]).RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
         if (!principles) throw new Exception("Map navigation failed");
-        if (Order.Distinct().Count() != 47 || Sounds.Select(s => s.Ipa).Distinct().Count() != 47) throw new Exception("Incomplete chart");
+        if (Order.Distinct().Count() != Sounds.Length || Sounds.Select(s => s.Ipa).Distinct().Count() != Sounds.Length
+            || Sounds.Any(s => PhonemeCatalog.Default.FindById(s.Id) == null)) throw new Exception("Incomplete chart");
         foreach (int i in Order)
         {
             SwitchSound(i);
@@ -195,7 +221,7 @@ internal sealed partial class PronunciationLab
             var slider = (System.Windows.Controls.Slider)bar.Children[3];
             foreach (double t in new[] { 0, .28, .55, .75, 1 }) slider.Value = t;
         }
-        SwitchSound(23); await Idle();
+        SwitchSoundById("price"); await Idle();
         var mapGrid = (System.Windows.Controls.Grid)page.Children[0];
         var mapRight = (System.Windows.Controls.StackPanel)((System.Windows.Controls.Border)mapGrid.Children[1]).Child;
         var animation = (System.Windows.Controls.StackPanel)mapRight.Children[1];
@@ -214,10 +240,10 @@ internal sealed partial class PronunciationLab
         PracticeSound(0); await Idle();
         if (principles || Current.Text != "eye" || analysis == null) throw new Exception("Single word practice failed");
         ((System.Windows.Controls.Button)tabs.Children[2]).RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-        SwitchSound(0); await Idle(); snapshot("lab-map");
-        SwitchSound(13); await Idle(); snapshot("lab-nasal");
+        SwitchSoundById("kit"); await Idle(); snapshot("lab-map");
+        SwitchSoundById("ng"); await Idle(); snapshot("lab-nasal");
         PracticeSound(0); await Idle();
-        if (!pairs || CurrentPair[chosen].Word != "sing") throw new Exception("Map practice failed");
+        if (!pairs || CurrentPair[chosen].Word != "sing" || CurrentPairData.Id != "pair-sin-sing") throw new Exception("Map practice failed");
         SelectMode(false); await Idle();
         Enter("We can try it. Listen again.", "");
         await Idle();

@@ -13,11 +13,39 @@ internal sealed partial class PronunciationLab
     {
         Stop(); soundIndex = (n + Sounds.Length) % Sounds.Length; BuildMap();
     }
+    internal void SwitchSoundById(string soundId)
+    {
+        int idx = FindSoundIndexById(soundId);
+        if (idx >= 0) SwitchSound(idx);
+    }
     void PracticeSound(int row)
     {
-        if (soundIndex >= 16 || groups[soundIndex / 2].Rows[row].Split(' ')[soundIndex % 2 * 3] != ExampleWord(soundIndex, row))
-        { Enter(ExampleWord(soundIndex, row), ""); return; }
-        principles = false; pairs = true; group = soundIndex / 2; pair = row; chosen = soundIndex % 2;
+        var sound = Sounds[soundIndex];
+        var word = ExampleWord(soundIndex, row);
+        var match = bank.FindPairForSoundAndWord(sound.Id, word, Lang);
+        if (match == null)
+        {
+            Enter(word, "");
+            return;
+        }
+        OpenContrastPair(match.Group.Id, match.Pair.Id, match.Side);
+    }
+    void OpenContrastGroup(string groupId, int preferredSide = 0)
+    {
+        var g = bank.FindGroup(groupId);
+        if (g == null) return;
+        var active = bank.PairsForLocale(g, Lang);
+        var first = active.FirstOrDefault() ?? g.Pairs[0];
+        OpenContrastPair(g.Id, first.Id, preferredSide);
+    }
+    void OpenContrastPair(string groupId, string pairId, int preferredSide = 0)
+    {
+        reviewing = false; retry.Clear();
+        principles = false; pairs = true;
+        currentGroupId = groupId;
+        currentPairId = pairId;
+        chosen = Math.Clamp(preferredSide, 0, 1);
+        quiz = false; answered = false; alternating = false; swapped = false;
         Reload();
     }
     static void Put(Canvas canvas, FrameworkElement child, double x, double y)
@@ -96,17 +124,38 @@ internal sealed partial class PronunciationLab
         var examples = new WrapPanel { Margin = new Thickness(0, 6, 0, 6) };
         int selected = 0;
         var selectedWord = Text("练习  " + sound.Words[0], 14, "Muted");
+        string PracticeLabel(int row) => bank.FindPairForSoundAndWord(sound.Id, sound.Words[row], Lang) != null
+            ? "进入辨析与跟读" : "进入单词跟读";
+        var actionBtn = Btn(PracticeLabel(0), () => PracticeSound(selected), true);
         for (int i = 0; i < sound.Words.Length; i++)
         {
             int index = i;
             string word = sound.Words[i];
             examples.Children.Add(Btn("▶ " + word, () =>
             {
-                selected = index; selectedWord.Text = "练习  " + word; Listen(word);
+                selected = index;
+                selectedWord.Text = "练习  " + word;
+                actionBtn.Content = PracticeLabel(index);
+                Listen(word);
             }));
         }
         right.Children.Add(examples);
-        right.Children.Add(Split(selectedWord, Btn(n < 16 ? "进入辨析与跟读" : "进入单词跟读", () => PracticeSound(selected), true), new Thickness(0)));
+        right.Children.Add(Split(selectedWord, actionBtn, new Thickness(0)));
+        var linkedGroups = bank.GroupsForSound(sound.Id);
+        if (linkedGroups.Count > 1)
+        {
+            var links = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            links.Children.Add(Text("关联辨音组   ", 13, "Muted"));
+            foreach (var link in linkedGroups)
+            {
+                var g = link.Group;
+                int side = link.Side;
+                var chip = Btn($"/{g.Labels[0]}–{g.Labels[1]}/", () => OpenContrastGroup(g.Id, side));
+                chip.FontSize = 13; chip.Padding = new Thickness(8, 4, 8, 4);
+                links.Children.Add(chip);
+            }
+            right.Children.Add(links);
+        }
         var first = MapCard(left); first.Margin = new Thickness(0, 0, 8, 0);
         var second = MapCard(right); second.Margin = new Thickness(8, 0, 0, 0);
         page.Children.Add(Split(first, second, new Thickness(0), true));
