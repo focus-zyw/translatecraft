@@ -494,12 +494,20 @@
   const practicePrefs = { order: "both", rounds: "2", gap: "auto" };
   let practiceWrites = Promise.resolve();
   let practiceRevision = 0;
-  function savePractice(payload, note) {
+  let readerAction = 0;
+  function savePractice(payload, note, run) {
     ++practiceRevision;
     practiceWrites = practiceWrites.then(async () => {
+      if (run?.blocked) return;
       const body = await payload;
+      if (run && body.progress.done) body.session = run.session;
       const saved = await safeSendMessage({ type: "TC_PRACTICE", body });
-      if (!saved?.prefs) note.textContent = "未连接训练库，本次更改未保存";
+      if (!saved?.prefs) {
+        if (run) run.blocked = true;
+        note.textContent = saved?.conflict ? "其他窗口已更新进度，本次训练不再保存" : "未连接训练库，本次更改未保存";
+      } else if (run) {
+        run.session = saved.session;
+      }
     });
   }
   let speechRate = 1;
@@ -587,7 +595,10 @@
       el.onclick = e => {
         e.preventDefault();
         e.stopPropagation();
-        if (e.isTrusted) action();
+        if (e.isTrusted) {
+          ++readerAction;
+          action();
+        }
       };
       parent.append(el);
       return el;
@@ -641,7 +652,7 @@
       const key = safeSendMessage({ type: "TC_PRACTICE_KEY", material });
       const note = document.createElement("output");
       note.setAttribute("aria-label", "训练进度");
-      let offset = 0;
+      let offset = 0, session;
       function select(key, label, values) {
         const el = document.createElement("select");
         el.setAttribute("aria-label", label);
@@ -673,18 +684,32 @@
         const rest = gap.value === "auto" ? "auto" : Number(gap.value);
         if (!Array.isArray(sides) || ![1,2,3,5].includes(count) || !["auto",0,2,4,6].includes(rest)) return;
         const selected = order.value;
+        const run = { session: start ? session : undefined };
         resume.hidden = true;
         reader.play(sides, speechRate, (message, phase) => {
           report(message, phase);
           if (!phase) rec.refreshPractice();
         }, count, rest, start, done => {
+          if (run.blocked || (start && done === start)) return;
           note.textContent = `已练 ${done}/${sides.length * count} 项`;
           const progress = { order: selected, rounds: count, done };
-          savePractice(key.then(key => ({key, progress})), note);
+          savePractice(key.then(key => ({key, progress})), note, run);
         });
       }
       button("开始训练", () => train(0), panel);
-      const resume = button("继续训练", () => { if (offset) train(offset); }, panel);
+      const resume = button("继续训练", async () => {
+        if (!offset) return;
+        const intent = readerAction;
+        const previous = { offset, session, order: order.value, rounds: rounds.value };
+        const checked = await rec.refreshPractice();
+        if (intent !== readerAction || checked !== revision || !offset || panel.hidden || observer || !host.isConnected) return;
+        if (previous.session !== session || previous.offset !== offset ||
+            previous.order !== order.value || previous.rounds !== rounds.value) {
+          note.textContent += " · 进度已更新，请确认后继续";
+          return;
+        }
+        train(offset);
+      }, panel);
       resume.hidden = true;
       pause = button("暂停", reader.pauseGap, panel);
       skip = button("跳过", reader.skip, panel);
@@ -697,7 +722,12 @@
         const latest = practiceRevision;
         await practiceWrites;
         const data = await safeSendMessage({type:"TC_PRACTICE", body:{ key: await key }});
-        if (!data?.prefs || latest !== practiceRevision || version !== revision || observer) return;
+        if (latest !== practiceRevision || version !== revision || observer || panel.hidden || !host.isConnected) return;
+        if (!data?.prefs) {
+          note.textContent = "本机训练记录暂不可用";
+          return;
+        }
+        session = data.session;
         for (const [name, field] of Object.entries({order, rounds, gap})) {
           if (data.prefs[name] != null) field.value = practicePrefs[name] = String(data.prefs[name]);
         }
@@ -707,6 +737,7 @@
         offset = done < total ? done : 0;
         resume.hidden = !offset;
         note.textContent = done ? (done === total ? "上次训练已完成" : `已练 ${done}/${total} 项`) : "";
+        return version;
       };
     }
     root.append(status);

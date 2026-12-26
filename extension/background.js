@@ -269,6 +269,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(msg.body), signal: AbortSignal.timeout(3000),
       });
+      if (response.status === 409) return { conflict: true };
       return response.ok ? response.json() : null;
     }).then(sendResponse).catch(() => sendResponse(null));
     return true;
