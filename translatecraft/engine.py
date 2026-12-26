@@ -945,7 +945,7 @@ class TranslationEngine:
                 glossary_hint=hint,
             )
 
-            model = self.config.gear1_model
+            last_preview: dict[int, str] = {}
             emitted_indices: set[int] = set()
             last_partial_ts: dict[int, float] = {}
             t0 = time.perf_counter()
@@ -982,21 +982,21 @@ class TranslationEngine:
                 )
 
             def _on_batch_delta(partial: str) -> None:
+                # A disconnected turn may be replaced by a different worker or provider.
+                # Keep even closed segments provisional until the turn succeeds.
+                if on_partial is None:
+                    return
                 completed, active = parse_batch_streaming(partial)
-                for local_idx, out_txt in sorted(completed.items()):
-                    _store_and_emit(local_idx, out_txt)
-                if (
-                    on_partial is not None
-                    and active is not None
-                    and active[0] not in emitted_indices
-                    and 0 <= active[0] < len(shard)
-                ):
-                    now = time.perf_counter()
-                    if active[0] not in last_partial_ts or now - last_partial_ts[active[0]] >= 0.06:
-                        last_partial_ts[active[0]] = now
-                        _, grp = shard[active[0]]
-                        for entry in grp:
-                            on_partial({"id": entry["id"], "text": active[1]})
+                now = time.perf_counter()
+                if active and now - last_partial_ts.get(active[0], -1) >= 0.06:
+                    completed.setdefault(*active)
+                for idx, preview in sorted(completed.items()):
+                    if not 0 <= idx < len(shard) or last_preview.get(idx) == preview:
+                        continue
+                    last_preview[idx] = preview
+                    last_partial_ts[idx] = now
+                    for entry in shard[idx][1]:
+                        on_partial({"id": entry["id"], "text": preview})
 
             raw_output, _, model = self._run_turn(
                 gear=1,

@@ -218,3 +218,26 @@ class TranslationPerformanceTests(unittest.TestCase):
         self.addCleanup(other.close)
         with patch.object(other, "_run_turn", return_value=("revised", {}, "second")):
             self.assertEqual(other.translate(text, gear=2).translation, "revised")
+
+    def test_interrupted_batch_only_commits_successful_provider_output(self):
+        from translatecraft.fallback import Fallback
+
+        def interrupted(**kwargs):
+            kwargs["on_delta"]("@@0@@ discarded\n@@1@@ unfinished")
+            raise WorkerStreamError("offline")
+
+        items = [{"id": "a", "text": "First."}, {"id": "b", "text": "Second."}]
+        emitted, previews = [], []
+        with patch.object(self.engine, "_run_pool_turn_with_recovery", side_effect=interrupted):
+            with self.assertRaises(WorkerStreamError):
+                self.engine.translate_batch(items, on_item=emitted.append, record_history=True)
+            self.assertEqual(emitted, [])
+            self.assertEqual(self.engine.history(), [])
+            self.config.fallback = Fallback(True, "https://example.invalid/v1", "fixture")
+            with patch.object(Fallback, "complete", return_value=("@@0@@ 甲\n@@1@@ 乙", {})):
+                result = self.engine.translate_batch(items, on_item=emitted.append, on_partial=previews.append,
+                                                     record_history=True)
+        self.assertEqual([p["text"] for p in previews], ["discarded", "unfinished"])
+        self.assertEqual([r["translation"] for r in result], ["甲", "乙"])
+        self.assertEqual([r["model"] for r in emitted], ["API · fixture"] * 2)
+        self.assertEqual(self.engine.translate("First.").translation, "甲")
