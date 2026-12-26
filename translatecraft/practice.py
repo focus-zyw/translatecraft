@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import re
 import sqlite3
+from uuid import uuid4
 
 from . import learning, speech_config
 
@@ -30,12 +31,21 @@ def _validate(values):
             raise ValueError("无效训练参数")
 
 
+class StaleProgress(ValueError):
+    """A checkpoint arrived after another client advanced or restarted training."""
+
+
 def exchange(body):
-    if not isinstance(body, dict) or not body.keys() <= {"key", "prefs", "progress"}:
+    if not isinstance(body, dict) or not body.keys() <= {"key", "prefs", "progress", "session"}:
         raise ValueError("无效训练请求")
     key = body.get("key")
     if key is not None and (not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key)):
         raise ValueError("无效训练标识")
+    if "session" in body:
+        session = body["session"]
+        if "progress" not in body or (session is not None and (
+                not isinstance(session, str) or not re.fullmatch("[0-9a-f]{32}", session))):
+            raise ValueError("无效训练会话")
     if "prefs" in body:
         _validate(body["prefs"])
     if "progress" in body:
@@ -60,11 +70,21 @@ def exchange(body):
             old = db.execute("SELECT data FROM progress WHERE key=?", (key,)).fetchone()
             previous = json.loads(old[0]) if old else {}
             same = all(previous.get(k) == item[k] for k in ("order", "rounds"))
+            # Zero is the explicit start command. Older clients omit session,
+            # but their positive checkpoints must still never rewind a run.
+            session = previous.get("session")
+            if ("session" in body and (not old or body["session"] != session)
+                    or item["done"] and old and (not same or item["done"] < previous["done"])):
+                raise StaleProgress("训练进度已在其他窗口更新，请重新加载后继续")
+            if not item["done"]:
+                session = uuid4().hex
             if same and item["done"] == previous["done"] + 1:
                 db.execute("""INSERT INTO daily_practice VALUES(date('now','localtime'),1)
                               ON CONFLICT(day) DO UPDATE SET count=count+1""")
-            db.execute("INSERT OR REPLACE INTO progress VALUES (?,?)", (key, json.dumps(item)))
+            db.execute("INSERT OR REPLACE INTO progress VALUES (?,?)", (key, json.dumps(dict(item, session=session))))
             db.execute("DELETE FROM progress WHERE rowid IN (SELECT rowid FROM progress ORDER BY rowid DESC LIMIT -1 OFFSET 500)")
         prefs = {k: json.loads(v) for k, v in db.execute("SELECT name, value FROM settings")}
         row = db.execute("SELECT data FROM progress WHERE key=?", (key,)).fetchone() if key else None
-        return {"prefs": prefs, "progress": json.loads(row[0]) if row else None}
+        progress = json.loads(row[0]) if row else None
+        session = progress.pop("session", None) if progress else None
+        return {"prefs": prefs, "progress": progress, "session": session}

@@ -67,3 +67,41 @@ class PracticeTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 403)
         post("chrome-extension://" + "a"*32, {"prefs": {"gap": "auto"}})
         self.assertEqual(post(origin, {})["prefs"], {"gap": "auto"})
+
+    def test_delayed_extension_checkpoint_cannot_rewind_or_double_count(self):
+        from translatecraft import learning
+        cfg = AppConfig(db_path=self.root/"test.db", glossary_path=self.root/"terms.json")
+        engine = TranslationEngine(cfg)
+        self.addCleanup(engine.close)
+        server = WorkbenchServer(cfg, engine, port=0, icon_path=self.root/"test.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+        extension = "chrome-extension://" + "a"*32
+
+        def save(client, done, **extra):
+            progress = dict(order="both", rounds=1, done=done)
+            body = dict(key=self.key, progress=progress, **extra)
+            req = Request(origin + "/api/practice", json.dumps(body).encode(),
+                          {"Origin": client, "Content-Type": "application/json"})
+            with urlopen(req, timeout=3) as resp:
+                return json.load(resp)
+
+        first = save(origin, 0)
+        save(extension, 1)
+        save(origin, 2)
+        with self.assertRaises(HTTPError) as stale:
+            save(extension, 1)
+        self.assertEqual(stale.exception.code, 409)
+        self.assertEqual(save(origin, 2)["progress"]["done"], 2)
+        self.assertEqual(learning.summary(None)["lifetime"], 2)
+
+        # An explicit restart is valid, but the previous run must not advance it.
+        second = save(extension, 0)
+        self.assertNotEqual(first["session"], second["session"])
+        with self.assertRaises(HTTPError) as stale:
+            save(origin, 1, session=first["session"])
+        self.assertEqual(stale.exception.code, 409)
+        self.assertEqual(practice.exchange({"key": self.key})["progress"]["done"], 0)
+        for client in (extension, origin):
+            save(client, 1, session=second["session"])
+        self.assertEqual(learning.summary(None)["lifetime"], 3)

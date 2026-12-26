@@ -451,6 +451,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             try:
                 self._send_json(practice.exchange(body))
+            except practice.StaleProgress as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except (OSError, sqlite3.Error):
