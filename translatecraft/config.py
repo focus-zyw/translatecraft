@@ -9,9 +9,24 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import threading
 
 from .fallback import Fallback
+
+
+def _publish_json(path: Path, payload: dict) -> None:
+    """Each publisher owns its staging file, including across processes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                       prefix=path.name + ".", suffix=".tmp", delete=False)
+    try:
+        with temp:
+            json.dump(payload, temp, ensure_ascii=False, indent=2)
+            temp.write("\n")
+        os.replace(temp.name, path)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
 
 
 def project_root() -> Path:
@@ -155,10 +170,7 @@ class AppConfig:
                 "web_port": self.web_port,
             }
         )
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.config_path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp_path, self.config_path)
+        _publish_json(self.config_path, existing)
         return existing
 
 
@@ -314,21 +326,15 @@ class HotReloadGlossary:
                 "terms": clean_terms,
                 "do_not_translate": clean_keep,
             }
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.path.with_suffix(".json.tmp")
-            tmp_path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            os.replace(tmp_path, self.path)
-            mtime_ns = self.path.stat().st_mtime_ns
+            _publish_json(self.path, payload)
             canonical = json.dumps(
                 {"terms": clean_terms, "do_not_translate": tuple(clean_keep)},
                 ensure_ascii=False,
                 sort_keys=True,
             )
             fp = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
-            self._last_mtime_ns = mtime_ns
+            # Another instance may have replaced our file before a post-write stat.
+            self._last_mtime_ns = None
             self._snapshot = GlossarySnapshot(
                 terms=clean_terms,
                 do_not_translate=tuple(clean_keep),
