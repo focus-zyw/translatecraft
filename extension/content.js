@@ -362,12 +362,21 @@
   // Export pure helpers for automated Node unit tests
   function localReader(synth, Utterance) {
     let active = null;
+    function releaseUtterance(job) {
+      // A speech engine may retain its last utterance after playback.
+      const line = job.utterance;
+      line.onstart = line.onend = line.onerror = null;
+      job.utterance = null;
+    }
     function stop() {
       const old = active;
       active = null;
       if (!old) return;
       if (old.rest) clearTimeout(old.rest.timer);
-      if (old.utterance) synth.cancel();
+      if (old.utterance) {
+        releaseUtterance(old);
+        synth.cancel();
+      }
       old.report("");
     }
 
@@ -444,7 +453,7 @@
         line.onstart = () => { started = Date.now(); };
         line.onend = () => {
           if (active !== job || job.utterance !== line) return;
-          job.utterance = null;
+          releaseUtterance(job);
           if (!gap) return next();
           const seconds = gap === "auto" ? Math.min(20, Math.max(2, Math.ceil((Date.now() - started) / 1000))) : gap;
           job.rest = { until: Date.now() + seconds * 1000 };
@@ -452,6 +461,7 @@
         };
         line.onerror = () => {
           if (active !== job || job.utterance !== line) return;
+          releaseUtterance(job);
           active = null;
           report("朗读失败，请检查系统语音");
         };
