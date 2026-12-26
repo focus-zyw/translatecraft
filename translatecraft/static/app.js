@@ -646,8 +646,21 @@
       showToast("文件超过 500KB 限制，请分段翻译");
       return;
     }
+    const original = els.sourceInput.value;
     const reader = new FileReader();
+    state.importReader = reader;
+    reader.onerror = () => {
+      if (state.importReader !== reader) return;
+      state.importReader = null;
+      showToast("文件读取失败，已保留原文");
+    };
     reader.onload = () => {
+      if (state.importReader !== reader) return;
+      state.importReader = null;
+      if (els.sourceInput.value !== original) {
+        showToast("原文已修改，未导入文件。请确认后重新导入。");
+        return;
+      }
       els.sourceInput.value = String(reader.result || "");
       state.direction = "auto";
       updateCounter();
