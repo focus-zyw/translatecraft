@@ -174,3 +174,29 @@ class MaterialTests(unittest.TestCase):
             with self.assertRaises(HTTPError) as ctx:
                 urlopen(req, timeout=4)
             self.assertEqual(ctx.exception.code, code)
+
+    def test_partial_word_save_preserves_review_fields(self):
+        cfg = AppConfig(glossary_path=self.path.parent / "glossary.json", db_path=self.path, web_port=0)
+        engine = TranslationEngine(cfg)
+        self.addCleanup(engine.close)
+        server = WorkbenchServer(cfg, engine, port=0, icon_path=self.path.parent / "tc.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+
+        def post(**body):
+            req = Request(origin + "/api/materials", data=json.dumps(body).encode(),
+                          headers={"Origin": origin, "Content-Type": "application/json"})
+            with urlopen(req, timeout=4) as response:
+                return json.load(response)
+
+        word = post(action="save", kind="word", base=0, source_text="retry", content="重试",
+                    notes="网络请求", context="Please retry.", us="riːtraɪ", uk="riːtraɪ")["material"]
+        key = dict(action="save", kind="word", id=word["id"])
+        post(**key, base=1, notes="再次尝试")
+        card = post(action="daily")["card"]
+        self.assertEqual((card["content"], card["context"], card["us"], card["uk"], card["notes"]),
+                         ("重试", "Please retry.", "riːtraɪ", "riːtraɪ", "再次尝试"))
+        self.assertTrue(post(**key, base=2, notes="再次尝试")["unchanged"])
+        post(**key, base=2, notes="", content="")
+        card = post(action="daily")["card"]
+        self.assertEqual((card["notes"], card["content"]), ("", ""))

@@ -320,6 +320,9 @@ def exchange(db, data, channel="web"):
                             (row["id"], previous)).fetchone()
         if origin is None:
             raise ValueError("找不到所选版本")
+    if action == "save" and origin and kind != "final":
+        # Partial edits inherit omitted fields. Explicit empty strings still clear them.
+        data = {key: origin[key] or "" for key in ("content", *_FIELDS)} | data
     content = origin["content"] if action == "restore" else _text(data, "content", optional=kind != "final")
     details = (None,) * len(_FIELDS)
     if kind != "final":
