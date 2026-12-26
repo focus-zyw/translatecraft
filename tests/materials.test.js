@@ -5,7 +5,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(require.resolve("../translatecraft/static/materials.js"), "utf8");
 
-function fixture(fetchOverride) {
+function fixture(fetchOverride, wordDetails) {
   const elements = {}, events = {};
   const element = () => ({ hidden: true, dataset: {}, classList: { toggle() {} },
     replaceChildren() {}, add() {}, focus() {}, append() {}, setAttribute() {}, querySelectorAll: () => [], showModal() { this.open = true; } });
@@ -16,7 +16,7 @@ function fixture(fetchOverride) {
     document: { getElementById: get, createElement: element },
     window: { addEventListener(name, fn) { events[name] = fn; } },
     Date: class extends Date { static now() { return now; } },
-    Option: class {}, appendVocabulary() {}, AbortController, queueMicrotask, Blob, location: {}, examNames: {},
+    Option: class {}, appendVocabulary() {}, wordDetails, AbortController, queueMicrotask, Blob, location: {}, examNames: {},
     clearTimeout(id) { if (id === timer) timer = null; },
     setTimeout(fn, delay) { timer = { fn, delay }; return timer; },
     async fetch(url, options) {
@@ -26,7 +26,7 @@ function fixture(fetchOverride) {
         now: now / 1000, upcoming: calls > 2 ? null : midnight / 1000 + 86400, due: 0, new: 0, limit: 10 }) };
     },
   };
-  const library = vm.runInNewContext(source + "\ncreateMaterialLibrary()", context);
+  const library = vm.runInNewContext(source + "\ncreateMaterialLibrary(null, wordDetails)", context);
   get("learn-daily").onclick();
   return { library, get, events, midnight, get calls() { return calls; }, get timer() { return timer; },
     advance(time) { now = time; } };
@@ -165,4 +165,22 @@ test("lost save response can be checked without resending or replacing a newer d
   assert.match(app.get("final-title").textContent, /V1/);
   assert.equal(check.hidden, true);
   assert.deepEqual(actions, ["get", "save", "get", "get"]);
+});
+
+test("late dictionary lookup respects an explicitly cleared meaning", async () => {
+  let finish;
+  const app = fixture(() => ({ ok: true, json: async () => ({ material: null }) }),
+    () => new Promise(resolve => { finish = resolve; }));
+  await flush();
+  app.library.collect("word", "example", { content: "original" });
+  await flush();
+  const meaning = app.get("final-text");
+  assert.equal(meaning.value, "original");
+  meaning.value = "";
+  meaning.oninput();
+  finish({ content: "dictionary", us: "US", uk: "UK" });
+  await flush();
+  assert.equal(meaning.value, "");
+  assert.equal(app.get("final-us").value, "US");
+  assert.equal(app.get("final-uk").value, "UK");
 });

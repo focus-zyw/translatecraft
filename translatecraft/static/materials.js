@@ -38,6 +38,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     mistake: ["错题本", "错题", "建议改写（可核对后修改）"],
   };
   let kind = "final";
+  const editedFields = new Set();
   const fields = ["content", "us", "uk", "context", "notes"];
   const input = key => key === "content" ? field : el(key);
   const values = () => Object.fromEntries(fields.map(key => [key, input(key).value]));
@@ -425,7 +426,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
           if (generation !== token) return;
           const unchanged = !dirty();
           for (const key of ["us", "uk", "content"]) {
-            if (!input(key).value) input(key).value = details[key];
+            if (!editedFields.has(key) && !input(key).value) input(key).value = details[key];
           }
           if (unchanged) initial = snapshot();
           status("可核对释义和音标，补充语境后保存。");
@@ -450,6 +451,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   function show(material, proposal, message) {
     el("verify").hidden = true;
     el("verify").onclick = null;
+    editedFields.clear();
     current = material;
     candidate = proposal;
     const version = material.current_version;
@@ -520,6 +522,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   }
   left.onchange = right.onchange = compare;
   for (const key of fields) input(key).oninput = () => {
+    editedFields.add(key);
     clearTimeout(diffTimer);
     right.value = "edit";
     diffTimer = setTimeout(compare, 140);
