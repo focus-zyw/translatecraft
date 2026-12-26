@@ -27,6 +27,9 @@ internal static class LabUnitTests
         Run("ValidatorRejectsBadBanks", TestValidatorRejectsBadBanks);
         Run("LegacyTaskKeysAndSwapInvariance", TestLegacyTaskKeysAndSwapInvariance);
         Run("LegacyHistoryCompatibility", TestLegacyHistoryCompatibility);
+        Run("QuizStateMachineAndLateCallbackGuard", TestQuizStateMachine);
+        Run("AbxContextKeysAndMultiModeMistakes", TestAbxContextAndMistakes);
+        Run("GroupFilterSearchAndMultiGroupSoundLinks", TestGroupFilterAndSoundLinks);
 
         results.Add($"ALL {results.Count} C# LAB UNIT TESTS PASSED");
         var text = string.Join(Environment.NewLine, results);
@@ -173,6 +176,7 @@ internal static class LabUnitTests
         var draftPair = withDraft["groups"]!.AsArray()[0]!["pairs"]!.AsArray()[0]!.DeepClone().AsObject();
         draftPair["id"] = "pair-draft-sample";
         draftPair["legacyKey"] = null;
+        draftPair["frames"] = new JsonArray();
         draftPair["status"] = "draft";
         draftPair["words"]!.AsArray()[0]!["text"] = "dip";
         draftPair["words"]!.AsArray()[0]!["ipa"] = "dɪp";
@@ -304,6 +308,96 @@ internal static class LabUnitTests
         {
             Directory.Delete(temp, true);
         }
+    }
+
+    static void TestQuizStateMachine()
+    {
+        var q = new PairQuizState();
+        // Start blind question with left/right swapped; answer in UI slot 1 -> canonical side 0
+        q.StartQuestion(PairMode.Blind, swap: true, answerSlot: 1);
+        Assert(q.Phase == QuizPhase.Idle, "Initial quiz phase should be Idle");
+        Assert(!q.TryGrade(1, out _, out _, out _), "Grading before playback must be rejected");
+
+        int s1 = q.BeginPlayback();
+        Assert(q.Phase == QuizPhase.Playing, "Phase should be Playing");
+        Assert(!q.TryGrade(1, out _, out _, out _), "Grading during playback must be rejected");
+
+        // Switching/canceling invalidates old session; late callback must be ignored!
+        q.InvalidateSession();
+        Assert(q.Phase == QuizPhase.Canceled, "Invalidated playback should be Canceled");
+        Assert(!q.MarkHeard(s1), "Stale playback callback must not mark heard");
+
+        int s2 = q.BeginPlayback();
+        Assert(q.MarkHeard(s2) && q.Phase == QuizPhase.Ready, "Current playback should mark Ready");
+        Assert(q.TryGrade(1, out int canonAns, out int canonChoice, out bool ok), "First grade should succeed");
+        Assert(ok && canonAns == 0 && canonChoice == 0 && q.Attempts == 1 && q.Correct == 1, "Swapped canonical grading failed");
+        Assert(!q.TryGrade(1, out _, out _, out _), "Double grading must be rejected");
+        Assert(!q.TryGrade(0, out _, out _, out _), "Second grading with other choice must be rejected");
+        Assert(q.Attempts == 1 && q.Correct == 1, "Attempts changed after rejected double grade");
+
+        // Replay after answering must not unlock grading
+        int s3 = q.BeginPlayback();
+        Assert(!q.MarkHeard(s3) && q.Phase == QuizPhase.Answered, "Replay after answer must remain Answered");
+    }
+
+    static void TestAbxContextAndMistakes()
+    {
+        var bank = ContrastBank.Default;
+        Assert(bank.Groups.Count >= 12 && bank.VerifiedPairCount >= 48, "Batch B minimum 12 groups / 48 pairs not met");
+        foreach (var gid in new[] { "cons-theta-f", "cons-eth-d", "cons-v-f", "cons-n-l" })
+        {
+            var g = bank.FindGroup(gid) ?? throw new Exception("Missing group " + gid);
+            Assert(g.Pairs.Length >= 4, $"{gid} must have >= 4 pairs");
+            Assert(g.Pairs.Any(p => (p.Frames?.Length ?? 0) > 0), $"{gid} must have sentence frames");
+        }
+
+        var pair = bank.FindPair("pair-three-free")!.Value.Pair;
+        var frame = PairQuizState.PickFrame(pair, "en-US")!;
+        var keyBlind = ContrastBank.CanonicalTaskKey(pair, "blind");
+        var keyAbx = ContrastBank.CanonicalTaskKey(pair, "abx");
+        var keyCtx = ContrastBank.CanonicalTaskKey(pair, "context", frame.Id);
+        Assert(keyBlind != keyAbx && keyAbx != keyCtx && keyCtx.Contains(frame.Id), "Mode/frame task keys must be distinct and stable");
+        Assert(PairQuizState.FillSentence(frame, "three") == "We still have three tickets for tonight.", "Context sentence fill failed");
+
+        var temp = Path.Combine(Path.GetTempPath(), "tc_b_hist_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var file = Path.Combine(temp, "listening.json");
+            var hist = new LabHistory(file);
+            hist.Append(new PairAttempt(DateTimeOffset.Now, "three", "free", 0, 1, pair.Id, "cons-theta-f", "abx", "en-US", AudioBasis: "same-tts-basic"));
+            hist.Append(new PairAttempt(DateTimeOffset.Now, "three", "free", 1, 0, pair.Id, "cons-theta-f", "context", "en-US", FrameId: frame.Id));
+            // Reload from disk to verify restart durability
+            var reloaded = new LabHistory(file);
+            Assert(reloaded.Error == null && reloaded.Items.Count == 2, "Multi-mode reload failed");
+            Assert(reloaded.Items.Any(i => i.EffectiveMode == "abx" && i.AudioBasis == "same-tts-basic"), "ABX audioBasis lost on reload");
+            Assert(reloaded.Items.Any(i => i.EffectiveMode == "context" && i.FrameId == frame.Id), "Context frameId lost on reload");
+            var mistakes = reloaded.Mistakes(bank, "en-US");
+            Assert(mistakes.Count == 2, $"Expected 2 distinct mode mistakes, got {mistakes.Count}");
+            // Fixing ABX must leave Context mistake intact
+            reloaded.Append(new PairAttempt(DateTimeOffset.Now, "three", "free", 0, 0, pair.Id, "cons-theta-f", "abx", "en-US", AudioBasis: "same-tts-basic"));
+            var rem = reloaded.Mistakes(bank, "en-US");
+            Assert(rem.Count == 1 && rem[0].Mode == "context" && rem[0].FrameId == frame.Id, "Mode-scoped mistake clearing failed");
+        }
+        finally
+        {
+            Directory.Delete(temp, true);
+        }
+    }
+
+    static void TestGroupFilterAndSoundLinks()
+    {
+        var bank = ContrastBank.Default;
+        var vowels = PairQuizState.FilterGroups(bank, "vowel", "");
+        var consonants = PairQuizState.FilterGroups(bank, "consonant", "");
+        Assert(vowels.All(g => g.Category == "vowel") && vowels.Count >= 3, "Vowel filter failed");
+        Assert(consonants.All(g => g.Category == "consonant") && consonants.Count >= 9, "Consonant filter failed");
+        var byWord = PairQuizState.FilterGroups(bank, "all", "lather");
+        Assert(byWord.Count == 1 && byWord[0].Id == "cons-eth-d", "Word search filter failed");
+        // /f/ now participates in BOTH /θ-f/ and /v-f/!
+        var fLinks = bank.GroupsForSound("f");
+        Assert(fLinks.Count >= 2 && fLinks.Any(l => l.Group.Id == "cons-theta-f") && fLinks.Any(l => l.Group.Id == "cons-v-f"),
+            "Multi-group sound mapping for /f/ failed");
     }
 }
 #endif

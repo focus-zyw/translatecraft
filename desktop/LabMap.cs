@@ -44,8 +44,9 @@ internal sealed partial class PronunciationLab
         principles = false; pairs = true;
         currentGroupId = groupId;
         currentPairId = pairId;
-        chosen = Math.Clamp(preferredSide, 0, 1);
-        quiz = false; answered = false; alternating = false; swapped = false;
+        pairListPage = CurrentPairIndex / PairsPerPage;
+        alternating = false;
+        quizState.ResetToCompare(preferredSide);
         Reload();
     }
     static void Put(Canvas canvas, FrameworkElement child, double x, double y)

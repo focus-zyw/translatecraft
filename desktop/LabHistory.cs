@@ -176,20 +176,23 @@ internal sealed partial class PronunciationLab
         win.Content = panel;
         var rows = history.Items;
         var wrong = Mistakes();
-        var stats = Text($"近 {rows.Count} 题    ·    答对 {rows.Count(r => r.Correct)}    ·    待重练 {wrong.Count} 组", 17);
+        int basicAbx = rows.Count(r => r.EffectiveMode == "abx" && r.AudioBasis == "same-tts-basic");
+        string basicNote = basicAbx > 0 ? $"  ·  ABX基础匹配 {basicAbx}" : "";
+        var stats = Text($"近 {rows.Count} 题   ·   答对 {rows.Count(r => r.Correct)}   ·   待重练 {wrong.Count} 题{basicNote}", 16);
         var start = Btn("重练错题", () => { win.Close(); ReviewPairs(wrong); }, true);
         start.IsEnabled = wrong.Count > 0;
         var header = Split(stats, start, new Thickness(0, 0, 0, 14));
         DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header);
-        var help = Text(history.Error ?? "仅保留最近 500 题。每对词以最近一次作答为准，答对后移出错题。", 13, "Muted");
+        var help = Text(history.Error ?? "仅保留最近 500 题。每道题（按词对、题型及句框）以最近一次作答为准，答对后移出错题。", 13, "Muted");
         help.Margin = new Thickness(0, 12, 0, 0);
         DockPanel.SetDock(help, Dock.Bottom); panel.Children.Add(help);
         var list = new StackPanel();
-        if (rows.Count == 0) list.Children.Add(Text("完成盲听后，这里会显示答案和时间。"));
+        if (rows.Count == 0) list.Children.Add(Text("完成盲听、ABX 或句中辨音后，这里会显示答案和时间。"));
         foreach (var attempt in rows)
         {
             var resolved = LabHistory.Resolve(attempt, bank);
-            string tag = attempt.EffectiveMode switch { "abx" => "ABX", "context" => "句中", _ => "盲听" };
+            string tag = PairQuizState.ModeLabelZh(attempt.EffectiveMode);
+            if (attempt.EffectiveMode == "abx" && attempt.AudioBasis == "same-tts-basic") tag += "·基础";
             string accent = attempt.EffectiveLang == "unknown" ? "旧记录" : attempt.EffectiveLang;
             string noteTag = resolved.MatchKind is LegacyMatchKind.Missing or LegacyMatchKind.Ambiguous ? " · 仅展示" : "";
             var line = Split(Text($"{attempt.Left}   /   {attempt.Right}", 19, "Ink", "Georgia"),
@@ -206,6 +209,7 @@ internal sealed partial class PronunciationLab
     {
         if (Keyboard.Modifiers != ModifierKeys.None) return false;
         if (key == Key.Escape) { Stop(); Tell("已停止"); return true; }
+        if (Keyboard.FocusedElement is TextBox) return false;
         if (principles)
         {
             if (Keyboard.FocusedElement is Slider or CheckBox) return false;

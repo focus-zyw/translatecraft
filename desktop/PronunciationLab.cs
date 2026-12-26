@@ -163,7 +163,7 @@ internal sealed partial class PronunciationLab : UserControl
         if (active) { b.SetResourceReference(BackgroundProperty, "Tint"); b.FontWeight = FontWeights.SemiBold; }
         return b;
     }
-    void Tell(string s) { note.Text = s; status(principles ? "发音原理   ·   " + Symbol(soundIndex) : pairs ? $"本次盲听   {correct} / {attempts} 正确" : $"自然语流   ·   {sentence + 1} / {Total}"); }
+    void Tell(string s) { note.Text = s; status(principles ? "发音原理   ·   " + Symbol(soundIndex) : pairs ? (quiz ? $"本次{PairQuizState.ModeLabelZh(PairQuizState.ModeKey(quizState.Mode))}   {correct} / {attempts} 正确" : $"易混音辨析   ·   {CurrentGroupIndex + 1} / {FilteredGroups.Count}") : $"自然语流   ·   {sentence + 1} / {Total}"); }
     internal void Enter(string text, string translation)
     {
         var input = text.Trim();
@@ -186,7 +186,7 @@ internal sealed partial class PronunciationLab : UserControl
     }
     internal void Leave()
     {
-        Stop(); ForgetRecording(); reference = null; cache.Clear(); quiz = reviewing = false; retry.Clear();
+        Stop(); quizState.ResetToCompare(0); ForgetRecording(); reference = null; cache.Clear(); reviewing = false; retry.Clear();
         trace.Audio = null;
     }
     void ChangeVoice()
@@ -201,7 +201,7 @@ internal sealed partial class PronunciationLab : UserControl
     {
         if (!principles && pairs == pair) return;
         principles = false;
-        pairs = pair; quiz = reviewing = false; retry.Clear(); Reload();
+        pairs = pair; quizState.ResetToCompare(0); reviewing = false; retry.Clear(); Reload();
     }
     internal void Refresh()
     {
@@ -215,7 +215,7 @@ internal sealed partial class PronunciationLab : UserControl
         tabs.Children.Clear();
         tabs.Children.Add(Tab("自然语流", !pairs && !principles, () => SelectMode(false)));
         tabs.Children.Add(Tab("易混音辨析", pairs, () => SelectMode(true)));
-        tabs.Children.Add(Tab("发音原理", principles, () => { if (!principles) { Stop(); principles = true; pairs = quiz = reviewing = false; retry.Clear(); Reload(); } }));
+        tabs.Children.Add(Tab("发音原理", principles, () => { if (!principles) { Stop(); principles = true; pairs = false; quizState.ResetToCompare(0); reviewing = false; retry.Clear(); Reload(); } }));
         if (principles) { title.Text = "发音原理"; BuildMap(); return; }
         title.Text = pairs ? "易混音辨析" : "自然语流";
         if (pairs) BuildPairs(); else LoadFlow();
@@ -225,6 +225,7 @@ internal sealed partial class PronunciationLab : UserControl
         var wasRecording = player.Recording;
         meter.Stop();
         trackClock.Stop();
+        quizState.InvalidateSession();
         operation?.Cancel();
         operation = null;
         clock.Stop();

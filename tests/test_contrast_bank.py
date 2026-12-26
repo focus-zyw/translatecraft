@@ -13,10 +13,15 @@ class ContrastBankTests(unittest.TestCase):
     def test_production_bank_passes_full_cmu_validation(self):
         errors, stats = validate_bank(self.aliases, self.bank, check_cmu=True)
         self.assertEqual(errors, [])
-        self.assertGreaterEqual(stats["groups"], 8)
-        self.assertGreaterEqual(stats["verified_pairs"], 32)
+        self.assertGreaterEqual(stats["groups"], 12)
+        self.assertGreaterEqual(stats["verified_pairs"], 48)
         self.assertEqual(stats["draft_pairs"], 0)
         self.assertEqual(len(self.aliases["phonemes"]), 47)
+        by_id = {g["id"]: g for g in self.bank["groups"]}
+        for gid in ("cons-theta-f", "cons-eth-d", "cons-v-f", "cons-n-l"):
+            self.assertIn(gid, by_id)
+            self.assertGreaterEqual(len(by_id[gid]["pairs"]), 4)
+            self.assertGreaterEqual(sum(len(p.get("frames") or []) for p in by_id[gid]["pairs"]), 4)
 
     def test_all_32_legacy_keys_preserved(self):
         legacy = {

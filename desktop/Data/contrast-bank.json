@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "contentVersion": "1.0.0",
+  "contentVersion": "1.1.0",
   "sourceMeta": {
-    "lexicon": "CMUdict 1.1.3 (BSD-2-Clause) + ECDICT (MIT) + TranslateCraft P4.1-A core migration",
+    "lexicon": "CMUdict 1.1.3 (BSD-2-Clause) + ECDICT (MIT) + TranslateCraft P4.1-B curated bank",
     "license": "MIT / BSD-2-Clause compatible local dataset",
-    "notes": "Original 8 groups (32 minimal pairs) migrated from LabPairs.cs and verified against offline CMUdict."
+    "notes": "12 verified groups (56 pairs) including original 8 groups + 4 priority consonant groups (/θ-f/, /ð-d/, /v-f/, /n-l/) and dual-option valid sentence frames."
   },
   "groups": [
     {
@@ -32,7 +32,14 @@
             { "text": "ship", "ipa": "ʃɪp", "meaningZh": "船", "phones": ["ʃ", "ɪ", "p"], "cmu": "SH IH1 P", "stress": [1] },
             { "text": "sheep", "ipa": "ʃiːp", "meaningZh": "绵羊", "phones": ["ʃ", "iː", "p"], "cmu": "SH IY1 P", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-ship-sheep-1",
+              "sentence": "I saw a ___ near the river.",
+              "meaningZh": ["我在河边看到了一艘船。", "我在河边看到了一只绵羊。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -80,7 +87,14 @@
             { "text": "fill", "ipa": "fɪl", "meaningZh": "填满", "phones": ["f", "ɪ", "l"], "cmu": "F IH1 L", "stress": [1] },
             { "text": "feel", "ipa": "fiːl", "meaningZh": "感觉", "phones": ["f", "iː", "l"], "cmu": "F IY1 L", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-fill-feel-1",
+              "sentence": "You can ___ the difference right away.",
+              "meaningZh": ["你可以立刻填补这个差距。", "你可以立刻感受到这个差别。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -128,7 +142,14 @@
             { "text": "pen", "ipa": "pɛn", "meaningZh": "笔", "phones": ["p", "ɛ", "n"], "cmu": "P EH1 N", "stress": [1] },
             { "text": "pan", "ipa": "pæn", "meaningZh": "平底锅", "phones": ["p", "æ", "n"], "cmu": "P AE1 N", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-pen-pan-1",
+              "sentence": "Please leave the ___ on the counter.",
+              "meaningZh": ["请把笔放在台面上。", "请把平底锅放在台面上。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -144,7 +165,14 @@
             { "text": "men", "ipa": "mɛn", "meaningZh": "男人们", "phones": ["m", "ɛ", "n"], "cmu": "M EH1 N", "stress": [1] },
             { "text": "man", "ipa": "mæn", "meaningZh": "男人", "phones": ["m", "æ", "n"], "cmu": "M AE1 N", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-men-man-1",
+              "sentence": "We spoke with the ___ at the gate.",
+              "meaningZh": ["我们和大门口的几位男士谈了话。", "我们和大门口的那位男士谈了话。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -208,7 +236,14 @@
             { "text": "pull", "ipa": "pʊl", "meaningZh": "拉", "phones": ["p", "ʊ", "l"], "cmu": "P UH1 L", "stress": [1] },
             { "text": "pool", "ipa": "puːl", "meaningZh": "水池", "phones": ["p", "uː", "l"], "cmu": "P UW1 L", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-pull-pool-1",
+              "sentence": "They noticed a strong ___ in the current.",
+              "meaningZh": ["他们感到水流里有很强的拉力。", "他们注意到水流中有一处深潭。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -272,7 +307,14 @@
             { "text": "sink", "ipa": "sɪŋk", "meaningZh": "下沉", "phones": ["s", "ɪ", "ŋ", "k"], "cmu": "S IH1 NG K", "stress": [1] },
             { "text": "think", "ipa": "θɪŋk", "meaningZh": "思考", "phones": ["θ", "ɪ", "ŋ", "k"], "cmu": "TH IH1 NG K", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-sink-think-1",
+              "sentence": "Wait a moment before you ___.",
+              "meaningZh": ["在下沉之前稍等一下。", "在思考之前稍等一下。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -320,7 +362,14 @@
             { "text": "mouse", "ipa": "maʊs", "meaningZh": "老鼠", "phones": ["m", "aʊ", "s"], "cmu": "M AW1 S", "stress": [1] },
             { "text": "mouth", "ipa": "maʊθ", "meaningZh": "嘴", "phones": ["m", "aʊ", "θ"], "cmu": "M AW1 TH", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-mouse-mouth-1",
+              "sentence": "The artist sketched a small ___.",
+              "meaningZh": ["画家勾勒了一只小老鼠。", "画家勾勒了一张小嘴。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -352,7 +401,14 @@
             { "text": "light", "ipa": "laɪt", "meaningZh": "光", "phones": ["l", "aɪ", "t"], "cmu": "L AY1 T", "stress": [1] },
             { "text": "right", "ipa": "ɹaɪt", "meaningZh": "右边", "phones": ["ɹ", "aɪ", "t"], "cmu": "R AY1 T", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-light-right-1",
+              "sentence": "Turn slightly toward the ___.",
+              "meaningZh": ["微微转向光线那边。", "微微转向右边。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -368,7 +424,14 @@
             { "text": "lock", "ipa": "lɑk", "meaningZh": "锁", "phones": ["l", "ɑ", "k"], "cmu": "L AA1 K", "stress": [1] },
             { "text": "rock", "ipa": "ɹɑk", "meaningZh": "岩石", "phones": ["ɹ", "ɑ", "k"], "cmu": "R AA1 K", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-lock-rock-1",
+              "sentence": "She found a heavy ___ near the door.",
+              "meaningZh": ["她在门附近找到了一把沉重的锁。", "她在门附近发现了一块沉重的石头。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -401,7 +464,14 @@
             { "text": "glass", "ipa": "ɡlæs", "meaningZh": "玻璃", "phones": ["ɡ", "l", "æ", "s"], "cmu": "G L AE1 S", "stress": [1] },
             { "text": "grass", "ipa": "ɡɹæs", "meaningZh": "草", "phones": ["ɡ", "ɹ", "æ", "s"], "cmu": "G R AE1 S", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-glass-grass-1",
+              "sentence": "Be careful not to step on the ___.",
+              "meaningZh": ["小心别踩到玻璃上。", "小心别踩到草地上。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -433,7 +503,14 @@
             { "text": "vine", "ipa": "vaɪn", "meaningZh": "藤", "phones": ["v", "aɪ", "n"], "cmu": "V AY1 N", "stress": [1] },
             { "text": "wine", "ipa": "waɪn", "meaningZh": "葡萄酒", "phones": ["w", "aɪ", "n"], "cmu": "W AY1 N", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-vine-wine-1",
+              "sentence": "The grower inspected the ___ carefully.",
+              "meaningZh": ["种植者仔细检查了葡萄藤。", "种植者仔细检查了葡萄酒。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -546,7 +623,14 @@
             { "text": "win", "ipa": "wɪn", "meaningZh": "赢", "phones": ["w", "ɪ", "n"], "cmu": "W IH1 N", "stress": [1] },
             { "text": "wing", "ipa": "wɪŋ", "meaningZh": "翅膀", "phones": ["w", "ɪ", "ŋ"], "cmu": "W IH1 NG", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-win-wing-1",
+              "sentence": "The team celebrated the ___ on stage.",
+              "meaningZh": ["团队在台上庆祝了这场胜利。", "团队在台上展示了这片机翼。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -562,7 +646,14 @@
             { "text": "ran", "ipa": "ɹæn", "meaningZh": "跑过", "phones": ["ɹ", "æ", "n"], "cmu": "R AE1 N", "stress": [1] },
             { "text": "rang", "ipa": "ɹæŋ", "meaningZh": "响过", "phones": ["ɹ", "æ", "ŋ"], "cmu": "R AE1 NG", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-ran-rang-1",
+              "sentence": "The alarm ___ right after noon.",
+              "meaningZh": ["警报系统在中午过后就开始运行了。", "警报在中午过后响了起来。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -594,7 +685,14 @@
             { "text": "ship", "ipa": "ʃɪp", "meaningZh": "船", "phones": ["ʃ", "ɪ", "p"], "cmu": "SH IH1 P", "stress": [1] },
             { "text": "chip", "ipa": "tʃɪp", "meaningZh": "芯片", "phones": ["tʃ", "ɪ", "p"], "cmu": "CH IH1 P", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-ship-chip-1",
+              "sentence": "The engineer tested the new ___.",
+              "meaningZh": ["工程师测试了这艘新船。", "工程师测试了这枚新芯片。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -626,7 +724,14 @@
             { "text": "share", "ipa": "ʃɛɹ", "meaningZh": "分享", "phones": ["ʃ", "ɛ", "ɹ"], "cmu": "SH EH1 R", "stress": [1] },
             { "text": "chair", "ipa": "tʃɛɹ", "meaningZh": "椅子", "phones": ["tʃ", "ɛ", "ɹ"], "cmu": "CH EH1 R", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-share-chair-1",
+              "sentence": "Everyone wanted a larger ___.",
+              "meaningZh": ["每个人都想要更大的份额。", "每个人都想要一把更大的椅子。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
@@ -642,8 +747,553 @@
             { "text": "wash", "ipa": "wɑʃ", "meaningZh": "洗", "phones": ["w", "ɑ", "ʃ"], "cmu": "W AA1 SH", "stress": [1] },
             { "text": "watch", "ipa": "wɑtʃ", "meaningZh": "手表", "phones": ["w", "ɑ", "tʃ"], "cmu": "W AA1 CH", "stress": [1] }
           ],
-          "frames": [],
+          "frames": [
+            {
+              "id": "frame-wash-watch-1",
+              "sentence": "Please ___ the screen carefully.",
+              "meaningZh": ["请仔细擦洗屏幕。", "请仔细观察屏幕。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
           "source": "legacy-core-v1; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-theta-f",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "齿间擦音 /θ/ 与唇齿擦音 /f/",
+      "displayOrder": 9,
+      "contrast": ["theta", "f"],
+      "labels": ["θ", "f"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "舌尖轻靠上齿边缘送气，下唇放松，不要用上齿咬住下唇。",
+        "上齿轻触下唇内侧送气，舌尖保持在口腔内，不伸到齿间。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-three-free",
+          "type": "minimal",
+          "position": "cluster",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "three", "ipa": "θɹiː", "meaningZh": "三", "phones": ["θ", "ɹ", "iː"], "cmu": "TH R IY1", "stress": [1] },
+            { "text": "free", "ipa": "fɹiː", "meaningZh": "免费的", "phones": ["f", "ɹ", "iː"], "cmu": "F R IY1", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-three-free-1",
+              "sentence": "We still have ___ tickets for tonight.",
+              "meaningZh": ["今晚我们还剩三张票。", "今晚我们还有免费票。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-thought-fought",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "thought", "ipa": "θɔːt", "meaningZh": "思考过", "phones": ["θ", "ɔː", "t"], "cmu": "TH AO1 T", "stress": [1] },
+            { "text": "fought", "ipa": "fɔːt", "meaningZh": "抗争过", "phones": ["f", "ɔː", "t"], "cmu": "F AO1 T", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-thought-fought-1",
+              "sentence": "They ___ over the proposal all afternoon.",
+              "meaningZh": ["他们整个下午都在斟酌这份提案。", "他们整个下午都在为这份提案争执。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-thrill-frill",
+          "type": "minimal",
+          "position": "cluster",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "thrill", "ipa": "θɹɪl", "meaningZh": "刺激感", "phones": ["θ", "ɹ", "ɪ", "l"], "cmu": "TH R IH1 L", "stress": [1] },
+            { "text": "frill", "ipa": "fɹɪl", "meaningZh": "装饰边", "phones": ["f", "ɹ", "ɪ", "l"], "cmu": "F R IH1 L", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-thrill-frill-1",
+              "sentence": "The designer added an extra ___ at the end.",
+              "meaningZh": ["设计师在结尾增添了一份额外的刺激感。", "设计师在结尾增添了一处额外的装饰边。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-wreath-reef",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "wreath", "ipa": "ɹiːθ", "meaningZh": "花环", "phones": ["ɹ", "iː", "θ"], "cmu": "R IY1 TH", "stress": [1] },
+            { "text": "reef", "ipa": "ɹiːf", "meaningZh": "暗礁", "phones": ["ɹ", "iː", "f"], "cmu": "R IY1 F", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-wreath-reef-1",
+              "sentence": "The diver spotted a ___ near the rocks.",
+              "meaningZh": ["潜水员在岩石附近看到了一个花环。", "潜水员在岩石附近发现了一片暗礁。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-thin-fin",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "thin", "ipa": "θɪn", "meaningZh": "薄的", "phones": ["θ", "ɪ", "n"], "cmu": "TH IH1 N", "stress": [1] },
+            { "text": "fin", "ipa": "fɪn", "meaningZh": "鱼鳍", "phones": ["f", "ɪ", "n"], "cmu": "F IH1 N", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-death-deaf",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "death", "ipa": "dɛθ", "meaningZh": "死亡", "phones": ["d", "ɛ", "θ"], "cmu": "D EH1 TH", "stress": [1] },
+            { "text": "deaf", "ipa": "dɛf", "meaningZh": "失聪的", "phones": ["d", "ɛ", "f"], "cmu": "D EH1 F", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-eth-d",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "浊齿间擦音 /ð/ 与浊齿龈塞音 /d/",
+      "displayOrder": 10,
+      "contrast": ["eth", "d"],
+      "labels": ["ð", "d"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "舌尖轻靠上齿边缘，保持连续的带声摩擦，不要完全堵住气流。",
+        "舌尖紧贴上齿龈短暂闭塞后再释放，听起来有清晰的爆发感。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-breathe-breed",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "breathe", "ipa": "bɹiːð", "meaningZh": "呼吸", "phones": ["b", "ɹ", "iː", "ð"], "cmu": "B R IY1 DH", "stress": [1] },
+            { "text": "breed", "ipa": "bɹiːd", "meaningZh": "繁殖", "phones": ["b", "ɹ", "iː", "d"], "cmu": "B R IY1 D", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-breathe-breed-1",
+              "sentence": "These rare turtles can ___ in shallow water.",
+              "meaningZh": ["这些稀有海龟能在浅水中呼吸。", "这些稀有海龟能在浅水中繁殖。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-worthy-wordy",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "worthy", "ipa": "ˈwɝðiː", "meaningZh": "值得的", "phones": ["w", "ɝ", "ð", "iː"], "cmu": "W ER1 DH IY0", "stress": [1, 0] },
+            { "text": "wordy", "ipa": "ˈwɝdiː", "meaningZh": "冗长的", "phones": ["w", "ɝ", "d", "iː"], "cmu": "W ER1 D IY0", "stress": [1, 0] }
+          ],
+          "frames": [
+            {
+              "id": "frame-worthy-wordy-1",
+              "sentence": "The final draft looks quite ___.",
+              "meaningZh": ["定稿看起来相当值得肯定。", "定稿看起来相当冗长。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-lather-ladder",
+          "type": "minimal",
+          "position": "medial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "localeNoteZh": "美式语流中 ladder 的 /d/ 可能闪化为 [ɾ]，仍与持续摩擦音 /ð/ 明显区分。",
+          "words": [
+            { "text": "lather", "ipa": "ˈlæðɚ", "meaningZh": "泡沫", "phones": ["l", "æ", "ð", "ɚ"], "cmu": "L AE1 DH ER0", "stress": [1, 0] },
+            { "text": "ladder", "ipa": "ˈlædɚ", "meaningZh": "梯子", "phones": ["l", "æ", "d", "ɚ"], "cmu": "L AE1 D ER0", "stress": [1, 0] }
+          ],
+          "frames": [
+            {
+              "id": "frame-lather-ladder-1",
+              "sentence": "Watch out for the ___ near the sink.",
+              "meaningZh": ["当心水槽旁边的泡沫。", "当心水槽旁边的梯子。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-loathe-load",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "loathe", "ipa": "loʊð", "meaningZh": "厌恶", "phones": ["l", "oʊ", "ð"], "cmu": "L OW1 DH", "stress": [1] },
+            { "text": "load", "ipa": "loʊd", "meaningZh": "加载", "phones": ["l", "oʊ", "d"], "cmu": "L OW1 D", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-loathe-load-1",
+              "sentence": "Many engineers ___ legacy scripts on Mondays.",
+              "meaningZh": ["许多工程师周一都很讨厌旧脚本。", "许多工程师周一都会加载旧脚本。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-they-day",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "they", "ipa": "ðeɪ", "meaningZh": "他们", "phones": ["ð", "eɪ"], "cmu": "DH EY1", "stress": [1] },
+            { "text": "day", "ipa": "deɪ", "meaningZh": "一天", "phones": ["d", "eɪ"], "cmu": "D EY1", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-then-den",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "then", "ipa": "ðɛn", "meaningZh": "那时", "phones": ["ð", "ɛ", "n"], "cmu": "DH EH1 N", "stress": [1] },
+            { "text": "den", "ipa": "dɛn", "meaningZh": "兽穴", "phones": ["d", "ɛ", "n"], "cmu": "D EH1 N", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-v-f",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "浊唇齿擦音 /v/ 与清唇齿擦音 /f/",
+      "displayOrder": 11,
+      "contrast": ["v", "f"],
+      "labels": ["v", "f"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "上齿轻触下唇并保持声带振动；位于词尾时，前面元音往往相对舒展。",
+        "口型与 /v/ 相同，但声带完全不振动，气流更干脆，位于词尾时前元音偏短。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-van-fan",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "van", "ipa": "væn", "meaningZh": "厢式货车", "phones": ["v", "æ", "n"], "cmu": "V AE1 N", "stress": [1] },
+            { "text": "fan", "ipa": "fæn", "meaningZh": "风扇", "phones": ["f", "æ", "n"], "cmu": "F AE1 N", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-van-fan-1",
+              "sentence": "Please check the ___ in the garage.",
+              "meaningZh": ["请检查车库里的货车。", "请检查车库里的风扇。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-vine-fine",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "vine", "ipa": "vaɪn", "meaningZh": "藤蔓", "phones": ["v", "aɪ", "n"], "cmu": "V AY1 N", "stress": [1] },
+            { "text": "fine", "ipa": "faɪn", "meaningZh": "罚款", "phones": ["f", "aɪ", "n"], "cmu": "F AY1 N", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-vine-fine-1",
+              "sentence": "They noticed the ___ right after the storm.",
+              "meaningZh": ["暴风雨后他们立刻注意到了那根藤蔓。", "暴风雨后他们立刻注意到了那张罚单。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-vast-fast",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "localeNoteZh": "英式南音中二者元音均为 /ɑː/，/v/ 与 /f/ 依然构成最小对立。",
+          "words": [
+            { "text": "vast", "ipa": "væst", "meaningZh": "庞大的", "phones": ["v", "æ", "s", "t"], "cmu": "V AE1 S T", "stress": [1] },
+            { "text": "fast", "ipa": "fæst", "meaningZh": "快速的", "phones": ["f", "æ", "s", "t"], "cmu": "F AE1 S T", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-vast-fast-1",
+              "sentence": "The company runs a ___ delivery network.",
+              "meaningZh": ["这家公司运营着庞大的配送网络。", "这家公司运营着快速的配送网络。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-veal-feel",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "veal", "ipa": "viːl", "meaningZh": "小牛肉", "phones": ["v", "iː", "l"], "cmu": "V IY1 L", "stress": [1] },
+            { "text": "feel", "ipa": "fiːl", "meaningZh": "手感", "phones": ["f", "iː", "l"], "cmu": "F IY1 L", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-veal-feel-1",
+              "sentence": "The chef praised the ___ right away.",
+              "meaningZh": ["主厨立刻夸赞了这份小牛肉。", "主厨立刻夸赞了这种手感。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-save-safe",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "save", "ipa": "seɪv", "meaningZh": "保存", "phones": ["s", "eɪ", "v"], "cmu": "S EY1 V", "stress": [1] },
+            { "text": "safe", "ipa": "seɪf", "meaningZh": "安全的", "phones": ["s", "eɪ", "f"], "cmu": "S EY1 F", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-leave-leaf",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "leave", "ipa": "liːv", "meaningZh": "离开", "phones": ["l", "iː", "v"], "cmu": "L IY1 V", "stress": [1] },
+            { "text": "leaf", "ipa": "liːf", "meaningZh": "树叶", "phones": ["l", "iː", "f"], "cmu": "L IY1 F", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        }
+      ]
+    },
+    {
+      "id": "cons-n-l",
+      "category": "consonant",
+      "subcategory": "minimal-pair",
+      "titleZh": "鼻音 /n/ 与边近音 /l/",
+      "displayOrder": 12,
+      "contrast": ["n", "l"],
+      "labels": ["n", "l"],
+      "locales": ["en-US", "en-GB"],
+      "tipsZh": [
+        "舌尖抵住上齿龈，软腭下降让气流从鼻腔流出，捏住鼻子会明显受阻。",
+        "舌尖抵住上齿龈，保持软腭抬起，让气流从舌头两侧经口腔流出，不走鼻腔。"
+      ],
+      "pairs": [
+        {
+          "id": "pair-night-light",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "night", "ipa": "naɪt", "meaningZh": "夜晚", "phones": ["n", "aɪ", "t"], "cmu": "N AY1 T", "stress": [1] },
+            { "text": "light", "ipa": "laɪt", "meaningZh": "光线", "phones": ["l", "aɪ", "t"], "cmu": "L AY1 T", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-night-light-1",
+              "sentence": "The painting captures the ___ over the valley.",
+              "meaningZh": ["这幅画捕捉了山谷上的夜色。", "这幅画捕捉了山谷上的光线。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-need-lead",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "need", "ipa": "niːd", "meaningZh": "需要", "phones": ["n", "iː", "d"], "cmu": "N IY1 D", "stress": [1] },
+            { "text": "lead", "ipa": "liːd", "meaningZh": "带领（动词）", "phones": ["l", "iː", "d"], "cmu": "L IY1 D", "stress": [1], "senseNoteZh": "此处为动词“带领”/liːd/，非名词“铅”/lɛd/。" }
+          ],
+          "frames": [
+            {
+              "id": "frame-need-lead-1",
+              "sentence": "She will ___ the new team next week.",
+              "meaningZh": ["她下周会需要这个新团队。", "她下周将带领这个新团队。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-no-low",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "no", "ipa": "noʊ", "meaningZh": "无", "phones": ["n", "oʊ"], "cmu": "N OW1", "stress": [1] },
+            { "text": "low", "ipa": "loʊ", "meaningZh": "低的", "phones": ["l", "oʊ"], "cmu": "L OW1", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-no-low-1",
+              "sentence": "The dashboard showed ___ pressure.",
+              "meaningZh": ["仪表盘显示无压力。", "仪表盘显示低压力。"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-knock-lock",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "knock", "ipa": "nɑk", "meaningZh": "敲门声", "phones": ["n", "ɑ", "k"], "cmu": "N AA1 K", "stress": [1] },
+            { "text": "lock", "ipa": "lɑk", "meaningZh": "锁门声", "phones": ["l", "ɑ", "k"], "cmu": "L AA1 K", "stress": [1] }
+          ],
+          "frames": [
+            {
+              "id": "frame-knock-lock-1",
+              "sentence": "Did you hear that ___ at the door?",
+              "meaningZh": ["你听到门那边的敲门声了吗？", "你听到门那边的锁门声了吗？"],
+              "locales": ["en-US", "en-GB"]
+            }
+          ],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-nine-line",
+          "type": "minimal",
+          "position": "initial",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "nine", "ipa": "naɪn", "meaningZh": "九", "phones": ["n", "aɪ", "n"], "cmu": "N AY1 N", "stress": [1] },
+            { "text": "line", "ipa": "laɪn", "meaningZh": "线路", "phones": ["l", "aɪ", "n"], "cmu": "L AY1 N", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "curated-p41b; CMUdict 1.1.3",
+          "status": "verified",
+          "audioVerified": true
+        },
+        {
+          "id": "pair-ten-tell",
+          "type": "minimal",
+          "position": "final",
+          "locales": ["en-US", "en-GB"],
+          "disabledLocales": [],
+          "words": [
+            { "text": "ten", "ipa": "tɛn", "meaningZh": "十", "phones": ["t", "ɛ", "n"], "cmu": "T EH1 N", "stress": [1] },
+            { "text": "tell", "ipa": "tɛl", "meaningZh": "告诉", "phones": ["t", "ɛ", "l"], "cmu": "T EH1 L", "stress": [1] }
+          ],
+          "frames": [],
+          "source": "curated-p41b; CMUdict 1.1.3",
           "status": "verified",
           "audioVerified": true
         }

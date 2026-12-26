@@ -179,7 +179,45 @@ internal sealed partial class PronunciationLab
             throw new Exception("Keyboard grading failed");
         Shortcut(System.Windows.Input.Key.Enter);
         if (quiz || reviewing) throw new Exception("Review did not end");
-        if (bank.Groups.Count < 8 || bank.VerifiedPairCount < 32) throw new Exception("Incomplete contrast bank");
+        // Batch B verification: >= 12 groups, >= 48 pairs, ABX + Sentence-in-Context + cross-mode mistake review
+        if (bank.Groups.Count < 12 || bank.VerifiedPairCount < 48) throw new Exception("Incomplete Batch B contrast bank");
+        foreach (var gid in new[] { "cons-theta-f", "cons-eth-d", "cons-v-f", "cons-n-l" })
+            if (bank.FindGroup(gid)?.Pairs.Any(p => (p.Frames?.Length ?? 0) > 0) != true)
+                throw new Exception("Missing Batch B group/frames: " + gid);
+
+        // ABX mode flow + screenshot + mistake review
+        SelectPairById("cons-theta-f", "pair-three-free");
+        SwitchPairMode(PairMode.Abx); await Idle();
+        if (!heard || quizState.Mode != PairMode.Abx || quizState.AudioBasis != "same-tts-basic")
+            throw new Exception("ABX mode failed: " + note.Text);
+        snapshot("lab-abx");
+        Pick(1 - answer); // intentional mistake in ABX
+        var abxMistake = new MistakeItem("cons-theta-f", "pair-three-free", "abx");
+        if (!Mistakes().Contains(abxMistake)) throw new Exception("Missing ABX mistake");
+        ReviewPairs([abxMistake]); await Idle();
+        if (!heard || !reviewing || quizState.Mode != PairMode.Abx) throw new Exception("ABX mistake review failed");
+        Pick(answer);
+        if (Mistakes().Contains(abxMistake)) throw new Exception("ABX mistake did not clear");
+        Shortcut(System.Windows.Input.Key.Enter);
+
+        // Sentence-in-context mode flow + cloze screenshot + revealed screenshot
+        SelectPairById("cons-n-l", "pair-need-lead");
+        SwitchPairMode(PairMode.Context); await Idle();
+        if (!heard || quizState.Mode != PairMode.Context || quizState.FrameId != "frame-need-lead-1")
+            throw new Exception("Context mode failed: " + note.Text);
+        snapshot("lab-context");
+        Pick(answer);
+        if (!answered) throw new Exception("Context grading failed");
+        snapshot("lab-context-revealed");
+        SwitchPairMode(PairMode.Compare);
+
+        // Verify disk persistence of multi-mode history
+        var reloadedHist = new LabHistory(HistoryPath);
+        if (reloadedHist.Error != null
+            || !reloadedHist.Items.Any(i => i.EffectiveMode == "abx" && i.AudioBasis == "same-tts-basic")
+            || !reloadedHist.Items.Any(i => i.EffectiveMode == "context" && i.FrameId == "frame-need-lead-1"))
+            throw new Exception("Multi-mode history persistence failed");
+
         foreach (var item in bank.Groups)
             foreach (var p in item.Pairs)
                 if (p.Words.Length != 2 || p.Words.Any(w => string.IsNullOrWhiteSpace(w.Text) || string.IsNullOrWhiteSpace(w.Ipa) || string.IsNullOrWhiteSpace(w.MeaningZh)))
