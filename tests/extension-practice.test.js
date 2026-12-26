@@ -5,12 +5,12 @@ const fs = require("node:fs");
 const source = fs.readFileSync(require.resolve("../extension/content.js"), "utf8");
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function fixture() {
+async function fixture({ exchange, materialKey } = {}) {
   const elements = [], writes = [], plays = [];
   function createElement() {
     const el = {
       isConnected: true, attachShadow: createElement, append() {}, add() {},
-      setAttribute() {}, addEventListener() {},
+      setAttribute(name, value) { this[name] = value; }, addEventListener() {},
     };
     elements.push(el);
     return el;
@@ -24,27 +24,30 @@ async function fixture() {
     reader: {
       stop() {},
       play(sides, rate, report, rounds, gap, start, checkpoint) {
-        plays.push({ start, checkpoint });
+        plays.push({ start, checkpoint, report });
         checkpoint(start);
       },
     },
-    async safeSendMessage({ type, body }) {
-      if (type === "TC_PRACTICE_KEY") return "a".repeat(64);
+    async send({ type, body }) {
+      if (type === "TC_PRACTICE_KEY") return materialKey ? materialKey() : "a".repeat(64);
       if (type !== "TC_PRACTICE") return null;
+      if (body.progress) writes.push(body);
+      if (exchange) return exchange(body, data);
       if (!body.progress) return data;
-      writes.push(body);
       if (body.progress.done === 0) return { prefs: {}, session: "new" };
       return { conflict: true };
     },
   };
-  vm.runInNewContext(source.slice(source.indexOf("  const rates = ["), source.indexOf("  function safeSendMessage")) +
+  context.chrome = { runtime: { sendMessage: context.send } };
+  vm.runInNewContext(source.slice(source.indexOf("  const rates = ["), source.indexOf("  const MAX_CONCURRENT_PORTS")) +
     '\naddReader(rec, "你好");', context);
   const click = label => elements.find(el => el.textContent === label).onclick({
     isTrusted: true, preventDefault() {}, stopPropagation() {},
   });
   click("跟读");
   await tick();
-  return { data, click, plays, writes };
+  const labeled = label => elements.find(el => el["aria-label"] === label);
+  return { data, click, plays, writes, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
 }
 
 test("extension rechecks saved progress before resuming", async () => {
@@ -85,4 +88,45 @@ test("stop cancels an extension resume awaiting the local service", async () => 
   await tick();
   assert.equal(plays.length, 0);
   assert.equal(writes.length, 0);
+});
+
+for (const committed of [false, true]) {
+  test(`extension reconciles a dropped final response (committed=${committed}) without replay`, async () => {
+    let disconnect;
+    const { click, plays, status, note, writes } = await fixture({
+      exchange(body, data) {
+        if (!body.progress) return data;
+        if (committed) data.progress = body.progress;
+        return new Promise((_, reject) => { disconnect = reject; });
+      },
+    });
+    click("继续训练");
+    await tick();
+    plays[0].checkpoint(2);
+    plays[0].report("训练完成 · 共 1 轮", undefined, true);
+    await tick();
+    assert.doesNotMatch(status.textContent, /训练完成/);
+    disconnect(new Error("disconnected"));
+    await tick();
+    assert.equal(writes.length, 1);
+    assert.match(status.textContent, committed ? /训练完成/ : /未确认/);
+    assert.match(note.textContent, committed ? /已完成/ : /1\/2/);
+  });
+}
+
+test("another session's completion cannot acknowledge a lost extension save", async () => {
+  const { click, plays, status, writes } = await fixture({
+    exchange(body, data) {
+      if (!body.progress) return data;
+      data.session = "replacement";
+      data.progress = body.progress;
+      throw new Error("channel closed");
+    },
+  });
+  click("继续训练");
+  await tick();
+  plays[0].checkpoint(2);
+  await plays[0].report("训练完成", undefined, true);
+  assert.match(status.textContent, /未确认/);
+  assert.equal(writes.length, 1);
 });

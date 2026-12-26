@@ -424,7 +424,7 @@
           checkpoint?.(side);
           if (side === tracks.length * rounds) {
             active = null;
-            report(tracks[0].name ? `训练完成 · 共 ${rounds} 轮` : "朗读完成");
+            report(tracks[0].name ? `训练完成 · 共 ${rounds} 轮` : "朗读完成", undefined, true);
             return;
           }
           const track = tracks[side % tracks.length];
@@ -507,7 +507,8 @@
         if (run) run.blocked = true;
         note.textContent = saved?.conflict ? "其他窗口已更新进度，本次训练不再保存" : "未连接训练库，本次更改未保存";
       } else if (run) {
-        run.session = saved.session;
+        if (!body.progress.done) run.session = saved.session;
+        run.acknowledged = saved;
       }
     });
   }
@@ -573,7 +574,9 @@
     const status = document.createElement("output");
     status.setAttribute("aria-label", "朗读状态");
     let panel, pause, skip, observer;
+    let reportVersion = 0;
     const report = (message, phase) => {
+      ++reportVersion;
       status.textContent = message;
       if (pause) {
         pause.hidden = skip.hidden = phase !== "gap" && phase !== "paused";
@@ -687,9 +690,24 @@
         const selected = order.value;
         const run = { session: start ? session : undefined };
         resume.hidden = true;
-        reader.play(sides, speechRate, (message, phase) => {
-          report(message, phase);
-          if (!phase) rec.refreshPractice();
+        reader.play(sides, speechRate, async (message, phase, finished) => {
+          if (!finished) {
+            report(message, phase);
+            if (!phase) rec.refreshPractice();
+            return;
+          }
+          report("播放结束 · 正在确认训练进度");
+          const version = reportVersion;
+          await practiceWrites;
+          if (version !== reportVersion || !host.isConnected) return;
+          // A lost acknowledgement is ambiguous. Read once without replaying the write.
+          const refreshed = await rec.refreshPractice();
+          if (version !== reportVersion || !host.isConnected) return;
+          const saved = refreshed?.data || run.acknowledged;
+          const confirmed = saved && run.session !== undefined && saved.session === run.session &&
+            saved.progress?.order === selected && saved.progress.rounds === count &&
+            saved.progress.done === sides.length * count;
+          report(confirmed ? message : "播放结束 · 训练进度未确认，请核对续练位置");
         }, count, rest, start, done => {
           if (run.blocked || (start && done === start)) return;
           note.textContent = `已练 ${done}/${sides.length * count} 项`;
@@ -703,7 +721,7 @@
         const intent = readerAction;
         const previous = { offset, session, order: order.value, rounds: rounds.value };
         const checked = await rec.refreshPractice();
-        if (intent !== readerAction || checked !== revision || !offset || panel.hidden || observer || !host.isConnected) return;
+        if (intent !== readerAction || checked?.version !== revision || !offset || panel.hidden || observer || !host.isConnected) return;
         if (previous.session !== session || previous.offset !== offset ||
             previous.order !== order.value || previous.rounds !== rounds.value) {
           note.textContent += " · 进度已更新，请确认后继续";
@@ -738,7 +756,7 @@
         offset = done < total ? done : 0;
         resume.hidden = !offset;
         note.textContent = done ? (done === total ? "上次训练已完成" : `已练 ${done}/${total} 项`) : "";
-        return version;
+        return { version, data };
       };
     }
     root.append(status);
