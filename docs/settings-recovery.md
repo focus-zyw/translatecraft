@@ -1,0 +1,67 @@
+# 设置保存与桌面回归检查点
+
+截至 `7b7f3e9`，`AppConfig.update_settings` 先替换配置文件，再调用
+`Fallback.save`。普通写入异常会触发回滚，但进程在两步之间退出会跳过回滚。
+已在 Linux 复现新模型配置与旧备用配置（本例为空）同时生效。尚未修复。
+
+## 在仓库根目录复现
+
+用 Python 运行以下脚本。只有子进程会强制退出。临时目录隔离配置和凭据路径，
+不需要真实密钥、DPAPI 或网络。当前预期输出为 `77 new True`。
+
+```python
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from translatecraft.config import AppConfig, Fallback
+
+child = """
+import os, sys
+from pathlib import Path
+from translatecraft.config import AppConfig, Fallback
+path = Path(sys.argv[1])
+Fallback.path = staticmethod(lambda _: path.with_suffix(".fake"))
+Fallback.save = lambda *_: os._exit(77)
+AppConfig(config_path=path).update_settings(
+    gear1_model="new", fallback=Fallback(model="fake"))
+"""
+with TemporaryDirectory() as tmp:
+    path = Path(tmp) / "config.json"
+    with patch.object(Fallback, "path", return_value=path.with_suffix(".fake")):
+        AppConfig(config_path=path).update_settings(gear1_model="old")
+        result = subprocess.run([sys.executable, "-c", child, str(path)], timeout=10)
+        cfg = AppConfig.load(path, db_path=False)
+        print(result.returncode, cfg.gear1_model, cfg.fallback == Fallback())
+```
+
+## 待验证方案
+
+先用独立进程测试每个写入边界和两个并发写入者。候选方案是沿用现有 DPAPI
+加密方式，在用户目录按随机版本号保存新密文，再原子替换含版本号的配置文件。
+读取旧格式时继续支持原路径。版本号只作标识，严格校验，不能接受任意路径。
+配置可能由多个 Windows 用户共享，评审前需确认用户隔离及旧版客户端兼容性。
+
+验收要求是重启后只能读到完整旧组合或完整新组合。保留旧密文直到确认没有
+读者引用它，缺失或无法解密时禁用备用调用并提示用户。不得写明文日志、恢复
+副本或密钥到配置文件，也不得自动重放请求。此方案尚未实施。
+
+## Windows 桌面验证（待执行）
+
+使用隔离测试账户、项目 Python 虚拟环境、.NET 10 SDK 和 WebView2 Runtime。
+先从托盘退出旧实例，在仓库根目录打开新的 PowerShell 会话，逐条执行，失败即停。
+
+```powershell
+dotnet build desktop -c Release
+dotnet build desktop -c Debug
+$env:TC_TEST_STUDY = "1"
+$env:TC_TEST_READER = "1"
+.\.venv\Scripts\python.exe -m tools.wpf_smoke
+```
+
+`desktop/Smoke.cs` 仅编入 Debug。核对移动同文选区或修改正文会取消旧分析，
+仅移动光标不会取消全文分析，切换译文版本后各自的编辑仍保留。
+检查 `build/wpf-smoke/` 截图及 WebView2 阅读窗口。使用模拟模型，
+不要运行会调用真实模型的 `tools.wpf_live`。这些检查不覆盖真实系统热键、
+麦克风或 DPAPI 故障恢复。
