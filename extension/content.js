@@ -548,6 +548,15 @@
       if (rec.speed) rec.speed.textContent = rate + "×";
     }
   }
+  function saveRate(rate, version, id, intent) {
+    // The serialized write must not retain the paragraph or its playback observer.
+    rateWrite = rateWrite.then(async () => {
+      const result = await safeSendMessage({ type: "TC_SPEECH_RATE", rate });
+      if (version !== rateRevision || intent !== readerAction || result?.rate === rate) return;
+      const status = state.elementsById.get(id)?.readerStatus;
+      if (status?.isConnected) status.textContent = "语速仅本页有效";
+    });
+  }
   async function refreshRate() {
     for (const rec of state.elementsById.values()) rec.refreshPractice?.();
     const version = ++rateRevision;
@@ -653,15 +662,13 @@
     button("读原文", () => reader.read(rec.text, zh ? "zh-CN" : "en-US", speechRate, report));
     button("读译文", () => reader.read(translation, zh ? "en-US" : "zh-CN", speechRate, report));
     button("停止", () => { reader.stop(); report(""); });
+    rec.readerStatus = status;
     rec.speed = button(speechRate + "×", () => {
       reader.stop();
       const rate = rates[(rates.indexOf(speechRate) + 1) % rates.length];
       const version = ++rateRevision;
       displayRate(rate);
-      rateWrite = rateWrite.then(async () => {
-        const result = await safeSendMessage({ type: "TC_SPEECH_RATE", rate });
-        if (version === rateRevision && result?.rate !== rate) report("语速仅本页有效");
-      });
+      saveRate(rate, version, rec.id, readerAction);
     });
     const toggle = button("跟读", () => {
       if (!panel) buildPractice();

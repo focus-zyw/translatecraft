@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const source = fs.readFileSync(require.resolve("../extension/content.js"), "utf8");
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function fixture({ exchange, materialKey } = {}) {
+async function fixture({ exchange, materialKey, saveRate } = {}) {
   const elements = [], writes = [], plays = [];
   function createElement() {
     const el = {
@@ -15,11 +15,17 @@ async function fixture({ exchange, materialKey } = {}) {
     elements.push(el);
     return el;
   }
-  const rec = { text: "Hello", el: { closest() {} }, wrap: { attachShadow() {}, appendChild() {} } };
+  const rec = { id: "0", text: "Hello", el: { closest() {} }, wrap: { attachShadow() {}, appendChild() {} } };
   const data = { session: "old", prefs: { order: "both", rounds: 1 },
     progress: { order: "both", rounds: 1, done: 1 } };
+  const observers = new Set();
   const context = {
-    rec, state: { elementsById: new Map() }, window: {
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe() { observers.add(this); }
+      disconnect() { observers.delete(this); }
+    },
+    rec, state: { elementsById: new Map([[rec.id, rec]]) }, window: {
       addEventListener(event, handler) { this[event] = handler; }, setInterval() {},
       speechSynthesis: { getVoices() {} }, SpeechSynthesisUtterance: class {},
     },
@@ -31,7 +37,8 @@ async function fixture({ exchange, materialKey } = {}) {
         checkpoint(start);
       },
     },
-    async send({ type, body }) {
+    async send({ type, body, rate }) {
+      if (type === "TC_SPEECH_RATE" && rate && saveRate) return saveRate();
       if (type === "TC_PRACTICE_KEY") return materialKey ? materialKey() : "a".repeat(64);
       if (type !== "TC_PRACTICE") return null;
       if (body.progress) writes.push(body);
@@ -51,7 +58,7 @@ async function fixture({ exchange, materialKey } = {}) {
   click("跟读");
   await tick();
   const labeled = label => elements.find(el => el["aria-label"] === label);
-  return { data, click, plays, writes, pagehide: context.window.pagehide, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
+  return { observers, data, click, plays, writes, pagehide: context.window.pagehide, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
 }
 
 test("extension rechecks saved progress before resuming", async () => {
@@ -204,3 +211,25 @@ test("navigation keeps already completed sides but ignores later playback callba
   await tick();
   assert.deepEqual(writes.map(w => w.progress.done), [0, 1]);
 });
+
+for (const action of ["play", "pagehide", "detach", "stop", "none"]) {
+  test("delayed rate failure respects reader ownership after " + action, async () => {
+    let finish;
+    const { click, plays, observers, status, pagehide } = await fixture({
+      saveRate: () => new Promise(resolve => { finish = resolve; }),
+    });
+    click("1×");
+    await tick();
+    if (action === "play") {
+      click("开始训练");
+      await plays[0].report("朗读中", "playing");
+    } else if (action === "pagehide") pagehide();
+    else if (action === "detach") status.isConnected = false;
+    else if (action === "stop") click("停止");
+    const prior = status.textContent;
+    finish(null);
+    await tick();
+    assert.equal(status.textContent, action === "none" ? "语速仅本页有效" : prior);
+    assert.equal(observers.size, action === "play" ? 1 : 0);
+  });
+}
