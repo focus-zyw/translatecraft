@@ -500,6 +500,11 @@
     practiceWrites = practiceWrites.then(async () => {
       if (run?.blocked) return;
       const body = await payload;
+      if (run && !body.key) {
+        run.blocked = true;
+        note.textContent = "训练记录暂不可用，请重新展开跟读面板";
+        return;
+      }
       if (run && body.progress.done) body.session = run.session;
       else if (run) body.stage = true;
       const saved = await safeSendMessage({ type: "TC_PRACTICE", body });
@@ -640,7 +645,7 @@
       if (!panel) buildPractice();
       panel.hidden = !panel.hidden;
       toggle.setAttribute("aria-expanded", String(!panel.hidden));
-      if (!panel.hidden) rec.refreshPractice();
+      if (!panel.hidden) rec.refreshPractice(true);
       if (panel.hidden && observer) reader.stop();
     });
     toggle.setAttribute("aria-expanded", "false");
@@ -653,7 +658,16 @@
       root.append(panel);
       const material = [zh ? "zh-CN" : "en-US", rec.text, translation]
         .map(value => value.trim().replace(/\r\n/g, "\n"));
-      const key = safeSendMessage({ type: "TC_PRACTICE_KEY", material });
+      let key;
+      // Only an explicit open or start may retry a disconnected key lookup.
+      function requestKey() {
+        key ??= safeSendMessage({ type: "TC_PRACTICE_KEY", material }).then(value => {
+          if (typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) return value;
+          key = null;
+          return null;
+        });
+        return key;
+      }
       const note = document.createElement("output");
       note.setAttribute("aria-label", "训练进度");
       let offset = 0, session;
@@ -687,6 +701,7 @@
         const count = Number(rounds.value);
         const rest = gap.value === "auto" ? "auto" : Number(gap.value);
         if (!Array.isArray(sides) || ![1,2,3,5].includes(count) || !["auto",0,2,4,6].includes(rest)) return;
+        const runKey = requestKey();
         const selected = order.value;
         const run = { session: start ? session : undefined };
         resume.hidden = true;
@@ -712,7 +727,7 @@
           if (run.blocked || (start && done === start)) return;
           note.textContent = `已练 ${done}/${sides.length * count} 项`;
           const progress = { order: selected, rounds: count, done };
-          savePractice(key.then(key => ({key, progress})), note, run);
+          savePractice(runKey.then(key => ({key, progress})), note, run);
         });
       }
       button("开始训练", () => train(0), panel);
@@ -735,12 +750,15 @@
       pause.hidden = skip.hidden = true;
       panel.append(note);
       let revision = 0;
-      rec.refreshPractice = async () => {
+      rec.refreshPractice = async (open = false) => {
         if (panel.hidden || observer || !host.isConnected) return;
         const version = ++revision;
         const latest = practiceRevision;
+        const lookup = open ? requestKey() : key;
         await practiceWrites;
-        const data = await safeSendMessage({type:"TC_PRACTICE", body:{ key: await key }});
+        const id = await lookup;
+        if (latest !== practiceRevision || version !== revision || observer || panel.hidden || !host.isConnected) return;
+        const data = id && await safeSendMessage({type:"TC_PRACTICE", body:{ key: id }});
         if (latest !== practiceRevision || version !== revision || observer || panel.hidden || !host.isConnected) return;
         if (!data?.prefs) {
           note.textContent = "本机训练记录暂不可用";

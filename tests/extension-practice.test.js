@@ -130,3 +130,30 @@ test("another session's completion cannot acknowledge a lost extension save", as
   assert.match(status.textContent, /未确认/);
   assert.equal(writes.length, 1);
 });
+
+test("a disconnected key lookup recovers on reopening without sending unkeyed practice requests", async () => {
+  let lookups = 0;
+  const reads = [];
+  const { rec, click, plays, note } = await fixture({
+    materialKey() {
+      if (++lookups === 1) throw new Error("extension reloaded");
+      return "a".repeat(64);
+    },
+    exchange(body, data) {
+      reads.push(body.key);
+      return body.key ? data : { prefs: {}, progress: null };
+    },
+  });
+  await rec.refreshPractice();
+  assert.equal(lookups, 1);
+  assert.deepEqual(reads, []);
+  assert.match(note.textContent, /不可用/);
+  click("跟读");
+  click("跟读");
+  await tick();
+  assert.equal(lookups, 2);
+  click("继续训练");
+  await tick();
+  assert.equal(plays[0].start, 1);
+  assert.ok(reads.every(key => key === "a".repeat(64)));
+});
