@@ -4,9 +4,13 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   const dialog = el("dialog"), editor = el("editor"), library = el("library");
   const daily = key => document.getElementById("daily-" + key);
   const shelf = key => document.getElementById("books-" + key);
-  let wakeTimer;
+  let wakeTimer, wakeAt;
+  function wakeReview() {
+    if (dialog.open && !daily("panel").hidden && Date.now() >= wakeAt) reviewDaily();
+  }
   function leaveDaily() {
     clearTimeout(wakeTimer);
+    wakeAt = undefined;
     daily("panel").hidden = true;
   }
   const field = el("text"), left = el("left"), right = el("right");
@@ -158,6 +162,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   function reviewDaily(score = null) {
     if (busy) return;
     clearTimeout(wakeTimer);
+    wakeAt = undefined;
     editor.hidden = library.hidden = true;
     daily("panel").hidden = el("back").hidden = false;
     el("title").textContent = "每日复习";
@@ -173,7 +178,9 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
       if (!card) {
         daily("empty").textContent = upcoming ? "当前队列已完成。下次复习时间为 " + dueDate(upcoming)
           : "还没有材料。返回材料库添加第一条，或从浏览器和悬浮窗收藏英文。";
-        if (upcoming) wakeTimer = setTimeout(() => reviewDaily(), Math.min(86400, upcoming - data.now) * 1000);
+        const midnight = new Date(data.now * 1000).setHours(24, 0, 0, 0);
+        wakeAt = upcoming ? Math.min(midnight, upcoming * 1000) : midnight;
+        wakeTimer = setTimeout(wakeReview, Math.max(0, wakeAt - Date.now()));
         return;
       }
       const prompt = { word: "回忆释义和读音", sentence: "试着翻译这句话", expression: "回忆含义与用法",
@@ -317,6 +324,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   };
   if (location.hash === "#materials") browse("sentence");
   window.addEventListener("focus", () => {
+    wakeReview();
     if (dialog.open && !library.hidden && !busy && !el("query").matches(":focus")) search(page);
   });
   book("refresh").onclick = () => search();

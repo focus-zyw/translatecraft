@@ -190,12 +190,47 @@ public partial class Shell
         panel.Children.Add(bar);
         var view = new StackPanel { Margin = new Thickness(0, 24, 0, 0) };
         panel.Children.Add(view);
+        var timer = new System.Windows.Threading.DispatcherTimer();
+        DateTimeOffset? wakeAt = null;
+        bool closed = false;
+        async Task WakeReview()
+        {
+            if (!win.IsVisible || wakeAt is not { } deadline || DateTimeOffset.Now < deadline) return;
+            timer.Stop();
+            wakeAt = null;
+            try
+            {
+                var daily = await Api.Request("/api/materials", new { action = "daily" });
+                if (!win.IsVisible) return;
+                ShowCard(daily);
+                var latest = await Api.Request("/api/learning");
+                total.Text = $"今日 {latest["days"]!.AsArray().Last()!["total"]} 项    连续 {latest["streak"]} 天    每日目标   ";
+            }
+            catch (Exception ex)
+            {
+                if (win.IsVisible)
+                {
+                    total.Text = "刷新失败 · " + ex.Message;
+                    total.ToolTip = "请重新打开今日复习";
+                }
+            }
+        }
+        timer.Tick += async (_, _) => await WakeReview();
+        win.Activated += async (_, _) => await WakeReview();
+        win.Closed += (_, _) => { closed = true; timer.Stop(); };
         void ShowCard(JsonNode data)
         {
+            if (closed) return;
             view.Children.Clear();
             view.Children.Add(Caption($"已复习 {data["reviewed"]}    到期 {data["due"]}    新材料 {data["new"]}"));
             if (data["card"] is not JsonNode card)
             {
+                DateTimeOffset deadline = DateTimeOffset.FromUnixTimeSeconds(data["now"]!.GetValue<long>()).LocalDateTime.Date.AddDays(1);
+                if (data["upcoming"] is JsonNode next && next.GetValue<long>() < deadline.ToUnixTimeSeconds())
+                    deadline = DateTimeOffset.FromUnixTimeSeconds(next.GetValue<long>());
+                wakeAt = deadline;
+                timer.Interval = TimeSpan.FromMilliseconds(Math.Max(1, (deadline - DateTimeOffset.Now).TotalMilliseconds));
+                timer.Start();
                 view.Children.Add(Caption("本轮复习已完成", 24));
                 if (data["upcoming"] is JsonNode time) view.Children.Add(Caption("下次复习  " + DateTimeOffset.FromUnixTimeSeconds(time.GetValue<long>()).LocalDateTime));
                 return;
