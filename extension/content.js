@@ -1076,6 +1076,16 @@
     rec.el.removeAttribute("data-tc-mode");
   }
 
+  function pruneDetachedRecords() {
+    // Check final connectivity so same-batch moves retain their translation.
+    if (state.hoverEl && !state.hoverEl.isConnected) state.hoverEl = null;
+    const previousSize = state.elementsById.size;
+    for (const rec of state.elementsById.values()) {
+      if (!rec.el.isConnected) retireRecord(rec);
+    }
+    return previousSize !== state.elementsById.size;
+  }
+
   function currentRecord(rec) {
     if (!rec || state.elementsById.get(rec.id) !== rec) return false;
     if (rec.el.isConnected && rec.wrap.parentNode === rec.el &&
@@ -1400,6 +1410,7 @@
   }
 
   function startPageTranslation() {
+    pruneDetachedRecords();
     resetRound();
     state.active = true;
     state.pillDismissed = false;
@@ -1432,6 +1443,10 @@
     if (!state.mutationObserver) {
       state.mutationObserver = new MutationObserver((mutations) => {
         if (!state.active) return;
+        const removedElements = mutations.some(m =>
+          Array.from(m.removedNodes).some(node => node.nodeType === 1 && !node.isConnected)
+        );
+        if (removedElements && pruneDetachedRecords()) updateFloatingPill();
         for (const m of mutations) {
           for (const node of m.addedNodes) {
             if (!node || node.nodeType !== 1) continue;
@@ -1487,6 +1502,7 @@
       state.mutationObserver.disconnect();
       state.mutationObserver = null;
     }
+    pruneDetachedRecords();
     // Hide translations non-destructively so toggling back on is instant
     state.elementsById.forEach((rec) => {
       rec.singlePinned = false;
@@ -1561,6 +1577,8 @@
   }
 
   function translateSingleHoveredBlock(targetEl) {
+    if (!state.active) pruneDetachedRecords();
+    if (!targetEl.isConnected) return;
     const candidate = findHoverCandidate(targetEl);
     if (!candidate) return;
     const text = extractBlockText(candidate);

@@ -131,7 +131,7 @@ function page({ fail = "", beforeFlush } = {}) {
     content.indexOf("  function observeElement(")) +
     content.slice(content.indexOf("  chrome.runtime.onMessage.addListener("), content.indexOf("  // Boot:")) +
     content.slice(content.indexOf("  function translateSingleHoveredBlock("), content.indexOf("  // Hover single-paragraph")) +
-    content.slice(content.indexOf("  function stopPageTranslation("), content.indexOf("  let lastTogglePageAt")), ctx);
+    content.slice(content.indexOf("  function startPageTranslation("), content.indexOf("  let lastTogglePageAt")), ctx);
   beforeFlush?.(records);
   ctx.flushNextBatch();
   ctx.findHoverCandidate = el => el;
@@ -316,4 +316,47 @@ test("hover lookup uses the requested direction even when a hidden translation e
   assert.equal(sent.length, 2);
   assert.equal(sent[1].items[0].direction, "zh2en");
   assert.equal(state.pageMemCache.has("zh2en::Alpha"), false);
+});
+
+test("removed subtrees release records and observers while moved paragraphs survive", () => {
+  const { records, ctx, state, watchers, ports, sent } = page();
+  ctx.document.body = {};
+  ctx.pickContentRoot = () => ctx.document.body;
+  ctx.scanAndObserve = () => {};
+  ctx.startPageTranslation();
+  const observer = watchers.get(ctx.document.body);
+  ports[0].onMessage.fire({ type: "item", item: { id: "0", translation: "finished" } });
+  const [removed, pending, moved] = records;
+  const unobserved = [];
+  state.intersectionObserver.unobserve = el => unobserved.push(el);
+  state.hoverEl = removed.el;
+  removed.el.isConnected = pending.el.isConnected = false;
+  removed.el.childNodes[0].nodeValue = "edited";
+  observer.callback([{ removedNodes: [{ nodeType: 1 }, moved.el], addedNodes: [moved.el] }]);
+  assert.deepEqual([...state.elementsById.values()], [moved]);
+  assert.deepEqual(unobserved, [removed.el, pending.el]);
+  assert.equal(state.hoverEl, null);
+  assert.equal(state.inFlightIds.size, 0);
+  assert.equal(state.idByElement.has(removed.el), false);
+  assert.equal(watchers.has(removed.el), false);
+  assert.equal(removed.el.childNodes[0].nodeValue, "edited");
+  assert.ok(watchers.has(moved.el));
+  assert.equal(moved.wrap.textContent, "finished");
+  ports[0].onMessage.fire({ type: "item", item: { id: "1", translation: "late" } });
+  assert.equal(pending.status, "retired");
+  for (let i = 0; i < 100; i++) {
+    removed.el.isConnected = true;
+    const next = ctx.ensureRecord(removed.el, "edited");
+    ctx.completeRecord(next, "replacement");
+    assert.ok(watchers.has(removed.el));
+    removed.el.isConnected = false;
+    observer.callback([{ removedNodes: [removed.el], addedNodes: [] }]);
+    assert.equal(state.elementsById.size, 1);
+    assert.equal(watchers.size, 2);
+  }
+  ctx.stopPageTranslation();
+  assert.equal(watchers.size, 0);
+  observer.callback([{ removedNodes: [], addedNodes: [removed.el] }]);
+  assert.equal(moved.el.getAttribute("data-tc-mode"), "original");
+  assert.equal(sent.length, 1);
 });
