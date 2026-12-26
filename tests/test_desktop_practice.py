@@ -28,6 +28,8 @@ class DesktopPracticeTests(unittest.TestCase):
         self.hud._practice_material = lambda: ("Hello", "你好", "en-US", self.key)
         self.hud._refresh_rate = Mock()
         self.hud._speech = self.speech
+        self.hud._training = False
+        self.hud._resume_offer = None
         self.hud._speech_provider = "local"
         self.hud._speech_rate = 1
         self.hud.practice_options = self.options.copy()
@@ -56,6 +58,8 @@ class DesktopPracticeTests(unittest.TestCase):
     def check_restart(self, first, second):
         self.start(first)(1)
         original = self.read()["session"]
+        if first == "hud":
+            self.hud._stop_speech()
         late = self.start(first, resume=True)
         self.assertEqual(self.speech.practice.call_args.kwargs["offset"], 1)
         self.assertEqual(self.read()["session"], original)
@@ -116,3 +120,13 @@ class DesktopPracticeTests(unittest.TestCase):
         self.start("host", resume=True)
         self.assertEqual(self.read()["prefs"]["gap"], 6)
         self.assertEqual(self.read()["session"], before["session"])
+
+    def test_hud_does_not_resume_a_replacement_run_without_confirmation(self):
+        self.start("host")(1)
+        self.assertEqual(self.hud._refresh_practice(), 1)
+        self.start("host")(1)  # Same label and offset, different run.
+        self.speech.reset_mock()
+        self.hud._start_practice(resume=True)
+        self.speech.practice.assert_not_called()
+        self.hud._start_practice(resume=True)
+        self.assertEqual(self.speech.practice.call_args.kwargs["offset"], 1)

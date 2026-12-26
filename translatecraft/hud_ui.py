@@ -707,6 +707,7 @@ class GhostHudApp:
         self.speech_label.pack(side="left", fill="x", expand=True)
         self.practice_bar = tk.Frame(self.outer, bg=BG_HOUSING)
         self.practice_options = {}
+        self._resume_offer = None
         self._practice_buttons = {}
         self._training = False
 
@@ -833,6 +834,7 @@ class GhostHudApp:
         return source, target, lang, practice.material_id(lang, source, target)
 
     def _refresh_practice(self, patch=None):
+        self._resume_offer = None
         if self._training or not self.practice_bar.winfo_manager():
             return 0
         key = self._practice_material()[-1]
@@ -852,7 +854,7 @@ class GhostHudApp:
             done = saved["done"]
             total = practice.total(saved["order"], saved["rounds"])
             if 0 < done < total:
-                self._resume_session = data["session"]
+                self._resume_offer = (key, data["session"], done, saved["order"], saved["rounds"])
                 self.resume_btn.configure_state(text=f"继续 {done}/{total}")
                 self.resume_btn.pack(side="left")
                 return done
@@ -869,6 +871,7 @@ class GhostHudApp:
         self._apply_dwm_and_position(reposition=False)
 
     def _start_practice(self, resume=False):
+        offered = self._resume_offer
         self._refresh_rate()
         self._stop_speech()
         source, target, lang, key = self._practice_material()
@@ -878,12 +881,15 @@ class GhostHudApp:
         if not target and self.practice_options["order"] != "source":
             self.speech_label.configure(text="请先翻译或选只听原文")
             return
-        offset = self._refresh_practice() if resume else 0
-        if resume and not offset:
+        # _stop_speech refreshed the visible offer. Do not silently substitute
+        # another window's run, even when the displayed count is identical.
+        if resume and (not offered or offered != self._resume_offer or offered[0] != key):
+            self.speech_label.configure(text="训练进度已更新，请核对后继续")
             return
+        offset = offered[2] if resume else 0
         options = self.practice_options.copy()
         checkpoint = practice.desktop_checkpoint(
-            key, options, offset, self._resume_session if resume else None,
+            key, options, offset, offered[1] if resume else None,
             lambda: self._ui_queue.put(("practice_error", None)))
         self.resume_btn.pack_forget()
         self._training = True
