@@ -58,7 +58,7 @@ async function fixture({ exchange, materialKey, saveRate } = {}) {
   click("跟读");
   await tick();
   const labeled = label => elements.find(el => el["aria-label"] === label);
-  return { observers, data, click, plays, writes, pagehide: context.window.pagehide, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
+  return { detach() { elements.forEach(el => { el.isConnected = false; }); context.state.elementsById.clear(); }, observers, data, click, plays, writes, pagehide: context.window.pagehide, status: labeled("朗读状态"), note: labeled("训练进度"), rec };
 }
 
 test("extension rechecks saved progress before resuming", async () => {
@@ -233,3 +233,52 @@ for (const action of ["play", "pagehide", "detach", "stop", "none"]) {
     assert.equal(observers.size, action === "play" ? 1 : 0);
   });
 }
+
+for (const action of ["detach", "restart", "navigate"]) {
+  test(`late practice conflict leaves progress untouched after ${action}`, async () => {
+    let release;
+    const { click, plays, note, writes, detach, pagehide } = await fixture({
+      exchange(body, data) {
+        if (!body.progress) return data;
+        if (body.stage) return { prefs: {}, session: "next" };
+        return new Promise(resolve => { release = () => resolve({ conflict: true }); });
+      },
+    });
+    click("继续训练");
+    await tick();
+    plays[0].checkpoint(2);
+    await tick();
+    if (action === "detach") detach();
+    if (action === "restart") click("开始训练");
+    if (action === "navigate") pagehide();
+    const prior = note.textContent;
+    release();
+    await tick();
+    assert.equal(note.textContent, prior);
+    assert.equal(writes.filter(body => body.session === "old").length, 1);
+  });
+}
+
+test("detached completion persists once without a reconciliation read", async () => {
+  let release, reads = 0;
+  const { click, plays, data, detach, writes, status } = await fixture({
+    exchange(body, data) {
+      if (!body.progress) { reads++; return data; }
+      data.progress = body.progress;
+      return new Promise(resolve => { release = () => resolve(data); });
+    },
+  });
+  click("继续训练");
+  await tick();
+  plays[0].checkpoint(2);
+  const finished = plays[0].report("训练完成", undefined, true);
+  await tick();
+  detach();
+  const prior = status.textContent;
+  release();
+  await finished;
+  assert.equal(status.textContent, prior);
+  assert.equal(reads, 2);
+  assert.equal(writes.length, 1);
+  assert.equal(data.progress.done, 2);
+});

@@ -524,7 +524,7 @@
       }
       if (run && !body.key) {
         run.blocked = true;
-        note.textContent = "训练记录暂不可用，请重新展开跟读面板";
+        if (run.isCurrent()) note.textContent = "训练记录暂不可用，请重新展开跟读面板";
         return;
       }
       if (run && body.progress.done) body.session = run.session;
@@ -532,7 +532,7 @@
       const saved = await safeSendMessage({ type: "TC_PRACTICE", body });
       if (!saved?.prefs) {
         if (run) run.blocked = true;
-        note.textContent = saved?.conflict ? "其他窗口已更新进度，本次训练不再保存" : "未连接训练库，本次更改未保存";
+        if (!run || run.isCurrent()) note.textContent = saved?.conflict ? "其他窗口已更新进度，本次训练不再保存" : "未连接训练库，本次更改未保存";
       } else if (run) {
         if (!body.progress.done) run.session = saved.session;
         run.acknowledged = saved;
@@ -723,6 +723,7 @@
       const rounds = select("rounds", "轮数", [1, 2, 3, 5].map(n => [n, n + " 轮"]));
       const gap = select("gap", "跟读留白", [["auto", "自动留白"], [0, "不留白"],
         [2, "留白 2 秒"], [4, "留白 4 秒"], [6, "留白 6 秒"]]);
+      let currentRun = 0;
       function train(start) {
         const a = { text:rec.text, lang:zh ? "zh-CN" : "en-US", name:"原文" };
         const b = { text:translation, lang:zh ? "en-US" : "zh-CN", name:"译文" };
@@ -733,9 +734,10 @@
         const runKey = requestKey();
         const selected = order.value;
         const generation = pageGeneration;
+        const runId = ++currentRun;
         const run = {
           session: start ? session : undefined,
-          isCurrent: () => generation === pageGeneration && host.isConnected,
+          isCurrent: () => generation === pageGeneration && runId === currentRun && host.isConnected,
         };
         resume.hidden = true;
         reader.play(sides, speechRate, async (message, phase, finished) => {
@@ -744,6 +746,7 @@
             if (!phase) rec.refreshPractice();
             return;
           }
+          if (!run.isCurrent()) return;
           report("播放结束 · 正在确认训练进度");
           const version = reportVersion;
           await practiceWrites;
