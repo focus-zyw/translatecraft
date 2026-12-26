@@ -16,12 +16,12 @@ function fixture(fetchOverride) {
     document: { getElementById: get, createElement: element },
     window: { addEventListener(name, fn) { events[name] = fn; } },
     Date: class extends Date { static now() { return now; } },
-    queueMicrotask, Blob, location: {}, examNames: {},
-    clearTimeout() { timer = null; },
+    AbortController, queueMicrotask, Blob, location: {}, examNames: {},
+    clearTimeout(id) { if (id === timer) timer = null; },
     setTimeout(fn, delay) { timer = { fn, delay }; return timer; },
-    async fetch() {
+    async fetch(url, options) {
       calls++;
-      if (fetchOverride && calls > 1) return fetchOverride(calls, now);
+      if (fetchOverride && calls > 1) return fetchOverride(calls, now, options);
       return { ok: true, json: async () => ({ reviewed: now < midnight ? 1 : 0,
         now: now / 1000, upcoming: calls > 2 ? null : midnight / 1000 + 86400, due: 0, new: 0, limit: 10 }) };
     },
@@ -109,4 +109,27 @@ test("recovery displays the due card once and stops waking while it is active", 
   assert.equal(app.timer, null);
   app.events.focus();
   assert.equal(app.calls, 3);
+});
+
+test("hung review reads abort on timeout and on dialog close", async () => {
+  let signal;
+  const app = fixture((call, now, options) => new Promise((resolve, reject) => {
+    signal = options.signal;
+    signal.addEventListener("abort", () => reject(signal.reason));
+  }));
+  await flush();
+  app.advance(app.midnight);
+  app.timer.fn();
+  await flush();
+  assert.equal(app.timer.delay, 15000);
+  app.timer.fn();
+  await flush();
+  assert.ok(signal.aborted);
+  assert.equal(app.timer.delay, 5000);
+  app.advance(app.midnight + 20000);
+  app.timer.fn();
+  app.get("final-dialog").onclose();
+  await flush();
+  assert.ok(signal.aborted);
+  assert.equal(app.timer, null);
 });

@@ -193,6 +193,7 @@ public partial class Shell
         var timer = new System.Windows.Threading.DispatcherTimer();
         DateTimeOffset? wakeAt = null;
         bool closed = false;
+        using var lifetime = new CancellationTokenSource();
         int[] retrySeconds = { 5, 15, 60 };
         int retries = 0;
         void ScheduleWake(DateTimeOffset deadline)
@@ -215,9 +216,11 @@ public partial class Shell
             wakeAt = null;
             try
             {
-                var latest = await Api.Request("/api/learning");
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                var latest = await Api.Request("/api/learning", ct: timeout.Token);
                 if (closed) return;
-                var daily = await Api.Request("/api/materials", new { action = "daily" });
+                var daily = await Api.Request("/api/materials", new { action = "daily" }, timeout.Token);
                 if (closed) return;
                 total.ToolTip = null;
                 ShowCard(daily);
@@ -234,7 +237,7 @@ public partial class Shell
         }
         timer.Tick += async (_, _) => await WakeReview();
         win.Activated += async (_, _) => await WakeReview();
-        win.Closed += (_, _) => { closed = true; timer.Stop(); };
+        win.Closed += (_, _) => { closed = true; timer.Stop(); lifetime.Cancel(); };
         void ShowCard(JsonNode data)
         {
             if (closed) return;
