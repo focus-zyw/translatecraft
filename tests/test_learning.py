@@ -57,3 +57,25 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(data["streak"], 2)
         self.assertEqual(data["lifetime"], 4)
         self.assertEqual([d["total"] for d in data["days"]], [0, 0, 1, 0, 1, 1, 0])
+
+    def test_removing_last_unfinished_favorite_completes_round(self):
+        for action in ("unstar", "delete"):
+            with self.subTest(action=action):
+                ids = []
+                for word in ("first", "second"):
+                    key = self.store.record(TranslationResult(word, "en2zh", 1, "demo", "词", "词"))
+                    self.store.set_starred(key, True)
+                    ids.append(key)
+                cards = [dict(id=key, grade="pending") for key in ids]
+                self.store.save_review(cards)
+                cards[0]["grade"] = "known"
+                self.store.save_review(cards)
+                self.assertEqual(len(self.store.load_review()), 2)
+                if action == "unstar":
+                    self.store.set_starred(ids[1], False)
+                else:
+                    self.store.delete_record(ids[1])
+                self.assertEqual(self.store.load_review(), [])
+                self.store.save_review(cards)  # A stale window submits the removed card.
+                self.assertEqual(self.store.load_review(), [])
+                self.assertEqual(self.store.list_records(starred_only=True)[0]["id"], ids[0])

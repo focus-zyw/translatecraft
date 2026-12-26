@@ -89,6 +89,12 @@ class TranslationStore:
                     record_id INTEGER UNIQUE NOT NULL REFERENCES translation_records(id) ON DELETE CASCADE,
                     grade TEXT NOT NULL CHECK(grade IN ('pending','known','retry'))
                 );
+                CREATE TRIGGER IF NOT EXISTS finish_review_after_removal
+                AFTER DELETE ON review_round WHEN OLD.grade != 'known'
+                    AND NOT EXISTS (SELECT 1 FROM review_round WHERE grade != 'known')
+                BEGIN
+                    DELETE FROM review_round;
+                END;
                 CREATE TRIGGER IF NOT EXISTS remove_unstarred_review
                 AFTER UPDATE OF starred ON translation_records WHEN NEW.starred = 0
                 BEGIN
@@ -96,6 +102,7 @@ class TranslationStore:
                 END;
                 """
             )
+            self._finish_review()
             materials.initialize(self._conn)
             wordbooks.initialize(self._conn)
             self._conn.commit()
@@ -362,6 +369,12 @@ class TranslationStore:
             """).fetchall()
         return [dict(row) for row in rows]
 
+    def _finish_review(self) -> None:
+        self._conn.execute("""
+            DELETE FROM review_round
+            WHERE NOT EXISTS (SELECT 1 FROM review_round WHERE grade != 'known')
+        """)
+
     def save_review(self, cards: list[dict]) -> None:
         if not isinstance(cards, list) or len(cards) > 50:
             raise ValueError("Invalid review size")
@@ -391,8 +404,7 @@ class TranslationStore:
                     INSERT INTO daily_reviews VALUES(date('now','localtime'),?,?)
                     ON CONFLICT(day) DO UPDATE SET known=known+excluded.known, retry=retry+excluded.retry
                 """, (graded.count("known"), graded.count("retry")))
-            if cards and all(card["grade"] == "known" for card in cards):
-                self._conn.execute("DELETE FROM review_round")
+            self._finish_review()
 
     def learning_counts(self):
         with self._lock:
