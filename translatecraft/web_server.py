@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -75,6 +76,7 @@ class _WorkbenchHTTPServer(ThreadingHTTPServer):
         engine: TranslationEngine,
         icon_path: Path,
     ) -> None:
+        self.settings_lock = threading.Lock()
         self.config = config
         self.engine = engine
         self.icon_path = icon_path
@@ -307,6 +309,66 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         except (OSError, sqlite3.Error):
             self._send_json({"error": "学习记录暂不可用"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+
+    def _save_settings(self, body):
+        hk_sel = str(body.get("hotkey_selection", self.server.config.hotkey_selection)).strip()
+        hk_inp = str(body.get("hotkey_input", self.server.config.hotkey_input)).strip()
+        g1_model = str(body.get("gear1_model", self.server.config.gear1_model)).strip()
+        g2_model = str(body.get("gear2_model", self.server.config.gear2_model)).strip()
+        auto_copy = bool(body.get("auto_copy_gear1", self.server.config.auto_copy_gear1))
+        try:
+            parse_hotkey(hk_sel)
+            parse_hotkey(hk_inp)
+        except ValueError as exc:
+            self._send_json({"error": f"热键格式无效：{exc}"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if not g1_model or not g2_model:
+            self._send_json({"error": "模型名称不能为空"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        cfg = self.server.config
+        backup = cfg.fallback
+        if "antigravity_enabled" in body or any(k.startswith("fallback_") for k in body):
+            if not self._is_workbench_json():
+                self._send_json({"error": "仅限本机工作台设置备用模型"}, status=HTTPStatus.FORBIDDEN)
+                return
+            try:
+                backup = cfg.fallback.updated(body)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+        # Keep the live models available for the engine's worker comparison.
+        staged = replace(cfg)
+        try:
+            saved = staged.update_settings(
+                hotkey_selection=hk_sel,
+                hotkey_input=hk_inp,
+                gear1_model=g1_model,
+                gear2_model=g2_model,
+                auto_copy_gear1=auto_copy,
+                antigravity_enabled=body.get("antigravity_enabled", cfg.antigravity_enabled) is True,
+                fallback=backup,
+            )
+        except (OSError, ValueError):
+            self._send_json({"error": "无法保存设置，请检查配置文件和用户权限"}, status=500)
+            return
+        cfg.hotkey_selection = staged.hotkey_selection
+        cfg.hotkey_input = staged.hotkey_input
+        cfg.auto_copy_gear1 = staged.auto_copy_gear1
+        cfg.antigravity_enabled = staged.antigravity_enabled
+        cfg.fallback = staged.fallback
+        self.server.engine.apply_model_settings(g1_model, g2_model)
+        if "launch_at_startup" in body:
+            try:
+                saved["launch_at_startup"] = set_launch_at_startup(bool(body.get("launch_at_startup")))
+            except OSError as exc:
+                self._send_json({"error": f"开机自启设置失败：{exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+        else:
+            saved["launch_at_startup"] = is_launch_at_startup_enabled()
+        saved.pop("fallback_key", None)
+        saved.update(cfg.fallback.public())
+        self._send_json({"ok": True, "settings": saved})
+        return
 
     def do_POST(self) -> None:  # noqa: N802
         if not self._verify_same_origin():
@@ -543,56 +605,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             body = self._read_json_body()
-            hk_sel = str(body.get("hotkey_selection", self.server.config.hotkey_selection)).strip()
-            hk_inp = str(body.get("hotkey_input", self.server.config.hotkey_input)).strip()
-            g1_model = str(body.get("gear1_model", self.server.config.gear1_model)).strip()
-            g2_model = str(body.get("gear2_model", self.server.config.gear2_model)).strip()
-            auto_copy = bool(body.get("auto_copy_gear1", self.server.config.auto_copy_gear1))
-            try:
-                parse_hotkey(hk_sel)
-                parse_hotkey(hk_inp)
-            except ValueError as exc:
-                self._send_json({"error": f"热键格式无效：{exc}"}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if not g1_model or not g2_model:
-                self._send_json({"error": "模型名称不能为空"}, status=HTTPStatus.BAD_REQUEST)
-                return
-            cfg = self.server.config
-            if "antigravity_enabled" in body or any(k.startswith("fallback_") for k in body):
-                if not self._is_workbench_json():
-                    self._send_json({"error": "仅限本机工作台设置备用模型"}, status=HTTPStatus.FORBIDDEN)
-                    return
-                try:
-                    backup = cfg.fallback.updated(body)
-                    if backup != cfg.fallback:
-                        backup.save(cfg.config_path)
-                        cfg.fallback = backup
-                except ValueError as exc:
-                    self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-                    return
-                except OSError:
-                    self._send_json({"error": "无法保存备用模型凭据，请检查 Windows 用户权限"}, status=500)
-                    return
-            self.server.engine.apply_model_settings(g1_model, g2_model)
-            saved = self.server.config.update_settings(
-                hotkey_selection=hk_sel,
-                hotkey_input=hk_inp,
-                gear1_model=g1_model,
-                gear2_model=g2_model,
-                auto_copy_gear1=auto_copy,
-                antigravity_enabled=body.get("antigravity_enabled", cfg.antigravity_enabled) is True,
-            )
-            if "launch_at_startup" in body:
-                try:
-                    saved["launch_at_startup"] = set_launch_at_startup(bool(body.get("launch_at_startup")))
-                except OSError as exc:
-                    self._send_json({"error": f"开机自启设置失败：{exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-                    return
-            else:
-                saved["launch_at_startup"] = is_launch_at_startup_enabled()
-            saved.pop("fallback_key", None)
-            saved.update(cfg.fallback.public())
-            self._send_json({"ok": True, "settings": saved})
+            with self.server.settings_lock:
+                self._save_settings(body)
             return
         if path == "/api/glossary":
             body = self._read_json_body()

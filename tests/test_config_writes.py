@@ -45,3 +45,21 @@ class ConfigWriteTests(unittest.TestCase):
                     glossary.update({"term": "new"}, [])
             self.assertEqual(glossary.snapshot().terms, {"term": "original"})
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_failed_settings_write_preserves_runtime_and_reload(self):
+        with TemporaryDirectory() as tmp, patch("translatecraft.config.Fallback.path", return_value=Path(tmp)/"fake.bin"):
+            path = Path(tmp) / "config.json"
+            cfg = AppConfig(config_path=path)
+            cfg.update_settings(gear1_model="original")
+            with patch("translatecraft.config.os.replace", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    cfg.update_settings(gear1_model="new", auto_copy_gear1=True)
+            self.assertEqual(cfg.gear1_model, "original")
+            self.assertFalse(cfg.auto_copy_gear1)
+            self.assertEqual(AppConfig.load(path, db_path=False).gear1_model, "original")
+            for invalid in ("{", "[]"):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    cfg.update_settings(gear1_model="new")
+                self.assertEqual(path.read_text(), invalid)
+                self.assertEqual(cfg.gear1_model, "original")

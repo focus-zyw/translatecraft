@@ -129,29 +129,26 @@ class AppConfig:
         gear2_model: str | None = None,
         auto_copy_gear1: bool | None = None,
         antigravity_enabled: bool | None = None,
+        fallback: Fallback | None = None,
     ) -> dict:
-        """Update runtime fields and atomically persist them to ``config.json``."""
-        if hotkey_selection is not None and hotkey_selection.strip():
-            self.hotkey_selection = hotkey_selection.strip()
-        if hotkey_input is not None and hotkey_input.strip():
-            self.hotkey_input = hotkey_input.strip()
-        if gear1_model is not None and gear1_model.strip():
-            self.gear1_model = gear1_model.strip()
-        if gear2_model is not None and gear2_model.strip():
-            self.gear2_model = gear2_model.strip()
+        """Publish runtime changes only after both settings files are saved."""
+        changes = {}
+        for name, value in (("hotkey_selection", hotkey_selection), ("hotkey_input", hotkey_input),
+                            ("gear1_model", gear1_model), ("gear2_model", gear2_model)):
+            if value is not None and value.strip():
+                changes[name] = value.strip()
         if auto_copy_gear1 is not None:
-            self.auto_copy_gear1 = bool(auto_copy_gear1)
-
+            changes["auto_copy_gear1"] = bool(auto_copy_gear1)
         if antigravity_enabled is not None:
-            self.antigravity_enabled = antigravity_enabled
+            changes["antigravity_enabled"] = antigravity_enabled
 
-        existing: dict = {}
-        if self.config_path.exists():
-            try:
-                existing = json.loads(self.config_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                existing = {}
-
+        try:
+            previous = json.loads(self.config_path.read_text(encoding="utf-8"))
+            if not isinstance(previous, dict):
+                raise ValueError("Invalid configuration")
+        except FileNotFoundError:
+            previous = None
+        existing = dict(previous or {})
         existing.pop("agy_path", None)
         existing.update(
             {
@@ -170,7 +167,22 @@ class AppConfig:
                 "web_port": self.web_port,
             }
         )
+        existing.update(changes)
         _publish_json(self.config_path, existing)
+        if fallback is not None and fallback != self.fallback:
+            try:
+                fallback.save(self.config_path)
+            except (OSError, ValueError):
+                # Avoid undoing another instance's intervening settings change.
+                if json.loads(self.config_path.read_text(encoding="utf-8")) == existing:
+                    if previous is None:
+                        self.config_path.unlink()
+                    else:
+                        _publish_json(self.config_path, previous)
+                raise
+            self.fallback = fallback
+        for name, value in changes.items():
+            setattr(self, name, value)
         return existing
 
 

@@ -144,6 +144,35 @@ class BackupTests(unittest.TestCase):
             save.assert_not_called()
             self.assertEqual(self.engine.history(), [])
 
+    @patch("translatecraft.web_server.is_launch_at_startup_enabled", return_value=False)
+    def test_failed_settings_save(self, startup):
+        server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root / "icon.ico")
+        url = server.start()
+        self.addCleanup(server.stop)
+        old = self.cfg.update_settings(gear1_model="old")
+        req = Request(url + "/api/settings", json.dumps(dict(
+            gear1_model="new", fallback_model="demo", auto_copy_gear1=True)).encode(),
+            {"Origin": url, "Content-Type": "application/json"})
+        with patch.object(Fallback, "path", return_value=self.root / "mock.bin"), \
+                patch("translatecraft.fallback._protect", side_effect=lambda data, **kw: data), \
+                patch.object(self.engine, "apply_model_settings", wraps=self.engine.apply_model_settings) as apply:
+            for target in ("translatecraft.config._publish_json", "translatecraft.fallback.Fallback.save"):
+                with patch(target, side_effect=PermissionError("private-detail")), self.assertRaises(HTTPError) as err:
+                    urlopen(req, timeout=4)
+                self.assertEqual(err.exception.code, 500)
+                self.assertNotIn("private-detail", json.load(err.exception)["error"])
+                apply.assert_not_called()
+                self.assertEqual(json.loads(self.cfg.config_path.read_text(encoding="utf-8")), old)
+                self.assertEqual(self.cfg.gear1_model, "old")
+                self.assertFalse(self.cfg.auto_copy_gear1)
+                self.assertEqual(self.cfg.fallback, Fallback())
+                self.assertEqual(AppConfig.load(self.cfg.config_path, db_path=False).fallback, Fallback())
+            with urlopen(req, timeout=4) as resp:
+                self.assertTrue(json.load(resp)["ok"])
+            apply.assert_called_once()
+            self.assertEqual(self.cfg.gear1_model, "new")
+            self.assertEqual(AppConfig.load(self.cfg.config_path, db_path=False).fallback.model, "demo")
+
     def test_settings_roundtrip(self):
         server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root / "icon.ico")
         url = server.start()
