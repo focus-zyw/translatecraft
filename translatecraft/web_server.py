@@ -23,7 +23,7 @@ from .prompts import pick_analysis_target
 from .engine import TranslationEngine
 from .speech import SpeechError, azure_available, synthesize, warm_azure
 from .speech_config import load_rate, save_rate
-from .config import AppConfig
+from .config import AppConfig, GlossaryConflict
 from .win32_integration import (
     generate_tray_icon_file,
     is_launch_at_startup_enabled,
@@ -616,7 +616,16 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Invalid glossary payload"}, status=HTTPStatus.BAD_REQUEST)
                 return
             try:
-                snap = self.server.engine.glossary.update(terms, [str(x) for x in dnt])
+                snap = self.server.engine.glossary.update(
+                    terms, [str(x) for x in dnt], expected_fingerprint=body.get("fingerprint"))
+            except GlossaryConflict as exc:
+                current = exc.current
+                self._send_json({
+                    "error": "术语表已在其他窗口更改，已加载最新内容，请核对后重试",
+                    "current": {"terms": current.terms, "do_not_translate": list(current.do_not_translate),
+                                "fingerprint": current.fingerprint},
+                }, status=409)
+                return
             except ValueError:
                 self._send_json({"error": "术语表格式异常，请修复 glossary.json 后重试"}, status=409)
                 return

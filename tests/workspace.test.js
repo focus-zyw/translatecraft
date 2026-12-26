@@ -113,3 +113,36 @@ test("glossary save retains rejected drafts and edits typed during a save", asyn
   assert.equal(state.glossary.terms.a, "b");
   assert.equal(els.glsTgt.value, "new draft");
 });
+
+test("a glossary conflict refreshes terms and waits for an explicit retry", async () => {
+  const requests = [];
+  const current = { terms: { existing: "translation" }, do_not_translate: ["keep"], fingerprint: "latest" };
+  const state = { glossary: { terms: {}, fingerprint: "old" } };
+  let submit;
+  const els = {
+    glossaryForm: { addEventListener(_, handler) { submit = handler; } },
+    dntForm: { addEventListener() {} },
+    glsSrc: { value: "draft", focus() {} }, glsTgt: { value: "value" },
+  };
+  vm.runInNewContext(source.slice(source.indexOf("  async function saveGlossary"), source.indexOf("  const review = document")) +
+    source.slice(source.indexOf("  els.glossaryForm.addEventListener"), source.indexOf("  function resetClearConfirm")), {
+    els, state, renderGlossary() {}, showToast() {},
+    fetch: async (_, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      return requests.length === 1
+        ? { ok: false, status: 409, json: async () => ({ current, error: "conflict" }) }
+        : { ok: true, json: async () => ({ ...body, fingerprint: "saved" }) };
+    },
+  });
+  const event = { preventDefault() {} };
+  await Promise.all([submit(event), submit(event)]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].fingerprint, "old");
+  assert.equal(state.glossary, current);
+  assert.equal(els.glsSrc.value, "draft");
+  assert.equal(els.glsTgt.value, "value");
+  await submit(event);
+  assert.deepEqual(requests[1], { ...current, terms: { ...current.terms, draft: "value" } });
+  assert.equal(els.glsSrc.value, "");
+});

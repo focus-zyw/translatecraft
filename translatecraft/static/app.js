@@ -764,10 +764,13 @@
   }
 
   async function refreshGlossary() {
+    const previous = state.glossary;
     try {
       const resp = await fetch("/api/glossary");
       if (!resp.ok) return;
-      state.glossary = await resp.json();
+      const result = await resp.json();
+      if (state.glossary !== previous) return;
+      state.glossary = result;
       renderGlossary();
     } catch {
       /* ignore transient */
@@ -775,14 +778,24 @@
   }
 
   async function saveGlossary(terms, doNotTranslate) {
+    if (state.glossarySaving) {
+      showToast("术语表正在保存，请稍后重试");
+      return false;
+    }
+    state.glossarySaving = true;
     try {
       const resp = await fetch("/api/glossary", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ terms, do_not_translate: doNotTranslate }),
+        body: JSON.stringify({ terms, do_not_translate: doNotTranslate,
+          fingerprint: state.glossary.fingerprint ?? "empty" }),
       });
       const result = await resp.json();
       if (!resp.ok) {
+        if (resp.status === 409 && result.current) {
+          state.glossary = result.current;
+          renderGlossary();
+        }
         showToast(result.error || "术语表保存失败");
         return false;
       }
@@ -793,6 +806,8 @@
     } catch {
       showToast("无法确认术语表是否保存，请刷新后检查");
       return false;
+    } finally {
+      state.glossarySaving = false;
     }
   }
 

@@ -1,4 +1,5 @@
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import tempfile
@@ -211,6 +212,38 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(json.load(resp)["terms"], {"fixed": "ok"})
         with urlopen(req, timeout=4) as resp:
             self.assertEqual(json.load(resp)["terms"], {"x": "y"})
+
+    def test_stale_glossary_save_returns_current_terms_without_overwriting(self):
+        server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root / "icon.ico")
+        url = server.start() + "/api/glossary"
+        self.addCleanup(server.stop)
+
+        def save(snapshot, term):
+            payload = dict(snapshot, terms={**snapshot["terms"], term: "translation"})
+            req = Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+            with urlopen(req, timeout=4) as resp:
+                return json.load(resp)
+
+        with urlopen(url, timeout=4) as resp:
+            initial = json.load(resp)
+        first = save(initial, "first")
+        with self.assertRaises(HTTPError) as err:
+            save(initial, "second")
+        self.assertEqual(err.exception.code, 409)
+        current = json.load(err.exception)["current"]
+        self.assertEqual(current, first)
+        self.assertEqual(self.engine.glossary.snapshot().terms, first["terms"])
+        merged = save(current, "second")
+        self.assertEqual(set(merged["terms"]), {"first", "second"})
+        # An external replacement with the same mtime must still be detected.
+        path = self.cfg.glossary_path
+        stamp = path.stat().st_mtime_ns
+        path.write_text('{"terms":{"external":"edit"}}', encoding="utf-8")
+        os.utime(path, ns=(stamp, stamp))
+        with self.assertRaises(HTTPError) as err:
+            save(merged, "third")
+        self.assertEqual(json.load(err.exception)["current"]["terms"], {"external": "edit"})
+        self.assertEqual(json.loads(path.read_text())["terms"], {"external": "edit"})
 
     def test_settings_roundtrip(self):
         server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root / "icon.ico")

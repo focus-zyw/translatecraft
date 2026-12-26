@@ -260,6 +260,14 @@ class GlossarySnapshot:
         return "\n".join(parts)
 
 
+class GlossaryConflict(Exception):
+    """A full replacement was based on an outdated glossary."""
+
+    def __init__(self, current: GlossarySnapshot):
+        super().__init__("Glossary changed")
+        self.current = current
+
+
 class HotReloadGlossary:
     """Thread-safe glossary loader that reloads automatically when ``glossary.json`` changes."""
 
@@ -299,25 +307,30 @@ class HotReloadGlossary:
             except (OSError, ValueError):
                 return self._snapshot
 
-            raw_terms = payload.get("terms") or {}
-            terms = {
-                str(k).strip(): str(v).strip()
-                for k, v in raw_terms.items()
-                if str(k).strip() and str(v).strip()
-            }
-            raw_keep = payload.get("do_not_translate") or []
-            keep = tuple(str(item).strip() for item in raw_keep if str(item).strip())
-            canonical = json.dumps(
-                {"terms": terms, "do_not_translate": keep},
-                ensure_ascii=False,
-                sort_keys=True,
-            )
-            fp = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+            self._snapshot = self._from_payload(payload)
             self._last_mtime_ns = mtime_ns
-            self._snapshot = GlossarySnapshot(terms=terms, do_not_translate=keep, fingerprint=fp)
             return self._snapshot
 
-    def update(self, terms: dict[str, str], do_not_translate: list[str]) -> GlossarySnapshot:
+    @staticmethod
+    def _from_payload(payload: dict) -> GlossarySnapshot:
+        raw_terms = payload.get("terms") or {}
+        terms = {
+            str(k).strip(): str(v).strip()
+            for k, v in raw_terms.items()
+            if str(k).strip() and str(v).strip()
+        }
+        raw_keep = payload.get("do_not_translate") or []
+        keep = tuple(str(item).strip() for item in raw_keep if str(item).strip())
+        canonical = json.dumps(
+            {"terms": terms, "do_not_translate": keep},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        fp = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+        return GlossarySnapshot(terms=terms, do_not_translate=keep, fingerprint=fp)
+
+    def update(self, terms: dict[str, str], do_not_translate: list[str], *,
+               expected_fingerprint: str | None = None) -> GlossarySnapshot:
         """Atomically persist updated glossary terms and refresh the in-memory snapshot."""
         clean_terms = {
             str(k).strip(): str(v).strip()
@@ -338,6 +351,13 @@ class HotReloadGlossary:
                 existing = self._read_payload()
             except FileNotFoundError:
                 existing = {}
+                current = GlossarySnapshot(terms={}, do_not_translate=(), fingerprint="empty")
+            else:
+                current = self._from_payload(existing)
+            if expected_fingerprint is not None and current.fingerprint != expected_fingerprint:
+                self._last_mtime_ns = None
+                self._snapshot = current
+                raise GlossaryConflict(current)
             if isinstance(existing.get("notes"), str) and existing["notes"].strip():
                 notes = existing["notes"]
 
@@ -347,17 +367,7 @@ class HotReloadGlossary:
                 "do_not_translate": clean_keep,
             }
             _publish_json(self.path, payload)
-            canonical = json.dumps(
-                {"terms": clean_terms, "do_not_translate": tuple(clean_keep)},
-                ensure_ascii=False,
-                sort_keys=True,
-            )
-            fp = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
             # Another instance may have replaced our file before a post-write stat.
             self._last_mtime_ns = None
-            self._snapshot = GlossarySnapshot(
-                terms=clean_terms,
-                do_not_translate=tuple(clean_keep),
-                fingerprint=fp,
-            )
+            self._snapshot = self._from_payload(payload)
             return self._snapshot
