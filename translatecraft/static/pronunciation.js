@@ -48,7 +48,7 @@ function setupPronunciation(speech, getEnglish, collect) {
   const dictionary = createIpaDictionary(() => {
     hide();
     if (activeTokens) renderSentence();
-    if (selected && !result.hidden) {
+    if (selected?.data && !result.hidden) {
       render(result, selected.data, selected.token, selected.message, selected.contextual);
     }
   });
@@ -263,6 +263,7 @@ function setupPronunciation(speech, getEnglish, collect) {
     if (!token) clearWord();
     const original = getEnglish();
     const id = ++queryId;
+    if (token) selected = { token, contextual: true, text: original };
     result.hidden = false;
     result.textContent = "正在查询…";
     try {
@@ -373,7 +374,7 @@ function setupPronunciation(speech, getEnglish, collect) {
     dialect.value = preference.value;
     hide();
     if (activeTokens) renderSentence();
-    if (selected && !result.hidden) {
+    if (selected?.data && !result.hidden) {
       render(result, selected.data, selected.token, selected.message, selected.contextual);
     }
   });
