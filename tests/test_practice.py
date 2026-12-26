@@ -67,6 +67,11 @@ class PracticeTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 403)
         post("chrome-extension://" + "a"*32, {"prefs": {"gap": "auto"}})
         self.assertEqual(post(origin, {})["prefs"], {"gap": "auto"})
+        post(origin, {"prefs": {"rounds": 3}})
+        extension = "chrome-extension://" + "a"*32
+        post(extension, {"prefs": {"gap": 0}})
+        for client in (extension, origin):
+            self.assertEqual(post(client, {})["prefs"], {"gap": 0, "rounds": 3})
 
     def test_delayed_extension_checkpoint_cannot_rewind_or_double_count(self):
         from translatecraft import learning

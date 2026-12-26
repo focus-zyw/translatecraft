@@ -46,6 +46,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   const resume = byId("practice-resume");
   const progress = byId("practice-saved");
   let practiceRevision = 0;
+  let latestPracticeWrite = 0;
   let practiceWrites = Promise.resolve();
   let resumeAt = 0;
   let resumeKey = "";
@@ -70,7 +71,8 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   }
 
   function writePractice(body, plan) {
-    ++practiceRevision;
+    const version = ++practiceRevision;
+    latestPracticeWrite = version;
     practiceWrites = practiceWrites.then(async () => {
       if (plan?.blocked) return;
       const payload = await body;
@@ -80,7 +82,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       if (plan) plan.session = saved.session;
     }).catch(error => {
       if (plan) plan.blocked = true;
-      if (!plan || !current?.plan || current.plan === plan) {
+      if (plan ? (!current?.plan || current.plan === plan) : version === latestPracticeWrite) {
         progress.textContent = error.status === 409 ? "其他窗口已更新进度，本次训练不再保存" :
           "训练设置或进度未能保存到本机";
       }

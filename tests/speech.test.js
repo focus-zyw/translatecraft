@@ -25,7 +25,7 @@ function fixture(sample = "Hello", nextCard, practiceApi) {
   const played = [];
   function el(id) {
     return elements[id] ||= {
-      value: "1", options: [{}, {}], classList: { toggle() {} }, append() {},
+      id, value: "1", options: [{}, {}], classList: { toggle() {} }, append() {},
       addEventListener(name, cb) { this[name] = cb; },
     };
   }
@@ -310,5 +310,29 @@ test("late practice save acknowledgement cannot replace a newer playback status"
   acknowledge();
   await tick();
   assert.equal(el("speech-info").textContent, message);
+  player.stop();
+});
+
+test("late web preference failure cannot overwrite active practice progress", async () => {
+  const patches = [];
+  let release;
+  const { el, player } = fixture("Hello", undefined, async body => {
+    if (body.prefs) {
+      patches.push(body.prefs);
+      return new Promise(resolve => { release = resolve; });
+    }
+    return { ok: true, json: () => ({ prefs: {}, session: "current" }) };
+  });
+  el("practice-order").value = "both";
+  el("practice-rounds").value = "2";
+  el("practice-gap").value = "0";
+  el("practice-gap").change();
+  await tick();
+  el("practice-start").click();
+  assert.match(el("practice-saved").textContent, /0\/4/);
+  release({ ok: false, status: 503 });
+  await tick();
+  assert.deepEqual(patches, [{ gap: 0 }]);
+  assert.match(el("practice-saved").textContent, /0\/4/);
   player.stop();
 });
