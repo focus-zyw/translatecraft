@@ -130,7 +130,9 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   let inReview = false;
   let savedOrder = null;
 
+  let statusRevision = 0;
   function status(message, error = false) {
+    ++statusRevision;
     info.textContent = message;
     info.classList.toggle("is-error", error);
   }
@@ -331,7 +333,17 @@ function createSpeechPlayer(getText, nextCard = () => null) {
     const { sides, rounds } = track.plan;
     checkpoint(track.plan, (track.round - 1) * sides.length + track.side + 1);
     if (++track.side === sides.length) {
-      if (track.round === rounds) return stop(`训练完成 · 共 ${rounds} 轮`);
+      if (track.round === rounds) {
+        const completed = `训练完成 · 共 ${rounds} 轮`;
+        if (!track.plan.key) return stop(completed);
+        stop("播放结束 · 正在确认训练进度");
+        const revision = statusRevision;
+        return practiceWrites.then(() => {
+          if (statusRevision !== revision) return;
+          if (track.plan.blocked) status("播放结束 · 训练进度未确认，请核对续练位置", true);
+          else status(completed);
+        });
+      }
       track.round++;
       track.side = 0;
     }

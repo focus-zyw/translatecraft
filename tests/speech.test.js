@@ -263,3 +263,52 @@ test("active practice uses the acknowledged session and stops writing after conf
   assert.match(el("practice-saved").textContent, /其他窗口/);
   player.stop();
 });
+
+test("completion waits for storage and retains the failed-save warning after refresh", async () => {
+  let rejectSave;
+  const prefs = { order: "both", rounds: 1, gap: 0 };
+  const { el, requests, played } = fixture("Hello", undefined, async body => {
+    if (body.progress) {
+      await new Promise((_, reject) => { rejectSave = reject; });
+    }
+    return { ok: true, json: () => ({ prefs, progress: { ...prefs, done: 1 }, session: "old" }) };
+  });
+  const panel = el("practice");
+  panel.open = true;
+  await panel.toggle();
+  await el("practice-resume").click();
+  requests[0].finish();
+  await tick();
+  played[0].onended();
+  await tick();
+  assert.doesNotMatch(el("speech-info").textContent, /训练完成/);
+  rejectSave(new Error("private detail"));
+  await tick();
+  assert.match(el("speech-info").textContent, /未确认|未保存/);
+  assert.match(el("practice-saved").textContent, /1\/2/);
+  assert.equal(el("practice-resume").hidden, false);
+});
+
+test("late practice save acknowledgement cannot replace a newer playback status", async () => {
+  let acknowledge;
+  const prefs = { order: "both", rounds: 1, gap: 0 };
+  const { el, player, requests, played } = fixture("Hello", undefined, async body => {
+    if (body.progress) await new Promise(resolve => { acknowledge = resolve; });
+    return { ok: true, json: () => ({ prefs, progress: body.progress || { ...prefs, done: 1 }, session: "old" }) };
+  });
+  const panel = el("practice");
+  panel.open = true;
+  await panel.toggle();
+  await el("practice-resume").click();
+  requests[0].finish();
+  await tick();
+  played[0].onended();
+  await tick();
+  player.speak(false);
+  const message = el("speech-info").textContent;
+  assert.match(message, /正在合成/);
+  acknowledge();
+  await tick();
+  assert.equal(el("speech-info").textContent, message);
+  player.stop();
+});
