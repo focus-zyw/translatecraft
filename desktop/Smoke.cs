@@ -8,8 +8,37 @@ namespace TranslateCraft;
 
 public partial class Shell
 {
+    static void CheckAnalysisWatch()
+    {
+        var input = new System.Windows.Controls.TextBox { Text = "word and word" };
+        input.Select(0, 4);
+        using var selection = new CancellationTokenSource();
+        using (new AnalysisWatch(input, selection))
+        {
+            input.Select(9, 4);
+            if (!selection.IsCancellationRequested) throw new Exception("Moved selection kept stale context");
+        }
+
+        input.Select(0, 0);
+        using var refinement = new CancellationTokenSource();
+        using (new AnalysisWatch(input, refinement))
+        {
+            input.Select(1, 0);
+            if (refinement.IsCancellationRequested) throw new Exception("Caret movement canceled whole-text analysis");
+            input.Text = "edited version";
+            if (!refinement.IsCancellationRequested || input.Text != "edited version")
+                throw new Exception("Refinement failed to invalidate pending analysis");
+        }
+
+        using var finished = new CancellationTokenSource();
+        using (new AnalysisWatch(input, finished)) { }
+        input.SelectAll();
+        if (finished.IsCancellationRequested) throw new Exception("Completed analysis retained input handlers");
+    }
+
     internal async Task Smoke()
     {
+        CheckAnalysisWatch();
         Source.Text = "ephemeral";
         await Translate("fast");
         if (result?["model"]?.ToString() != "ECDICT" || Target.Text == "" || phonetic == "")

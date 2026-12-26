@@ -47,6 +47,7 @@ public partial class Shell
     void Reset()
     {
         Cancel();
+        study = null;
         result = null;
         edits.Clear();
         variant = 0;
@@ -164,15 +165,50 @@ public partial class Shell
         return true;
     }
 
+    // Watch only the English editor while its analysis is pending. Moving an
+    // insertion point without selecting text leaves a whole-text query valid.
+    sealed class AnalysisWatch : IDisposable
+    {
+        readonly TextBox input;
+        readonly CancellationTokenSource request;
+        readonly int start, length;
+
+        public AnalysisWatch(TextBox input, CancellationTokenSource request)
+        {
+            this.input = input;
+            this.request = request;
+            start = input.SelectionStart;
+            length = input.SelectionLength;
+            input.SelectionChanged += SelectionChanged;
+            input.TextChanged += TextChanged;
+        }
+
+        void SelectionChanged(object sender, RoutedEventArgs e)
+        {
+            if (input.SelectionLength != length || (length > 0 && input.SelectionStart != start))
+                request.Cancel();
+        }
+
+        void TextChanged(object sender, TextChangedEventArgs e) => request.Cancel();
+
+        public void Dispose()
+        {
+            input.SelectionChanged -= SelectionChanged;
+            input.TextChanged -= TextChanged;
+        }
+    }
+
     string expression = "", meaning = "", phonetic = "";
     async Task Analyze(string action)
     {
-        var selected = SelectedEnglish;
-        var text = selected.Length > 0 ? selected : English.Trim();
+        var input = EnglishSource ? Source : Target;
+        var selected = input.SelectedText.Trim();
+        var text = selected.Length > 0 ? selected : input.Text.Trim();
         if (text.Length == 0) { Report("请先输入英文或完成中译英"); return; }
         study?.Cancel();
         using var request = new CancellationTokenSource(TimeSpan.FromMinutes(4));
         study = request;
+        using var watch = new AnalysisWatch(input, request);
         var ct = request.Token;
         Add.Visibility = ContextPanel.Visibility = Visibility.Collapsed;
         foreach (Button b in Tabs.Children)
@@ -213,7 +249,6 @@ public partial class Shell
                 Add.Visibility = Visibility.Visible;
                 if (!hud && selected.Length > 0)
                 {
-                    var input = EnglishSource ? Source : Target;
                     int start = input.SelectionStart, end = start + input.SelectionLength;
                     int left = Math.Max(0, start - 100);
                     ContextText.Inlines.Clear();
@@ -246,7 +281,15 @@ public partial class Shell
                     .Select(t => $"{t!["text"]}　 {t["role"]}　 {t["pos"]} · {t["dep"]} → {t["head"]}"));
             }
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested) { Detail.Text = ex.Message; Report(ex.Message); }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            if (study == request)
+            {
+                Topic.Text = "分析已停止";
+                Detail.Text = "请选择当前内容重新分析。";
+            }
+        }
+        catch (Exception ex) { Detail.Text = ex.Message; Report(ex.Message); }
         finally { if (study == request) study = null; }
     }
 }
