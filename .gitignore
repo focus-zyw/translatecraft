@@ -13,7 +13,8 @@ dist/
 .mypy_cache/
 .ruff_cache/
 
-# Local temporary, generated launchers & OS files
+# Local design drafts & temporary files
+docs/ideas/
 TranslateCraft.lnk
 *.tmp
 *.log
