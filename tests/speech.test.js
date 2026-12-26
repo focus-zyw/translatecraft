@@ -336,3 +336,42 @@ test("late web preference failure cannot overwrite active practice progress", as
   assert.match(el("practice-saved").textContent, /0\/4/);
   player.stop();
 });
+
+test("reopening practice preserves a failed local choice until readback confirms it", async () => {
+  let release;
+  let prefs = { order: "both", rounds: 2, gap: 2 };
+  const patches = [];
+  const { el } = fixture("Hello", undefined, async body => {
+    if (body.prefs) {
+      patches.push(body.prefs);
+      return { ok: false, status: 503 };
+    }
+    const snapshot = { ...prefs };
+    if (patches.length && !release) await new Promise(resolve => { release = resolve; });
+    return { ok: true, json: () => ({ prefs: snapshot }) };
+  });
+  const panel = el("practice");
+  panel.open = true;
+  await panel.toggle();
+  const gap = el("practice-gap");
+  gap.value = "0";
+  gap.change();
+  await tick();
+  panel.open = false;
+  await panel.toggle();
+  prefs.rounds = 3;
+  panel.open = true;
+  await panel.toggle();
+  release();
+  await tick();
+  assert.equal(gap.value, "0");
+  assert.equal(el("practice-rounds").value, "3");
+  assert.match(el("practice-saved").textContent, /未保存/);
+  prefs.gap = 0;
+  await panel.toggle();
+  assert.doesNotMatch(el("practice-saved").textContent, /未保存/);
+  prefs.gap = 4;
+  await panel.toggle();
+  assert.equal(gap.value, "4");
+  assert.deepEqual(patches, [{ gap: 0 }]);
+});

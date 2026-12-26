@@ -47,6 +47,8 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   const progress = byId("practice-saved");
   let practiceRevision = 0;
   let latestPracticeWrite = 0;
+  // Keep failed choices local until a save or matching read confirms them.
+  const unsavedPrefs = new Map();
   let practiceWrites = Promise.resolve();
   let resumeAt = 0;
   let resumeKey = "";
@@ -80,8 +82,10 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       else if (plan) payload.stage = true;
       const saved = await exchange(payload);
       if (plan) plan.session = saved.session;
+      else for (const name of Object.keys(payload.prefs)) unsavedPrefs.delete(name);
     }).catch(error => {
       if (plan) plan.blocked = true;
+      else for (const [name, value] of Object.entries(body.prefs)) unsavedPrefs.set(name, value);
       if (plan ? (!current?.plan || current.plan === plan) : version === latestPracticeWrite) {
         progress.textContent = error.status === 409 ? "其他窗口已更新进度，本次训练不再保存" :
           "训练设置或进度未能保存到本机";
@@ -106,6 +110,8 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       if (revision !== practiceRevision || current?.plan) return;
       for (const [name, field] of [["order", order], ["rounds", rounds], ["gap", gap]]) {
         if (data.prefs[name] == null) continue;
+        if (unsavedPrefs.has(name) && data.prefs[name] !== unsavedPrefs.get(name)) continue;
+        unsavedPrefs.delete(name);
         const value = String(data.prefs[name]);
         if (field === order && savedOrder !== null) savedOrder = value;
         else field.value = value;
@@ -118,6 +124,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       resumeSession = data.session;
       resume.hidden = !resumeAt;
       progress.textContent = done ? (done === total ? "上次训练已完成" : `已练 ${done}/${total} 项，继续时从下一项开始`) : "";
+      if (unsavedPrefs.size) progress.textContent += " 训练设置未保存";
       return revision;
     } catch {
       if (revision === practiceRevision) progress.textContent = "本机训练记录暂不可用";
