@@ -13,8 +13,10 @@ class ContrastBankTests(unittest.TestCase):
     def test_production_bank_passes_full_cmu_validation(self):
         errors, stats = validate_bank(self.aliases, self.bank, check_cmu=True)
         self.assertEqual(errors, [])
-        self.assertGreaterEqual(stats["groups"], 12)
-        self.assertGreaterEqual(stats["verified_pairs"], 48)
+        self.assertGreaterEqual(stats["groups"], 30)
+        self.assertLessEqual(stats["groups"], 40)
+        self.assertGreaterEqual(stats["verified_pairs"], 400)
+        self.assertLessEqual(stats["verified_pairs"], 600)
         self.assertEqual(stats["draft_pairs"], 0)
         self.assertEqual(len(self.aliases["phonemes"]), 47)
         by_id = {g["id"]: g for g in self.bank["groups"]}
@@ -22,6 +24,11 @@ class ContrastBankTests(unittest.TestCase):
             self.assertIn(gid, by_id)
             self.assertGreaterEqual(len(by_id[gid]["pairs"]), 4)
             self.assertGreaterEqual(sum(len(p.get("frames") or []) for p in by_id[gid]["pairs"]), 4)
+        for special_id in ("special-final-consonant", "special-clusters", "special-dark-l",
+                           "special-epenthesis", "special-ed-ending", "special-s-ending", "special-word-stress"):
+            self.assertIn(special_id, by_id)
+            self.assertEqual(by_id[special_id]["category"], "special")
+            self.assertGreaterEqual(len(by_id[special_id]["pairs"]), 10)
 
     def test_all_32_legacy_keys_preserved(self):
         legacy = {

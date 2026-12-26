@@ -30,6 +30,7 @@ internal static class LabUnitTests
         Run("QuizStateMachineAndLateCallbackGuard", TestQuizStateMachine);
         Run("AbxContextKeysAndMultiModeMistakes", TestAbxContextAndMistakes);
         Run("GroupFilterSearchAndMultiGroupSoundLinks", TestGroupFilterAndSoundLinks);
+        Run("FullBatchCCoverageAndSpecialDrills", TestBatchCCoverageAndSpecialDrills);
 
         results.Add($"ALL {results.Count} C# LAB UNIT TESTS PASSED");
         var text = string.Join(Environment.NewLine, results);
@@ -178,12 +179,12 @@ internal static class LabUnitTests
         draftPair["legacyKey"] = null;
         draftPair["frames"] = new JsonArray();
         draftPair["status"] = "draft";
-        draftPair["words"]!.AsArray()[0]!["text"] = "dip";
-        draftPair["words"]!.AsArray()[0]!["ipa"] = "dɪp";
-        draftPair["words"]!.AsArray()[0]!["phones"] = new JsonArray("d", "ɪ", "p");
-        draftPair["words"]!.AsArray()[1]!["text"] = "deep";
-        draftPair["words"]!.AsArray()[1]!["ipa"] = "diːp";
-        draftPair["words"]!.AsArray()[1]!["phones"] = new JsonArray("d", "iː", "p");
+        draftPair["words"]!.AsArray()[0]!["text"] = "pip";
+        draftPair["words"]!.AsArray()[0]!["ipa"] = "pɪp";
+        draftPair["words"]!.AsArray()[0]!["phones"] = new JsonArray("p", "ɪ", "p");
+        draftPair["words"]!.AsArray()[1]!["text"] = "peep";
+        draftPair["words"]!.AsArray()[1]!["ipa"] = "piːp";
+        draftPair["words"]!.AsArray()[1]!["phones"] = new JsonArray("p", "iː", "p");
         withDraft["groups"]!.AsArray()[0]!["pairs"]!.AsArray().Add(draftPair);
         var loaded = ContrastBank.LoadJson(withDraft.ToJsonString());
         Assert(loaded.FindPair("pair-draft-sample") == null && loaded.DraftPairCount == 1, "Draft entry leaked into default bank");
@@ -398,6 +399,27 @@ internal static class LabUnitTests
         var fLinks = bank.GroupsForSound("f");
         Assert(fLinks.Count >= 2 && fLinks.Any(l => l.Group.Id == "cons-theta-f") && fLinks.Any(l => l.Group.Id == "cons-v-f"),
             "Multi-group sound mapping for /f/ failed");
+    }
+
+    static void TestBatchCCoverageAndSpecialDrills()
+    {
+        var bank = ContrastBank.Default;
+        Assert(bank.Groups.Count is >= 30 and <= 40, $"Expected 30-40 groups, got {bank.Groups.Count}");
+        Assert(bank.VerifiedPairCount is >= 400 and <= 600, $"Expected 400-600 verified pairs, got {bank.VerifiedPairCount}");
+        Assert(bank.DraftPairCount == 0, "Default bank must contain 0 unverified draft pairs");
+        foreach (var gid in new[] {
+            "special-final-consonant", "special-clusters", "special-dark-l",
+            "special-epenthesis", "special-ed-ending", "special-s-ending", "special-word-stress" })
+        {
+            var g = bank.FindGroup(gid) ?? throw new Exception("Missing special drill: " + gid);
+            Assert(g.Category == "special" && g.Pairs.Length >= 10, $"Special drill {gid} incomplete");
+        }
+        var stressGroup = bank.FindGroup("special-word-stress")!;
+        Assert(stressGroup.Pairs.All(p => p.Type == "word-stress" && !string.IsNullOrWhiteSpace(p.Words[0].SpokenText) && p.Words[0].AudioText != p.Words[1].AudioText),
+            "Word-stress drill must supply distinct spokenText carriers");
+
+        var specialOnly = PairQuizState.FilterGroups(bank, "special", "");
+        Assert(specialOnly.Count == 7, $"Expected 7 special groups, got {specialOnly.Count}");
     }
 }
 #endif

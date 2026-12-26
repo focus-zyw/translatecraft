@@ -211,6 +211,26 @@ internal sealed partial class PronunciationLab
         snapshot("lab-context-revealed");
         SwitchPairMode(PairMode.Compare);
 
+        // Batch C verification: >= 30 groups, >= 400 pairs, 7 special drills, Dual-Word Speaking Challenge
+        if (bank.Groups.Count < 30 || bank.VerifiedPairCount < 400) throw new Exception("Incomplete Batch C contrast bank");
+        SelectPairById("special-word-stress", bank.FindGroup("special-word-stress")!.Pairs[0].Id);
+        await Idle();
+        snapshot("lab-special");
+        SelectPairById("vowel-kit-fleece", "pair-ship-sheep");
+        SwitchPairMode(PairMode.DualSpeak);
+        var shipClip = await Fetch("ship", CancellationToken.None);
+        var sheepClip = await Fetch("sheep", CancellationToken.None);
+        int mistakesBeforeDual = Mistakes().Count;
+        // Inject quiet clip first — must never count as mistake
+        var quietClip = TranslateCraft.Clip.Analyze(new byte[shipClip.Format.AverageBytesPerSecond / 2], shipClip.Format);
+        InjectDualClipsForTest(quietClip, null);
+        if (Mistakes().Count != mistakesBeforeDual) throw new Exception("Quiet dual clip recorded as mistake");
+        // Inject valid clips and capture Dual-Word Speaking Challenge view
+        InjectDualClipsForTest(shipClip, sheepClip);
+        await Idle();
+        snapshot("lab-dual");
+        SwitchPairMode(PairMode.Compare);
+
         // Verify disk persistence of multi-mode history
         var reloadedHist = new LabHistory(HistoryPath);
         if (reloadedHist.Error != null

@@ -23,7 +23,7 @@ internal sealed partial class PronunciationLab
     readonly TextBlock elapsed = Text("", 13, "Muted");
     readonly DispatcherTimer meter = new() { Interval = TimeSpan.FromMilliseconds(70) };
     string deviceName = "系统默认";
-    string Target => pairs ? CurrentPair[chosen].Word : Current.Text;
+    string Target => pairs ? CurrentPair[chosen].Spoken : Current.Text;
 
     void MeterTick()
     {

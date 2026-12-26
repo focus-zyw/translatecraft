@@ -12,7 +12,12 @@ internal sealed record ContrastWord(
     [property: JsonPropertyName("phones")] string[] Phones,
     [property: JsonPropertyName("cmu")] string? Cmu = null,
     [property: JsonPropertyName("stress")] int[]? Stress = null,
-    [property: JsonPropertyName("senseNoteZh")] string? SenseNoteZh = null);
+    [property: JsonPropertyName("senseNoteZh")] string? SenseNoteZh = null,
+    [property: JsonPropertyName("spokenText")] string? SpokenText = null,
+    [property: JsonPropertyName("cmuWord")] string? CmuWord = null)
+{
+    [JsonIgnore] public string AudioText => string.IsNullOrWhiteSpace(SpokenText) ? Text : SpokenText;
+}
 
 internal sealed record ContrastFrame(
     [property: JsonPropertyName("id")] string Id,

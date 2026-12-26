@@ -186,14 +186,14 @@ internal sealed partial class PronunciationLab : UserControl
     }
     internal void Leave()
     {
-        Stop(); quizState.ResetToCompare(0); ForgetRecording(); reference = null; cache.Clear(); reviewing = false; retry.Clear();
+        Stop(); quizState.ResetToCompare(0); ClearDual(); ForgetRecording(); reference = null; cache.Clear(); reviewing = false; retry.Clear();
         trace.Audio = null;
     }
     void ChangeVoice()
     {
         Stop();
         if (principles) { MapNote(); return; }
-        if (pairs) { UpdateTracks(); if (quiz && !answered) Replay(); else Tell("朗读设置已更新"); }
+        if (pairs) { ClearDual(); UpdateTracks(); if (quiz && !answered) Replay(); else if (quizState.Mode == PairMode.DualSpeak) BuildPairs(); else Tell("朗读设置已更新"); }
         else if (analysis == null) Reload();
         else { reference = null; trace.Audio = null; trace.InvalidateVisual(); UpdateTracks(); Prepare(); }
     }
@@ -320,7 +320,7 @@ internal sealed partial class PronunciationLab : UserControl
             recordingBar.Children.Add(Btn("听自己", () => Execute(ct => player.Play(mine, ct))));
             recordingBar.Children.Add(Btn("对比", () => Execute(async ct =>
             {
-                var sample = pairs ? CurrentPair[chosen].Word : Current.Text;
+                var sample = pairs ? CurrentPair[chosen].Spoken : Current.Text;
                 Tell("参考 · " + sample);
                 var track = await Fetch(sample, ct);
                 ct.ThrowIfCancellationRequested();

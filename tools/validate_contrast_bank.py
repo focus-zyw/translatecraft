@@ -190,25 +190,26 @@ def validate_bank(aliases_data: dict, bank_data: dict, *, check_cmu: bool = True
 
                 cmu = w.get("cmu")
                 if check_cmu and cmu:
-                    raw_entry = cmudict.get(w["text"].strip().lower())
+                    cmu_word = (w.get("cmuWord") or w["text"]).strip().lower()
+                    raw_entry = cmudict.get(cmu_word)
                     if raw_entry is None:
-                        errors.append(f"{pid}[{side_idx}]: word {w['text']!r} not found in offline CMUdict")
+                        errors.append(f"{pid}[{side_idx}]: word {cmu_word!r} not found in offline CMUdict")
                     else:
                         valid_readings = raw_entry.split("\t")
                         if cmu not in valid_readings:
                             errors.append(
-                                f"{pid}[{side_idx}]: cmu {cmu!r} for {w['text']!r} not in CMUdict readings {valid_readings}"
+                                f"{pid}[{side_idx}]: cmu {cmu!r} for {cmu_word!r} not in CMUdict readings {valid_readings}"
                             )
                         else:
                             cmu_canon, cmu_stress = arpabet_to_canonical(cmu)
                             if cmu_canon != phones:
                                 errors.append(
-                                    f"{pid}[{side_idx}]: phones {phones} disagree with CMUdict {cmu_canon} for {w['text']!r}"
+                                    f"{pid}[{side_idx}]: phones {phones} disagree with CMUdict {cmu_canon} for {cmu_word!r}"
                                 )
                             declared_stress = w.get("stress")
                             if declared_stress is not None and declared_stress != cmu_stress:
                                 errors.append(
-                                    f"{pid}[{side_idx}]: stress {declared_stress} disagrees with CMUdict {cmu_stress} for {w['text']!r}"
+                                    f"{pid}[{side_idx}]: stress {declared_stress} disagrees with CMUdict {cmu_stress} for {cmu_word!r}"
                                 )
 
             if ptype == "minimal" and cat != "special" and len(contrast) == 2:

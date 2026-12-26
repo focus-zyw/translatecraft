@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -7,7 +8,7 @@ namespace TranslateCraft;
 
 internal sealed partial class PronunciationLab
 {
-    internal sealed record Example(string Word, string Ipa, string Meaning);
+    internal sealed record Example(string Word, string Ipa, string Meaning, string Spoken);
 
     ContrastBank bank = ContrastBank.Default;
     readonly PairQuizState quizState = new();
@@ -19,6 +20,10 @@ internal sealed partial class PronunciationLab
     const int PairsPerPage = 12;
     bool alternating;
     TextBlock? abxStatusText;
+    readonly Clip?[] dualClips = [null, null];
+    readonly JsonNode?[] dualScores = [null, null];
+    int dualRecordingSide = -1;
+    bool dualCompleted;
 
     internal ContrastBank Bank => bank;
     internal PairQuizState QuizState => quizState;
@@ -30,12 +35,37 @@ internal sealed partial class PronunciationLab
     int correct => quizState.Correct;
     int attempts => quizState.Attempts;
 
+    void ClearDual()
+    {
+        dualClips[0] = dualClips[1] = null;
+        dualScores[0] = dualScores[1] = null;
+        dualRecordingSide = -1;
+        dualCompleted = false;
+    }
+
+    internal void InjectDualClipsForTest(Clip? first, Clip? second)
+    {
+        dualClips[0] = first;
+        dualClips[1] = second;
+        dualScores[0] = dualScores[1] = null;
+        dualRecordingSide = -1;
+        dualCompleted = false;
+        if (pairs && quizState.Mode == PairMode.DualSpeak) BuildPairs();
+    }
+
+    internal static string FormatGroupLabel(ContrastGroup g, int side) =>
+        g.Category == "special" ? g.Labels[side] : "/" + g.Labels[side] + "/";
+
+    internal static string FormatGroupContrast(ContrastGroup g) =>
+        g.Category == "special" ? $"{g.Labels[0]} · {g.Labels[1]}" : $"/{g.Labels[0]}–{g.Labels[1]}/";
+
     internal void UseBank(ContrastBank customBank)
     {
         bank = customBank ?? throw new ArgumentNullException(nameof(customBank));
         categoryFilter = "all";
         pairSearchQuery = "";
         pairListPage = 0;
+        ClearDual();
         EnsureValidPairSelection();
     }
 
@@ -118,7 +148,7 @@ internal sealed partial class PronunciationLab
             var p = CurrentPairData;
             var left = p.Words[quizState.CanonicalSide(0)];
             var right = p.Words[quizState.CanonicalSide(1)];
-            return [new(left.Text, left.Ipa, left.MeaningZh), new(right.Text, right.Ipa, right.MeaningZh)];
+            return [new(left.Text, left.Ipa, left.MeaningZh, left.AudioText), new(right.Text, right.Ipa, right.MeaningZh, right.AudioText)];
         }
     }
 
@@ -129,7 +159,7 @@ internal sealed partial class PronunciationLab
 
     void ChangePair(int gIndex, int pIndex)
     {
-        reviewing = false; retry.Clear();
+        reviewing = false; retry.Clear(); ClearDual();
         var visible = FilteredGroups;
         int gi = ((gIndex % visible.Count) + visible.Count) % visible.Count;
         var g = visible[gi];
@@ -146,7 +176,7 @@ internal sealed partial class PronunciationLab
 
     internal void SelectPairById(string groupId, string pairId, int preferredSide = 0)
     {
-        reviewing = false; retry.Clear();
+        reviewing = false; retry.Clear(); ClearDual();
         currentGroupId = groupId;
         currentPairId = pairId;
         EnsureValidPairSelection();
@@ -156,16 +186,23 @@ internal sealed partial class PronunciationLab
         Reload();
     }
 
-    void SwitchPairMode(PairMode targetMode)
+    internal void SwitchPairMode(PairMode targetMode)
     {
         if (quizState.Mode == targetMode) return;
         Stop();
         ForgetRecording();
+        ClearDual();
         alternating = false;
         reviewing = false; retry.Clear();
         if (targetMode == PairMode.Compare)
         {
             quizState.ResetToCompare(0);
+            BuildPairs();
+            return;
+        }
+        if (targetMode == PairMode.DualSpeak)
+        {
+            quizState.EnterDualSpeak();
             BuildPairs();
             return;
         }
@@ -175,12 +212,12 @@ internal sealed partial class PronunciationLab
     Button GroupPickerButton(IReadOnlyList<ContrastGroup> visibleGroups, int groupIndex)
     {
         var g = CurrentGroup;
-        var button = Btn($"{groupIndex + 1:00} / {visibleGroups.Count:00}  ·  /{g.Labels[0]}–{g.Labels[1]}/  ⌄");
+        var button = Btn($"{groupIndex + 1:00} / {visibleGroups.Count:00}  ·  {FormatGroupContrast(g)}  ⌄");
         button.FontSize = 13;
         button.Padding = new Thickness(10, 5, 10, 5);
         button.Click += (_, _) =>
         {
-            var menu = new ContextMenu { PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, MaxHeight = 360 };
+            var menu = new ContextMenu { PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, MaxHeight = 400 };
             for (int i = 0; i < visibleGroups.Count; i++)
             {
                 var targetGroup = visibleGroups[i];
@@ -188,7 +225,7 @@ internal sealed partial class PronunciationLab
                 var frameCount = targetGroup.Pairs.Sum(p => p.Frames?.Length ?? 0);
                 var entry = new MenuItem
                 {
-                    Header = $"{idx + 1:00}. /{targetGroup.Labels[0]}–{targetGroup.Labels[1]}/   {targetGroup.TitleZh}  ({targetGroup.Pairs.Length}对{(frameCount > 0 ? $" · {frameCount}句" : "")})",
+                    Header = $"{idx + 1:00}. {FormatGroupContrast(targetGroup)}   {targetGroup.TitleZh}  ({targetGroup.Pairs.Length}对{(frameCount > 0 ? $" · {frameCount}句" : "")})",
                     IsChecked = targetGroup.Id == g.Id
                 };
                 entry.Click += (_, _) => ChangePair(idx, 0);
@@ -220,6 +257,7 @@ internal sealed partial class PronunciationLab
             {
                 if (categoryFilter == k) return;
                 categoryFilter = k;
+                ClearDual();
                 var nextList = PairQuizState.FilterGroups(bank, categoryFilter, pairSearchQuery);
                 if (nextList.Count > 0 && !nextList.Any(x => x.Id == currentGroupId))
                 {
@@ -264,6 +302,7 @@ internal sealed partial class PronunciationLab
                 Tell($"未找到匹配「{pairSearchQuery}」的音组");
                 return;
             }
+            ClearDual();
             if (!matches.Any(x => x.Id == currentGroupId))
             {
                 currentGroupId = matches[0].Id;
@@ -281,7 +320,7 @@ internal sealed partial class PronunciationLab
         filterRow.Children.Add(searchBtn);
         if (!string.IsNullOrEmpty(pairSearchQuery))
         {
-            var clearBtn = Btn("清空", () => { pairSearchQuery = ""; quizState.ResetToCompare(0); Reload(); });
+            var clearBtn = Btn("清空", () => { pairSearchQuery = ""; ClearDual(); quizState.ResetToCompare(0); Reload(); });
             clearBtn.FontSize = 13; clearBtn.Padding = new Thickness(8, 4, 8, 4);
             filterRow.Children.Add(clearBtn);
         }
@@ -299,12 +338,13 @@ internal sealed partial class PronunciationLab
             PairMode.Blind => $"     盲听   {correct} / {attempts} 正确",
             PairMode.Abx => $"     ABX 辨音   {correct} / {attempts} 正确",
             PairMode.Context => $"     句中辨音   {correct} / {attempts} 正确",
+            PairMode.DualSpeak => "     双词发音挑战（离线自听对照）",
             _ => $"     {set.TitleZh}"
         };
         var name = Row(
-            Text($"/{set.Labels[0]}/", 32, "Ink", "Segoe UI"),
+            Text(FormatGroupLabel(set, 0), set.Category == "special" ? 26 : 32, "Ink", "Segoe UI"),
             Text("   vs.   ", 19, "Muted", "Georgia"),
-            Text($"/{set.Labels[1]}/", 32, "Ink", "Segoe UI"),
+            Text(FormatGroupLabel(set, 1), set.Category == "special" ? 26 : 32, "Ink", "Segoe UI"),
             Text(modeSubtitle, 16));
         page.Children.Add(Split(name, Btn("练习记录", ShowHistory), new Thickness(0, 2, 0, 10)));
 
@@ -323,79 +363,88 @@ internal sealed partial class PronunciationLab
         AddModePill(PairMode.Blind, "随机盲听");
         AddModePill(PairMode.Abx, "ABX 辨音", true, "依次听 A、B、X，判断 X 与 A 还是 B 相同");
         AddModePill(PairMode.Context, "句中辨音", groupHasFrames, groupHasFrames ? "听完整英语句子，辨别空槽中的目标词" : "当前音组暂无已审校句框");
-        var metaBadge = Text($"{categoryLabel} · {activePairs.Count} 对" + (CurrentPairData.LocaleNoteZh is { Length: > 0 } ln ? " · " + ln : ""), 12, "Muted");
+        AddModePill(PairMode.DualSpeak, "双词挑战", true, "两词分别录制与本地自听对比，可选单次目标音反馈");
+        var metaNote = CurrentPairData.LocaleNoteZh ?? set.LocaleNoteZh;
+        var metaBadge = Text($"{categoryLabel} · {activePairs.Count} 对" + (metaNote is { Length: > 0 } ln ? " · " + ln : ""), 12, "Muted");
         page.Children.Add(Split(modeBar, metaBadge, new Thickness(0, 0, 0, 6)));
 
-        // ABX sequence banner
-        if (quizState.Mode == PairMode.Abx)
+        if (quizState.Mode == PairMode.DualSpeak)
         {
-            var abxPanel = new DockPanel();
-            abxStatusText = Text(AbxStatusCaption(), 14, "Accent");
-            var basisBadge = Text(api.Provider == "local" ? "基础匹配 · 同源本机合成音（独立统计）" : "基础匹配 · 同源云端合成音（独立统计）", 12, "Muted");
-            DockPanel.SetDock(basisBadge, Dock.Right);
-            abxPanel.Children.Add(basisBadge);
-            abxPanel.Children.Add(abxStatusText);
-            var abxCard = new Border { Child = abxPanel, Padding = new Thickness(14, 9, 14, 9), CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 0, 12) };
-            abxCard.SetResourceReference(Border.BackgroundProperty, "Tint");
-            page.Children.Add(abxCard);
-        }
-
-        // Sentence-in-context cloze banner
-        if (quizState.Mode == PairMode.Context && CurrentContextFrame is ContrastFrame frame)
-        {
-            var stack = new StackPanel();
-            int canonAns = quizState.CanonicalSide(answer);
-            string displaySentence = answered ? PairQuizState.FillSentence(frame, CurrentPairData.Words[canonAns].Text) : frame.Sentence;
-            var sentenceBlock = Text(displaySentence, 23, "Ink", "Georgia");
-            stack.Children.Add(sentenceBlock);
-            var subLine = answered
-                ? Text($"原句释义：{frame.MeaningZh[canonAns]}", 14, "Pitch")
-                : Text("完整听句子，判断空槽处听到的词（两个选项语法和语义均成立）", 13, "Muted");
-            subLine.Margin = new Thickness(0, 6, 0, 0);
-            stack.Children.Add(subLine);
-            var box = new Border { Child = stack, Padding = new Thickness(18, 14, 18, 14), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 12) };
-            box.SetResourceReference(Border.BackgroundProperty, "Side");
-            box.SetResourceReference(Border.BorderBrushProperty, "Line");
-            page.Children.Add(box);
-        }
-
-        // Two choice / compare cards
-        page.Children.Add(Split(Card(0), Card(1), new Thickness(0), true));
-        if (!quiz) page.Children.Add(tracks);
-
-        // Action row
-        if (quiz)
-        {
-            var controls = Row(
-                Btn(quizState.Mode == PairMode.Context ? "重听原句" : quizState.Mode == PairMode.Abx ? "重播 A·B·X" : "再听一次", Replay),
-                Btn("返回对照", () => SwitchPairMode(PairMode.Compare)));
-            if (answered) controls.Children.Add(Btn(reviewing && retry.Count == 0 ? "完成重练" : "下一题", () => StartQuestion(), true));
-            page.Children.Add(Split(controls, Text(answered ? "Enter 继续    空格重听" : "按 1 / 2 作答    空格重听", 14, "Muted"), new Thickness(0, 13, 0, 8)));
+            BuildDualSpeakSection(set);
         }
         else
         {
-            RecordControls();
-            page.Children.Add(Split(Row(Btn(alternating ? "停止交替" : "交替播放", Alternate), Btn("开始盲听", () => SwitchPairMode(PairMode.Blind), true)), recordingBar, new Thickness(0, 13, 0, 8)));
+            // ABX sequence banner
+            if (quizState.Mode == PairMode.Abx)
+            {
+                var abxPanel = new DockPanel();
+                abxStatusText = Text(AbxStatusCaption(), 14, "Accent");
+                var basisBadge = Text(api.Provider == "local" ? "基础匹配 · 同源本机合成音（独立统计）" : "基础匹配 · 同源云端合成音（独立统计）", 12, "Muted");
+                DockPanel.SetDock(basisBadge, Dock.Right);
+                abxPanel.Children.Add(basisBadge);
+                abxPanel.Children.Add(abxStatusText);
+                var abxCard = new Border { Child = abxPanel, Padding = new Thickness(14, 9, 14, 9), CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 0, 12) };
+                abxCard.SetResourceReference(Border.BackgroundProperty, "Tint");
+                page.Children.Add(abxCard);
+            }
+
+            // Sentence-in-context cloze banner
+            if (quizState.Mode == PairMode.Context && CurrentContextFrame is ContrastFrame frame)
+            {
+                var stack = new StackPanel();
+                int canonAns = quizState.CanonicalSide(answer);
+                string displaySentence = answered ? PairQuizState.FillSentence(frame, CurrentPairData.Words[canonAns].Text) : frame.Sentence;
+                var sentenceBlock = Text(displaySentence, 23, "Ink", "Georgia");
+                stack.Children.Add(sentenceBlock);
+                var subLine = answered
+                    ? Text($"原句释义：{frame.MeaningZh[canonAns]}", 14, "Pitch")
+                    : Text("完整听句子，判断空槽处听到的词（两个选项语法和语义均成立）", 13, "Muted");
+                subLine.Margin = new Thickness(0, 6, 0, 0);
+                stack.Children.Add(subLine);
+                var box = new Border { Child = stack, Padding = new Thickness(18, 14, 18, 14), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 12) };
+                box.SetResourceReference(Border.BackgroundProperty, "Side");
+                box.SetResourceReference(Border.BorderBrushProperty, "Line");
+                page.Children.Add(box);
+            }
+
+            // Two choice / compare cards
+            page.Children.Add(Split(Card(0), Card(1), new Thickness(0), true));
+            if (!quiz) page.Children.Add(tracks);
+
+            // Action row
+            if (quiz)
+            {
+                var controls = Row(
+                    Btn(quizState.Mode == PairMode.Context ? "重听原句" : quizState.Mode == PairMode.Abx ? "重播 A·B·X" : "再听一次", Replay),
+                    Btn("返回对照", () => SwitchPairMode(PairMode.Compare)));
+                if (answered) controls.Children.Add(Btn(reviewing && retry.Count == 0 ? "完成重练" : "下一题", () => StartQuestion(), true));
+                page.Children.Add(Split(controls, Text(answered ? "Enter 继续    空格重听" : "按 1 / 2 作答    空格重听", 14, "Muted"), new Thickness(0, 13, 0, 8)));
+            }
+            else
+            {
+                RecordControls();
+                page.Children.Add(Split(Row(Btn(alternating ? "停止交替" : "交替播放", Alternate), Btn("开始盲听", () => SwitchPairMode(PairMode.Blind), true)), recordingBar, new Thickness(0, 13, 0, 8)));
+            }
+
+            note.Margin = new Thickness(0, 4, 0, 14); page.Children.Add(note);
+            if (!quiz) page.Children.Add(report);
+            Tell(quiz
+                ? (answered ? "正确读音 · " + CurrentPair[answer].Word : quizState.Mode == PairMode.Abx ? "准备播放 A → B → X…" : quizState.Mode == PairMode.Context ? "准备播放完整例句…" : "准备盲听…")
+                : "点击卡片听单词。音标采用美式教学标注，朗读口音可切换。");
         }
 
-        note.Margin = new Thickness(0, 4, 0, 14); page.Children.Add(note);
-        if (!quiz) page.Children.Add(report);
-        Tell(quiz
-            ? (answered ? "正确读音 · " + CurrentPair[answer].Word : quizState.Mode == PairMode.Abx ? "准备播放 A → B → X…" : quizState.Mode == PairMode.Context ? "准备播放完整例句…" : "准备盲听…")
-            : "点击卡片听单词。音标采用美式教学标注，朗读口音可切换。");
         page.Children.Add(Rule());
-
         var how = Text("发音要领", 16); how.FontWeight = FontWeights.SemiBold; how.Margin = new Thickness(0, 12, 0, 8);
         page.Children.Add(how);
-        Border Hint(string ipa, string hint, string color)
+        Border Hint(string label, string hint, string color)
         {
-            var stack = new StackPanel(); stack.Children.Add(Text("/" + ipa + "/", 19, color, "Segoe UI"));
+            var stack = new StackPanel(); stack.Children.Add(Text(label, 18, color, "Segoe UI"));
             var description = Text(hint, 14, "Muted"); description.LineHeight = 22; description.Margin = new Thickness(0, 5, 0, 0);
             stack.Children.Add(description);
             var b = new Border { Child = stack, Padding = new Thickness(14, 0, 0, 0), Margin = new Thickness(0, 0, 22, 0), BorderThickness = new Thickness(3, 0, 0, 0) };
             b.SetResourceReference(Border.BorderBrushProperty, color); return b;
         }
-        page.Children.Add(Split(Hint(set.Labels[0], set.TipsZh[0], "Accent"), Hint(set.Labels[1], set.TipsZh[1], "Pitch"), new Thickness(0, 0, 0, 12), true));
+        page.Children.Add(Split(Hint(FormatGroupLabel(set, 0), set.TipsZh[0], "Accent"), Hint(FormatGroupLabel(set, 1), set.TipsZh[1], "Pitch"), new Thickness(0, 0, 0, 12), true));
         page.Children.Add(Rule());
 
         // Paginated same-group pair pills
@@ -412,13 +461,17 @@ internal sealed partial class PronunciationLab
             {
                 if (quizState.Mode == PairMode.Context)
                 {
-                    if (!hasFrame) { Tell("该词对暂无句框，请在对照、盲听或 ABX 模式练习"); return; }
+                    if (!hasFrame) { Tell("该词对暂无句框，请在对照、盲听、ABX 或双词挑战模式练习"); return; }
                     currentPairId = targetPairId;
                     StartQuestionInMode(PairMode.Context, advancePair: false);
                 }
+                else if (quizState.Mode == PairMode.DualSpeak)
+                {
+                    Stop(); ClearDual(); currentPairId = targetPairId; BuildPairs();
+                }
                 else SelectPairById(set.Id, targetPairId);
             });
-            b.FontFamily = new FontFamily("Georgia"); b.FontSize = 16;
+            b.FontFamily = new FontFamily("Georgia"); b.FontSize = 15;
             more.Children.Add(b);
         }
         if (totalPages > 1)
@@ -432,6 +485,205 @@ internal sealed partial class PronunciationLab
             more.Children.Add(next);
         }
         page.Children.Add(more);
+    }
+
+    void BuildDualSpeakSection(ContrastGroup set)
+    {
+        var notice = new Border { Padding = new Thickness(14, 9, 14, 9), CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 0, 12) };
+        notice.SetResourceReference(Border.BackgroundProperty, "Tint");
+        notice.Child = Text("两词分开录制与本地自听，可完全离线完成。可选云端评测仅作单次目标音反馈，不能仅凭两个总分推断已稳定区分两个音；未录、静音、取消或网络失败均不计错。", 13, "Ink");
+        page.Children.Add(notice);
+
+        page.Children.Add(Split(DualCard(set, 0), DualCard(set, 1), new Thickness(0), true));
+
+        bool bothReady = dualClips[0] is { Quiet: false } && dualClips[1] is { Quiet: false };
+        var compareAll = Btn("交替自听对照 (A → B)", DualCompareBoth, bothReady);
+        compareAll.IsEnabled = bothReady && !player.Recording;
+        var finishBtn = Btn(dualCompleted ? "✓ 已记入今日练习" : "完成本轮双词自听", async () =>
+        {
+            if (!bothReady || dualCompleted) return;
+            dualCompleted = true;
+            await Complete(ContrastBank.CanonicalTaskKey(CurrentPairData, "dual-speak"), "shadow", "complete");
+            BuildPairs();
+            Tell("已记录本轮双词发音自听练习（仅计完成，不判错）");
+        });
+        finishBtn.IsEnabled = bothReady && !dualCompleted && !player.Recording;
+        var clearBtn = Btn("清空录音", () => { Stop(); ClearDual(); BuildPairs(); Tell("已清空内存中的双词录音"); });
+        clearBtn.IsEnabled = (dualClips[0] != null || dualClips[1] != null) && !player.Recording;
+        var controls = Row(compareAll, finishBtn, clearBtn, Btn("返回对照", () => SwitchPairMode(PairMode.Compare)));
+        UIElement rightStatus = player.Recording && dualRecordingSide >= 0 ? Row(level, elapsed) : Text("录音仅暂存内存，切词自动丢弃", 12, "Muted");
+        page.Children.Add(Split(controls, rightStatus, new Thickness(0, 12, 0, 6)));
+
+        note.Margin = new Thickness(0, 4, 0, 12);
+        page.Children.Add(note);
+        if (string.IsNullOrEmpty(note.Text))
+            Tell("请分别录制左右两个词，随后点击「交替自听对照」检查自己的发音差异。");
+    }
+
+    Border DualCard(ContrastGroup set, int side)
+    {
+        var example = CurrentPair[side];
+        var clip = dualClips[side];
+        var score = dualScores[side];
+        var accent = side == 0 ? "Accent" : "Pitch";
+        var stack = new StackPanel();
+        var head = Split(
+            Row(Text(example.Word, 28, "Ink", "Georgia"), Text($"   /{example.Ipa}/", 16, "Muted", "Segoe UI")),
+            Text(FormatGroupLabel(set, side), 16, accent, "Segoe UI"),
+            new Thickness(0, 0, 0, 4));
+        stack.Children.Add(head);
+        string statusStr = dualRecordingSide == side && player.Recording ? "正在录音…"
+            : clip == null ? "尚未录制（不计错）"
+            : clip.Quiet ? $"录音过轻 ({clip.Duration:F1} s) · 不计错，请靠近麦克风重录"
+            : $"已录制 {clip.Duration:F1} s · 可本地回放对比";
+        stack.Children.Add(Text($"{example.Meaning}   ·   {statusStr}", 13, clip is { Quiet: false } ? "Pitch" : "Muted"));
+
+        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        actions.Children.Add(Btn("▶ 听参考", () => Listen(example.Spoken)));
+        bool thisRecording = player.Recording && dualRecordingSide == side;
+        var recBtn = Btn(thisRecording ? "结束录音" : (clip == null ? "录音" : "重录"), () => DualRecord(side), thisRecording || clip == null);
+        recBtn.IsEnabled = !player.Recording || thisRecording;
+        actions.Children.Add(recBtn);
+        if (clip != null && !player.Recording)
+        {
+            actions.Children.Add(Btn("听自己", () => Execute(ct => player.Play(clip, ct))));
+            actions.Children.Add(Btn("参考+自己", () => Execute(async ct =>
+            {
+                Tell("参考 · " + example.Word);
+                var refClip = await Fetch(example.Spoken, ct);
+                await player.Play(refClip, ct);
+                await Task.Delay(300, ct);
+                Tell("我的录音 · " + example.Word);
+                await player.Play(clip, ct);
+                Tell("单侧对比完成");
+            })));
+            if (!clip.Quiet)
+                actions.Children.Add(Btn("目标音评测", () => DualAssess(side)));
+        }
+        stack.Children.Add(actions);
+
+        if (score != null)
+        {
+            var summary = FormatDualTargetFeedback(score, set.Contrast[side], Lang);
+            var fb = Text(summary, 13, "Accent");
+            fb.Margin = new Thickness(0, 10, 0, 0);
+            stack.Children.Add(fb);
+        }
+
+        var box = new Border
+        {
+            Child = stack,
+            Padding = new Thickness(18, 14, 18, 14),
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            Margin = side == 0 ? new Thickness(0, 0, 10, 0) : new Thickness(10, 0, 0, 0)
+        };
+        box.SetResourceReference(Border.BackgroundProperty, "Side");
+        box.SetResourceReference(Border.BorderBrushProperty, clip is { Quiet: false } ? accent : "Line");
+        return box;
+    }
+
+    static string FormatDualTargetFeedback(JsonNode result, string targetSoundId, string lang)
+    {
+        var words = result["Words"]?.AsArray().OfType<JsonObject>().ToArray() ?? [];
+        var phones = words.SelectMany(w => (w["Phonemes"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>()).ToList();
+        var matched = phones.Where(p => PhonemeCatalog.Default.Resolve(p["Phoneme"]?.ToString() ?? "", lang).Entry?.Id == targetSoundId).ToList();
+        if (matched.Count > 0)
+        {
+            var items = matched.Select(p => $"/{p["Phoneme"]}/ {Mark(Accuracy(p))}");
+            return "目标音单次反馈：" + string.Join(" · ", items) + "（仅作本次发音参考）";
+        }
+        var overall = Accuracy(result);
+        return $"单次识别准确度：{Mark(overall)}（未单独命中目标音素段，请结合自听判断）";
+    }
+
+    void DualRecord(int side)
+    {
+        if (player.Recording && dualRecordingSide == side) { player.Finish(); return; }
+        var example = CurrentPair[side];
+        Execute(async ct =>
+        {
+            dualRecordingSide = side;
+            dualScores[side] = null;
+            dualCompleted = false;
+            Tell($"正在录制 {example.Word} · 再次点击结束，最长 20 秒");
+            var pending = player.Capture(ct);
+            MeterTick(); meter.Start();
+            BuildPairs();
+            Clip clip;
+            try { clip = await pending; }
+            finally
+            {
+                if (!ct.IsCancellationRequested) meter.Stop();
+                dualRecordingSide = -1;
+            }
+            ct.ThrowIfCancellationRequested();
+            dualClips[side] = clip;
+            BuildPairs();
+            Tell(clip.Quiet
+                ? $"{example.Word} 录音音量偏低（不计错），请靠近麦克风重录。"
+                : $"已录制 {example.Word} ({clip.Duration:F1} s) · 仅存于内存");
+        });
+    }
+
+    void DualCompareBoth()
+    {
+        if (dualClips[0] is not { Quiet: false } clipA || dualClips[1] is not { Quiet: false } clipB)
+        {
+            Tell("请先完成左右两词的有效录音（未录或静音不计错）");
+            return;
+        }
+        var ex = CurrentPair;
+        Execute(async ct =>
+        {
+            var refA = await Fetch(ex[0].Spoken, ct);
+            var refB = await Fetch(ex[1].Spoken, ct);
+            Tell($"参考 A · {ex[0].Word}");
+            await player.Play(refA, ct);
+            await Task.Delay(250, ct);
+            Tell($"我的 A · {ex[0].Word}");
+            await player.Play(clipA, ct);
+            await Task.Delay(450, ct);
+            Tell($"参考 B · {ex[1].Word}");
+            await player.Play(refB, ct);
+            await Task.Delay(250, ct);
+            Tell($"我的 B · {ex[1].Word}");
+            await player.Play(clipB, ct);
+            Tell("双词交替自听对比完成 · 仔细辨听两词目标音差异");
+        });
+    }
+
+    void DualAssess(int side)
+    {
+        var clip = dualClips[side];
+        if (clip == null || clip.Quiet || assessing) { Tell("请先录制清晰音频后再请求目标音评测（未录或静音不计错）"); return; }
+        var example = CurrentPair[side];
+        var lang = Lang;
+        Stop();
+        if (MessageBox.Show(Window.GetWindow(this),
+            $"将「{example.Word}」本次 {clip.Duration:F1} 秒录音发送至 Microsoft Azure Speech（{lang}），仅用于单次目标音反馈，会消耗你的语音服务额度。\n\n注意：两词各自评分不能直接等价于区分能力。\n是否继续发送？",
+            "双词挑战 · 目标音评测", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
+            || dualClips[side] != clip || !IsVisible) return;
+        Execute(async ct =>
+        {
+            assessing = true;
+            Tell($"正在获取「{example.Word}」目标音反馈…");
+            try
+            {
+                var result = await api.Request("/api/speech/assess", new { text = example.Spoken, lang, pcm = clip.Samples, consent = true }, ct);
+                ct.ThrowIfCancellationRequested();
+                if (dualClips[side] == clip)
+                {
+                    dualScores[side] = result;
+                    SaveTake(example.Spoken, lang, result);
+                    BuildPairs();
+                    Tell($"已更新「{example.Word}」单次目标音反馈");
+                }
+            }
+            catch (OperationCanceledException) { Tell("已取消评测（不计错）"); }
+            catch (Exception ex) { Tell($"云端评测暂不可用（不计错，仍可本地自听）：{ex.Message}"); }
+            finally { assessing = false; }
+        });
     }
 
     string AbxStatusCaption() => quizState.AbxStep switch
@@ -461,18 +713,19 @@ internal sealed partial class PronunciationLab
             grid.SetResourceReference(Panel.BackgroundProperty, "Tint");
             if (!quiz || answered)
             {
-                var letter = Text(set.Labels[canonical], 88, accent, "Georgia");
-                letter.HorizontalAlignment = HorizontalAlignment.Right; letter.Opacity = .25; letter.Margin = new Thickness(0, 0, 34, 0);
+                var letter = Text(set.Labels[canonical], set.Category == "special" ? 42 : 88, accent, "Georgia");
+                letter.HorizontalAlignment = HorizontalAlignment.Right; letter.VerticalAlignment = VerticalAlignment.Bottom;
+                letter.Opacity = .22; letter.Margin = new Thickness(0, 0, 26, 12);
                 grid.Children.Add(letter);
             }
         }
         var lex = new StackPanel { Margin = new Thickness(26, quizState.Mode == PairMode.Context ? 16 : 22, 10, 0) };
         string slotBadge = i == 0 ? "A" : "B";
-        lex.Children.Add(Text(quizState.Mode == PairMode.Abx ? $"{slotBadge}   {example.Word}" : example.Word, 33, "Ink", "Georgia"));
+        lex.Children.Add(Text(quizState.Mode == PairMode.Abx ? $"{slotBadge}   {example.Word}" : example.Word, example.Word.Length > 10 ? 27 : 33, "Ink", "Georgia"));
         string detailLine = quiz && !answered
             ? (quizState.Mode == PairMode.Abx ? "ABX 辨音中 · 作答后显示音标与释义" : quizState.Mode == PairMode.Context ? "句中辨音中 · 作答后显示音标与释义" : "盲听中 · 作答后显示音标与释义")
             : $"/{example.Ipa}/    {example.Meaning}";
-        lex.Children.Add(Text(detailLine, quiz && !answered ? 13 : 17, quiz && !answered ? "Muted" : "Ink"));
+        lex.Children.Add(Text(detailLine, quiz && !answered ? 13 : 16, quiz && !answered ? "Muted" : "Ink"));
         string actionLabel = quiz
             ? (answered ? (answer == i ? "✓ 正确答案" : chosen == i ? "× 你的选择" : "") : quizState.Mode == PairMode.Abx ? $"X 与 {slotBadge} 相同" : "选择 " + slotBadge)
             : "▶  听发音";
@@ -489,10 +742,11 @@ internal sealed partial class PronunciationLab
 
     void Pick(int index)
     {
+        if (quizState.Mode == PairMode.DualSpeak) { Listen(CurrentPair[index].Spoken); return; }
         if (!quiz || answered)
         {
             if (!quiz && chosen != index) { chosen = index; ForgetRecording(); RecordControls(); }
-            Listen(CurrentPair[index].Word); return;
+            Listen(CurrentPair[index].Spoken); return;
         }
         if (!quizState.TryGrade(index, out int canonicalAnswer, out int canonicalChoice, out bool isCorrect))
         {
@@ -525,7 +779,7 @@ internal sealed partial class PronunciationLab
 
     void StartQuestionInMode(PairMode mode, bool advancePair)
     {
-        Stop(); ForgetRecording(); alternating = false;
+        Stop(); ForgetRecording(); ClearDual(); alternating = false;
         string? preferredFrameId = null;
         if (reviewing)
         {
@@ -538,7 +792,7 @@ internal sealed partial class PronunciationLab
             currentGroupId = next.GroupId;
             currentPairId = next.PairId;
             mode = PairQuizState.ParseMode(next.Mode);
-            if (mode == PairMode.Compare) mode = PairMode.Blind;
+            if (mode is PairMode.Compare or PairMode.DualSpeak) mode = PairMode.Blind;
             preferredFrameId = next.FrameId;
         }
         else
@@ -583,9 +837,8 @@ internal sealed partial class PronunciationLab
         int session = quizState.BeginPlayback();
         if (quizState.Mode == PairMode.Abx)
         {
-            var wordA = CurrentPair[0].Word;
-            var wordB = CurrentPair[1].Word;
-            var wordX = CurrentPair[answer].Word;
+            var wordA = CurrentPair[0].Spoken;
+            var wordB = CurrentPair[1].Spoken;
             Tell("正在准备 ABX 音频…");
             var clipA = await Fetch(wordA, ct);
             var clipB = await Fetch(wordB, ct);
@@ -626,7 +879,7 @@ internal sealed partial class PronunciationLab
             return;
         }
         Tell("正在准备盲听…");
-        var single = await Fetch(CurrentPair[answer].Word, ct);
+        var single = await Fetch(CurrentPair[answer].Spoken, ct);
         if (session != quizState.SessionId || ct.IsCancellationRequested) return;
         Tell("请听发音…");
         await player.Play(single, ct);
@@ -645,9 +898,9 @@ internal sealed partial class PronunciationLab
             {
                 for (int step = 0; step < 4; step++)
                 {
-                    var word = CurrentPair[step % 2].Word;
-                    Tell($"交替播放   {step + 1} / 4   ·   {word}");
-                    await player.Play(await Fetch(word, ct), ct);
+                    var ex = CurrentPair[step % 2];
+                    Tell($"交替播放   {step + 1} / 4   ·   {ex.Word}");
+                    await player.Play(await Fetch(ex.Spoken, ct), ct);
                     await Task.Delay(400, ct);
                 }
             }

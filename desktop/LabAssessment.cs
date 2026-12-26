@@ -26,7 +26,7 @@ internal sealed partial class PronunciationLab
         if (assessing || mine != recording) return;
         if (mine.Quiet) { Tell("录音音量过低，请靠近麦克风重录。未发送录音。"); return; }
         Stop();
-        var text = pairs ? CurrentPair[chosen].Word : Current.Text;
+        var text = pairs ? CurrentPair[chosen].Spoken : Current.Text;
         var lang = Lang;
         if (MessageBox.Show(Window.GetWindow(this),
             $"将本次 {mine.Duration:F1} 秒录音和以下文本发送至 Microsoft Azure Speech（{lang}），会使用你的语音服务额度。\n\n{text}\n\n训练档案将本地保存练习文本和分数，不保存录音。仅本次发送，是否继续？",

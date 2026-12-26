@@ -1,6 +1,6 @@
 namespace TranslateCraft;
 
-internal enum PairMode { Compare, Blind, Abx, Context }
+internal enum PairMode { Compare, Blind, Abx, Context, DualSpeak }
 internal enum QuizPhase { Idle, Playing, Ready, Answered, Canceled }
 
 internal sealed class PairQuizState
@@ -29,6 +29,7 @@ internal sealed class PairQuizState
         PairMode.Blind => "blind",
         PairMode.Abx => "abx",
         PairMode.Context => "context",
+        PairMode.DualSpeak => "dual-speak",
         _ => "compare"
     };
 
@@ -37,6 +38,7 @@ internal sealed class PairQuizState
         "blind" => PairMode.Blind,
         "abx" => PairMode.Abx,
         "context" => PairMode.Context,
+        "dual-speak" => PairMode.DualSpeak,
         _ => PairMode.Compare
     };
 
@@ -45,8 +47,20 @@ internal sealed class PairQuizState
         "abx" => "ABX",
         "context" => "句中",
         "blind" => "盲听",
+        "dual-speak" => "双词挑战",
         _ => "对照"
     };
+
+    internal void EnterDualSpeak()
+    {
+        SessionId++;
+        Mode = PairMode.DualSpeak;
+        Phase = QuizPhase.Idle;
+        Swapped = false;
+        AbxStep = -1;
+        FrameId = null;
+        AudioBasis = null;
+    }
 
     internal void ResetToCompare(int chosenSlot = 0)
     {
