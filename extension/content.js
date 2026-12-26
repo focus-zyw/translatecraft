@@ -1094,6 +1094,9 @@
     return false;
   }
 
+  // Match the backend's default entry budget on long-lived, changing pages.
+  const MAX_PAGE_CACHE_ENTRIES = 256;
+
   function completeRecord(rec, translation) {
     if (!currentRecord(rec)) return;
     rec.status = "done";
@@ -1102,7 +1105,12 @@
     addReader(rec, translation);
     rec.el.setAttribute("data-tc-translated", "1");
     applyElementPresentation(rec);
-    state.pageMemCache.set(`${rec.direction || state.resolvedDirection}::${rec.text}`, translation);
+    // Cache hits also complete here. Move them to the most recent end.
+    const key = `${rec.direction || state.resolvedDirection}::${rec.text}`;
+    const cache = state.pageMemCache;
+    cache.delete(key);
+    cache.set(key, translation);
+    if (cache.size > MAX_PAGE_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
   }
 
   function resetRound() {

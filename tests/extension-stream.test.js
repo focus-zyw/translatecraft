@@ -360,3 +360,31 @@ test("removed subtrees release records and observers while moved paragraphs surv
   assert.equal(moved.el.getAttribute("data-tc-mode"), "original");
   assert.equal(sent.length, 1);
 });
+
+test("repeated source edits bound the page cache and keep recently reused translations", () => {
+  const { records, state, ports, ctx, watchers, sent } = page();
+  const [visible, editing] = records;
+  ports[0].onMessage.fire({ type: "item", item: { id: "0", translation: "visible" } });
+  ports[0].onMessage.fire({ type: "item", item: { id: "1", translation: "initial" } });
+  ports[0].onMessage.fire({ type: "done" });
+  const el = editing.el;
+  function replace(text) {
+    el.childNodes[0].nodeValue = text;
+    watchers.get(el).callback();
+    return ctx.ensureRecord(el, text);
+  }
+  for (let i = 0; i < 512; i++) {
+    ctx.completeRecord(replace("paragraph " + i), "result " + i);
+    if (i % 100 === 0) {
+      const reused = replace("Beta");
+      ctx.enqueueRecord(reused);
+      assert.equal(reused.wrap.textContent, "initial");
+    }
+  }
+  assert.equal(state.pageMemCache.size, 256);
+  assert.equal(state.pageMemCache.has("en2zh::paragraph 0"), false);
+  assert.equal(state.pageMemCache.get("en2zh::Beta"), "initial");
+  assert.equal(state.pageMemCache.get("en2zh::paragraph 511"), "result 511");
+  assert.equal(visible.wrap.textContent, "visible");
+  assert.equal(sent.length, 1);
+});
