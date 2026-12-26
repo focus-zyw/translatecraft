@@ -51,17 +51,27 @@ public partial class Shell
         return web;
     }
 
+    JsonNode? WorkspaceAnswer()
+    {
+        var answer = result?.DeepClone();
+        if (answer == null) return null;
+        if (answer["variants"] is JsonArray variants && variants.Count > 0)
+        {
+            foreach (var (index, text) in edits)
+                if (index < variants.Count) variants[index]!["text"] = text;
+            variants[variant]!["text"] = Target.Text;
+            answer["translation"] = variants[0]!["text"]!.ToString();
+        }
+        else answer["translation"] = Target.Text;
+        return answer;
+    }
+
     void Advanced(string mode)
     {
         var host = Dialog("TranslateCraft · 学习工具", new Grid(), 1220, 860);
         WebView2? web = null;
         var source = Source.Text;
-        var answer = result?.DeepClone();
-        if (answer != null)
-        {
-            if (answer["variants"] is JsonArray variants && variants.Count > variant) variants[variant]!["text"] = Target.Text;
-            else answer["translation"] = Target.Text;
-        }
+        var answer = WorkspaceAnswer();
         host.Content = web = Surface(host, "/", () => web!.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(
             new { mode, source, answer })), _ => { });
         host.ShowDialog();

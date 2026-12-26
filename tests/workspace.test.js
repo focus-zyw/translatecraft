@@ -16,7 +16,7 @@ function workspace(value = "", accept = false) {
     source.indexOf("  setInterval(refreshStatus")), {
     window, state, els: { sourceInput }, updateCounter() { actions.push("update"); },
     discardActiveTranslation() { actions.push("discard"); },
-    setGear() { actions.push("gear"); }, renderResult() { actions.push("answer"); },
+    setGear() { actions.push("gear"); }, renderResult(answer) { state.lastResult = answer; actions.push("answer"); },
   });
   return { send: data => receive({ data }), sourceInput, state, actions };
 }
@@ -49,4 +49,12 @@ test("initial handoff handles Windows line endings without prompting", () => {
   const app = workspace();
   app.send({ source: "one\r\ntwo ", answer: { ...handoff.answer, source_text: "one\ntwo" } });
   assert.deepEqual(app.actions, ["discard", "update", "gear", "answer"]);
+});
+
+test("copy and export use the edited first version supplied by an older desktop", () => {
+  const app = workspace();
+  app.send({ source: "sample", answer: { source_text: "sample", gear: 2,
+    translation: "old", variants: [{ text: "edited" }, { text: "other" }] } });
+  assert.equal(app.state.lastResult.translation, "edited");
+  assert.equal(app.state.lastResult.variants[1].text, "other");
 });

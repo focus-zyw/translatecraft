@@ -2049,6 +2049,8 @@
     const normalize = text => text.trim().replace(/\r\n?/g, "\n");
     if (typeof data.answer?.source_text === "string" &&
         normalize(data.answer.source_text) === normalize(data.source)) {
+      if (data.answer.gear === 2 && typeof data.answer.variants?.[0]?.text === "string")
+        data.answer.translation = data.answer.variants[0].text;
       setGear(data.answer.gear, false);
       renderResult(data.answer);
     }

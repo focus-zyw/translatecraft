@@ -46,6 +46,12 @@ public partial class Shell
         Present(app.Hud.result!);
         Target.Text = "Edited";
         Choose(1);
+        Target.Text = "Second edit";
+        var snapshot = WorkspaceAnswer()!;
+        if (snapshot["translation"]!.ToString() != "Edited" ||
+            snapshot["variants"]![0]!["text"]!.ToString() != "Edited" ||
+            snapshot["variants"]![1]!["text"]!.ToString() != "Second edit" ||
+            Generated == "Second edit") throw new Exception("Lost workspace edits or mutated generated text");
         Choose(0);
         if (Target.Text != "Edited") throw new Exception("Lost variant edits");
         if ((await Api.Request("/api/history"))["items"]!.AsArray().Count < 3) throw new Exception("No history");
