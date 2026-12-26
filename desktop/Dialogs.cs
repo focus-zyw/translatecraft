@@ -19,15 +19,21 @@ public partial class Shell
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             FontFamily = FontFamily,
             FontSize = 14,
-            Background = (Brush)FindResource("Paper"),
             Foreground = Foreground,
             Content = content
         };
+        win.SetResourceReference(BackgroundProperty, "Paper");
+        win.SetResourceReference(ForegroundProperty, "Ink");
         win.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) win.Close(); };
         return win;
     }
 
-    static TextBlock Caption(string text, int size = 14) => new() { Text = text, FontSize = size, Margin = new Thickness(2, 9, 2, 7), TextWrapping = TextWrapping.Wrap };
+    static TextBlock Caption(string text, int size = 14)
+    {
+        var block = new TextBlock { Text = text, FontSize = size, Margin = new Thickness(2, 9, 2, 7), TextWrapping = TextWrapping.Wrap };
+        block.SetResourceReference(ForegroundProperty, "Ink");
+        return block;
+    }
     static ScrollViewer Scroll(UIElement content) => new() { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     static Button ActionButton(string text, Func<Task> run, bool primary = false)
     {
@@ -46,15 +52,16 @@ public partial class Shell
 
     TextBox Field(string value = "", int height = 40)
     {
-        return new TextBox
+        var box = new TextBox
         {
             Text = value,
             Height = height,
             AcceptsReturn = height > 40,
             Padding = new Thickness(10, 8, 10, 8),
-            Background = (Brush)FindResource("Side"),
             VerticalContentAlignment = VerticalAlignment.Center
         };
+        box.SetResourceReference(BackgroundProperty, "Side");
+        return box;
     }
 
     async Task Settings()

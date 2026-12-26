@@ -60,7 +60,7 @@ public partial class Shell
         if (grade["reviewed"]!.GetValue<int>() != 1) throw new Exception("grade failed");
         var books = await Api.Request(materials, new { action = "wordbooks", exam = "cet4", page = 1 });
         if (books["items"]!.AsArray().Count == 0) throw new Exception("no CET4 words");
-        if (Environment.GetEnvironmentVariable("TC_TEST_STUDY") == "1") { Show(); await CheckToday(); CheckLibrary(); }
+        if (Environment.GetEnvironmentVariable("TC_TEST_STUDY") == "1") { Show(); await CheckToday(); await CheckLibrary(); }
         if (Environment.GetEnvironmentVariable("TC_TEST_LAB") == "1")
         {
             app.Theme(false);
@@ -68,20 +68,12 @@ public partial class Shell
             Show();
             ShowLab(true);
             await lab!.TestLab(Snapshot, app);
-            // Capture Today Learning dialog showing live P4.3 Listening + Speaking personalized recommendations
-            var coachShotTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
-            coachShotTimer.Tick += (_, _) =>
-            {
-                var tw = OwnedWindows.Cast<Window>().FirstOrDefault(w => w.IsVisible && w.Title == "今日学习");
-                if (tw == null) return;
-                coachShotTimer.Stop();
-                Shot(tw, "today-coach");
-                tw.Close();
-            };
-            coachShotTimer.Start();
-            try { await Today(true); } finally { coachShotTimer.Stop(); }
+            // Capture embedded Today Learning view showing live P4.3 Listening + Speaking personalized recommendations
+            await ShowToday(true);
+            if (!TodayHost.IsVisible || currentView != ShellView.Today) throw new Exception("Embedded Today view failed");
+            Snapshot("today-coach");
             ShowLab(false);
-            if (Page.Visibility != Visibility.Visible) throw new Exception("Home navigation failed");
+            if (Page.Visibility != Visibility.Visible || currentView != ShellView.Home) throw new Exception("Home navigation failed");
         }
         if (Environment.GetEnvironmentVariable("TC_TEST_READER") == "1")
         {

@@ -6,29 +6,41 @@ namespace TranslateCraft;
 
 public partial class Shell
 {
+    System.Windows.Threading.DispatcherTimer? todayTimer;
+    int todayRevision;
+    DateTime todayDisplayed = DateTime.Today;
+
+    void LeaveToday()
+    {
+        todayRevision++;
+        todayTimer?.Stop();
+    }
+
     internal async void OpenToday()
     {
-        try { await Today(true); }
+        try { await ShowToday(true); }
         catch (Exception ex) { Report("今日学习 · " + ex.Message); }
     }
     void StartLesson(string text, int? materialId = null, string? materialKind = null, int? materialVersion = null)
     {
-        if (!LabHost.IsVisible) ShowLab(true, text, materialId, materialKind, materialVersion);
-        else lab!.Enter(text, "", materialId, materialKind, materialVersion);
+        ShowLab(true, text, materialId, materialKind, materialVersion);
     }
-    async Task Today(bool pronunciationOnly = false)
+    async Task ShowToday(bool pronunciationOnly = false)
     {
+        if (hud) return;
+        if (!Api.Ready) { Report("本机服务未连接"); return; }
         StopLab();
+        LeaveToday();
         lab ??= new PronunciationLab(Api, Report);
-        var body = new StackPanel { Margin = new Thickness(28, 18, 28, 22) };
-        var win = Dialog("今日学习", Scroll(body), 900, 780);
-        ((ScrollViewer)win.Content).SetResourceReference(BackgroundProperty, "Paper");
-        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
-        var displayed = DateTime.Today;
-        int revision = 0;
+
+        var shell = new DockPanel();
+        var body = new StackPanel { Margin = new Thickness(38, 18, 38, 24) };
+        var scroller = Scroll(body);
+        scroller.SetResourceReference(BackgroundProperty, "Paper");
+
         void Heading(string title)
         {
-            var border = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 10, 0, 6) };
+            var border = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 12, 0, 6) };
             border.SetResourceReference(Border.BackgroundProperty, "Tint");
             var text = Caption(title, 15); text.FontWeight = FontWeights.SemiBold; text.Margin = new Thickness(0);
             text.SetResourceReference(ForegroundProperty, "Accent"); border.Child = text; body.Children.Add(border);
@@ -51,7 +63,7 @@ public partial class Shell
             var box = new StackPanel { Margin = new Thickness(22) };
             box.Children.Add(Caption(heading, 18));
             box.Children.Add(Caption(detail, 14));
-            var dlg = Dialog("推荐依据", Scroll(box), 540, 340, win);
+            var dlg = Dialog("推荐依据", Scroll(box), 540, 340, this);
             dlg.ShowDialog();
         }
         void OpenCoachSettings(Func<Task> reload)
@@ -73,7 +85,7 @@ public partial class Shell
             var fSWords = RowField("发音最少覆盖不同单词数（1–20）", cfg.MinSpeakingWords.ToString());
             var fScore = RowField("发音低分提示界限（50–95）", cfg.LowScoreThreshold.ToString("0.#"));
             var actions = new WrapPanel { Margin = new Thickness(0, 14, 0, 0) };
-            var dlg = Dialog("推荐规则配置", Scroll(box), 520, 620, win);
+            var dlg = Dialog("推荐规则配置", Scroll(box), 520, 620, this);
             actions.Children.Add(ActionButton("保存规则", async () =>
             {
                 var updated = cfg with
@@ -98,41 +110,41 @@ public partial class Shell
             box.Children.Add(actions);
             dlg.ShowDialog();
         }
+
+        Button? modeToggle = null;
+        Border? headerBorder = null;
+
         async Task Load()
         {
-            int stamp = ++revision;
+            int stamp = ++todayRevision;
             var plan = await lab.RefreshPlan();
             var stats = await Api.Request("/api/learning");
             var day = stats["days"]!.AsArray().Last()!;
             var review = await Api.Request("/api/materials", new { action = "daily" });
-            if (stamp != revision) return;
-            displayed = DateTime.Today;
+            if (stamp != todayRevision || currentView != ShellView.Today) return;
+            todayDisplayed = DateTime.Today;
+            if (modeToggle != null) modeToggle.Content = pronunciationOnly ? "全部任务" : "只练发音";
+            if (headerBorder?.Child is DockPanel dp && dp.Children[0] is StackPanel sp && sp.Children.Count > 1 && sp.Children[1] is TextBlock crumb)
+                crumb.Text = pronunciationOnly ? "发音计划" : "每日计划";
+
             body.Children.Clear();
             var title = Caption($"今日学习     {day["total"]} / {stats["goal"]} 项", 24);
-            var head = new DockPanel();
-            var buttons = new WrapPanel();
-            buttons.Children.Add(ActionButton(pronunciationOnly ? "全部任务" : "只练发音", async () =>
-            {
-                pronunciationOnly = !pronunciationOnly;
-                await Load();
-            }));
-            buttons.Children.Add(ActionButton("推荐规则", () => { OpenCoachSettings(Load); return Task.CompletedTask; }));
-            buttons.Children.Add(ActionButton("学习统计", async () => { win.Close(); await Statistics(); }));
-            buttons.Children.Add(ActionButton("刷新", Load));
-            DockPanel.SetDock(buttons, Dock.Right); head.Children.Add(buttons); head.Children.Add(title);
-            body.Children.Add(head);
-            var progress = new ProgressBar { Height = 5, Maximum = stats["goal"]!.GetValue<int>(), Value = day["total"]!.GetValue<int>() };
-            progress.SetResourceReference(ForegroundProperty, "Pitch"); body.Children.Add(progress);
+            title.Margin = new Thickness(2, 0, 2, 8);
+            body.Children.Add(title);
+            var progress = new ProgressBar { Height = 5, Maximum = stats["goal"]!.GetValue<int>(), Value = day["total"]!.GetValue<int>(), BorderThickness = new Thickness(0) };
+            progress.SetResourceReference(ForegroundProperty, "Pitch");
+            progress.SetResourceReference(BackgroundProperty, "Side");
+            body.Children.Add(progress);
             body.Children.Add(Caption($"连续 {stats["streak"]} 天    复习 {day["known"]!.GetValue<int>() + day["retry"]!.GetValue<int>()}    双语跟读 {day["practice"]}    发音 {day["shadow"]}    盲听 {day["listening"]}    听写 {day["dictation"]}    复述 {day["recall"]}", 14));
             if (!pronunciationOnly)
             {
                 var tasks = plan["tasks"]!.AsArray().OfType<JsonObject>().ToList();
                 var resume = tasks.FirstOrDefault(t => t["status"]!.ToString() == "started");
                 Line($"材料复习    到期 {review["due"]}    新材料 {review["new"]}", "继续上次复习，或调整每日目标",
-                    ActionButton("今日复习", async () => { win.Close(); await Review(); }, resume == null));
+                    ActionButton("今日复习", async () => { await Review(); if (currentView == ShellView.Today) await Load(); }, resume == null));
                 Heading("我的听写与复述");
                 if (tasks.Count == 0) Line("用自己保存的句子练习", "搜索定稿或材料，选择「加入听写」或「加入复述」",
-                    ActionButton("选择材料", () => { win.Close(); Library(); return Task.CompletedTask; }));
+                    ActionButton("选择材料", () => ShowLibrary()));
                 foreach (var task in tasks)
                 {
                     string mode = task["mode"]!.ToString(), state = task["status"]!.ToString(), lang = lab.Accent;
@@ -140,7 +152,8 @@ public partial class Shell
                     string status = state switch { "started" => "继续上次", "done" => "今日已练", "later" => "下次 " + task["due"], "skip" => "已跳过", _ => "待练" };
                     var start = ActionButton(state == "started" ? "继续" : "练习", async () =>
                     {
-                        await StudyCard(win, task, lang); await Load();
+                        await StudyCard(this, task, lang);
+                        if (currentView == ShellView.Today) await Load();
                     }, task == resume);
                     var skip = ActionButton("今日跳过", async () =>
                     {
@@ -166,7 +179,7 @@ public partial class Shell
             {
                 string extra = listenDiag.LegacyUnknownAccentCount > 0 ? $"（另有 {listenDiag.LegacyUnknownAccentCount} 条旧版无口音记录未计入分口音诊断）" : "";
                 Line("听辨表现 · 持续收集", listenDiag.StatusNoteZh + extra,
-                    ActionButton("去易混音辨析", () => { win.Close(); ShowLab(true); lab.OpenDualChallenge(); lab.SwitchPairMode(PairMode.Compare); return Task.CompletedTask; }));
+                    ActionButton("去易混音辨析", () => { ShowLab(true); lab.OpenDualChallenge(); lab.SwitchPairMode(PairMode.Compare); return Task.CompletedTask; }));
             }
             else
             {
@@ -189,7 +202,6 @@ public partial class Shell
                     }
                     btns.Add(ActionButton("去辨音", () =>
                     {
-                        win.Close();
                         ShowLab(true);
                         lab.OpenListeningRecommendation(currentRec);
                         return Task.CompletedTask;
@@ -204,13 +216,13 @@ public partial class Shell
                 if (!speakDiag.HasAnyCloudScores)
                 {
                     Line("发音表现 · 离线自主训练", speakDiag.StatusNoteZh,
-                        ActionButton("双词自听挑战", () => { win.Close(); ShowLab(true); lab.OpenDualChallenge(); return Task.CompletedTask; }),
-                        ActionButton("自然语流跟读", () => { win.Close(); ShowLab(true); return Task.CompletedTask; }));
+                        ActionButton("双词自听挑战", () => { ShowLab(true); lab.OpenDualChallenge(); return Task.CompletedTask; }),
+                        ActionButton("自然语流跟读", () => { ShowLab(true); return Task.CompletedTask; }));
                 }
                 else
                 {
                     Line("发音表现 · 持续收集", speakDiag.StatusNoteZh,
-                        ActionButton("继续跟读收集", () => { win.Close(); ShowLab(true); return Task.CompletedTask; }));
+                        ActionButton("继续跟读收集", () => { ShowLab(true); return Task.CompletedTask; }));
                 }
             }
             else
@@ -234,7 +246,6 @@ public partial class Shell
                     }
                     btns.Add(ActionButton("原理 → 辨音 → 回练", () =>
                     {
-                        win.Close();
                         ShowLab(true, currentRec.ContextSentence ?? currentRec.LowestWord);
                         lab.StartSoundLoop(currentRec.LowestWord, currentRec.SoundId, currentRec.ContextSentence ?? currentRec.LowestWord);
                         return Task.CompletedTask;
@@ -244,7 +255,7 @@ public partial class Shell
             }
 
             Heading("今日发音");
-            foreach (var lesson in lab.DailyPlan(displayed).OrderBy(l => l.Done || lab.HasSkipped(l.Text)))
+            foreach (var lesson in lab.DailyPlan(todayDisplayed).OrderBy(l => l.Done || lab.HasSkipped(l.Text)))
             {
                 var skip = ActionButton("今日跳过", async () =>
                 {
@@ -255,10 +266,10 @@ public partial class Shell
                 skip.Visibility = lesson.Done || skipped ? Visibility.Collapsed : Visibility.Visible;
                 Line(lesson.Text, lesson.Reason, skip, ActionButton(lesson.Done ? "已练 · 再练" : skipped ? "已跳过 · 开始" : "跟读", () =>
                 {
-                    win.Close(); StartLesson(lesson.Text); return Task.CompletedTask;
+                    StartLesson(lesson.Text); return Task.CompletedTask;
                 }));
             }
-            var errors = ActionButton("重练错题", () => { win.Close(); ShowLab(true); lab.ReviewErrors(); return Task.CompletedTask; });
+            var errors = ActionButton("重练错题", () => { ShowLab(true); lab.ReviewErrors(); return Task.CompletedTask; });
             errors.IsEnabled = lab.ErrorCount > 0;
             Heading("本周表现");
             var days = stats["days"]!.AsArray();
@@ -267,13 +278,37 @@ public partial class Shell
             body.Children.Add(Caption($"近七天完成 {days.Sum(d => d!["total"]!.GetValue<int>())} 项    听写与复述跨日首次独立完成   " + (tests == 0 ? "暂无样本" : $"{passed} / {tests}"), 14));
             Line("个人能力档案", lab.Profile(), errors, ActionButton("查看档案", () =>
             {
-                win.Close(); ShowLab(true); lab.OpenProfile(); return Task.CompletedTask;
+                ShowLab(true); lab.OpenProfile(); return Task.CompletedTask;
             }));
         }
-        await Load();
-        timer.Tick += async (_, _) => { if (win.IsEnabled && DateTime.Today != displayed) try { await Load(); } catch (Exception e) { Report(e.Message); } };
+
+        modeToggle = ActionButton(pronunciationOnly ? "全部任务" : "只练发音", async () =>
+        {
+            pronunciationOnly = !pronunciationOnly;
+            await Load();
+        });
+        headerBorder = ViewHeader("今日学习", pronunciationOnly ? "发音计划" : "每日计划",
+            modeToggle,
+            ActionButton("推荐规则", () => { OpenCoachSettings(Load); return Task.CompletedTask; }),
+            ActionButton("学习统计", () => Statistics()),
+            ActionButton("刷新", Load),
+            ActionButton("返回工作台", () => { SwitchView(ShellView.Home); Source.Focus(); return Task.CompletedTask; }));
+        DockPanel.SetDock(headerBorder, Dock.Top);
+        shell.Children.Add(headerBorder);
+        shell.Children.Add(scroller);
+
+        TodayHost.Content = shell;
+        SwitchView(ShellView.Today);
+
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        timer.Tick += async (_, _) =>
+        {
+            if (IsVisible && currentView == ShellView.Today && DateTime.Today != todayDisplayed)
+                try { await Load(); } catch (Exception e) { Report(e.Message); }
+        };
+        todayTimer = timer;
         timer.Start();
-        try { win.ShowDialog(); } finally { timer.Stop(); revision++; }
+        await Load();
     }
     async Task StudyCard(Window owner, JsonNode task, string lang)
     {

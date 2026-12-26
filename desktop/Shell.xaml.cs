@@ -184,6 +184,15 @@ public partial class Shell : Window
             else if (key is Key.Space or Key.Enter or Key.D1 or Key.D2) e.Handled = true;
             return;
         }
+        if (LibraryHost.IsVisible || TodayHost.IsVisible)
+        {
+            if (Keyboard.Modifiers == ModifierKeys.None && key == Key.Escape)
+            {
+                e.Handled = true;
+                _ = Run("stop");
+            }
+            return;
+        }
         string? action = (Keyboard.Modifiers, key) switch
         {
             (ModifierKeys.Control, Key.Enter) => "translate",
@@ -225,8 +234,8 @@ public partial class Shell : Window
         {
             if (action == "lab") { ShowLab(true); return; }
             if (action == "stop") StopLab();
-            if (action is "home" or "history" or "grammar" or "new") ShowLab(false);
-            else if (action is "settings" or "review" or "materials" or "final") StopLab();
+            if (action is "home" or "grammar" or "new" or "reverse" or "import" or "lookup" or "ipa" or "ai" or "proof" or "ask") ShowLab(false);
+            else if (action is "settings" or "review" or "materials" or "final" or "history") StopLab();
             switch (action)
             {
                 case "theme": app.Theme(!app.Dark); return;
@@ -287,8 +296,8 @@ public partial class Shell : Window
                 case "learning": await Statistics(); break;
                 case "settings": await Settings(); break;
                 case "review": await Review(); break;
-                case "library": StopLab(); Library(); break;
-                case "today": await Today(); break;
+                case "library": await ShowLibrary(); break;
+                case "today": await ShowToday(); break;
                 case "history": case "final": case "materials": await Browse(action); break;
                 case "stop": Cancel(); Api.Command("stop"); Report("已停止"); break;
                 case "sourceAudio":

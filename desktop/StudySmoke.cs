@@ -19,18 +19,7 @@ public partial class Shell
             foreach (var nested in ChildrenOf<T>(child)) yield return nested;
         }
     }
-    static void Shot(Window win, string name)
-    {
-        var element = (FrameworkElement)win.Content;
-        element.UpdateLayout();
-        var image = new RenderTargetBitmap((int)element.ActualWidth, (int)element.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-        image.Render(element);
-        var png = new PngBitmapEncoder();
-        png.Frames.Add(BitmapFrame.Create(image));
-        using var file = File.Create(name + ".png");
-        png.Save(file);
-    }
-    void CheckLibrary()
+    async Task CheckLibrary()
     {
         var draft = Target.Text;
         OfferSelection("Browser sentence.");
@@ -38,26 +27,32 @@ public partial class Shell
         ClearOffer();
         foreach (bool replace in new[] { false, true })
         {
+            SwitchView(ShellView.Home);
             Target.Text = "one two";
             Target.Focus();
             Target.Select(4, 3);
             int pos = Target.CaretIndex;
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
-            int count = 0;
-            timer.Tick += (_, _) =>
+            await ShowLibrary();
+            if (!LibraryHost.IsVisible || currentView != ShellView.Library) throw new Exception("Embedded Library view not shown");
+            if (OwnedWindows.Cast<Window>().Any(w => w.IsVisible && w.Title == "个人资料库")) throw new Exception("Library should be embedded, not a modal dialog");
+            libraryQuery!.Text = "ephemeral";
+            Button? b = null;
+            for (int i = 0; i < 40 && b == null; i++)
             {
-                var win = OwnedWindows.Cast<Window>().FirstOrDefault(w => w.Title == "个人资料库");
-                if (win == null) return;
-                if (++count > 40) { win.Close(); return; }
-                if (count == 1) { ChildrenOf<TextBox>(win).First().Text = "ephemeral"; return; }
-                var b = ChildrenOf<Button>(win).FirstOrDefault(x => x.Content?.ToString() == (replace ? "替换译文选区" : "插入译文光标处"));
-                if (b == null) return;
-                if (!replace) Shot(win, "library");
-                b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            };
-            timer.Start();
-            Library();
-            timer.Stop();
+                await Task.Delay(120);
+                b = ChildrenOf<Button>(LibraryHost).FirstOrDefault(x => x.IsVisible && x.Content?.ToString() == (replace ? "替换译文选区" : "插入译文光标处"));
+            }
+            if (b == null) throw new Exception("Library preview action not found");
+            if (!replace)
+            {
+                app.Theme(false);
+                Snapshot("library");
+                app.Theme(true);
+                Snapshot("library-night");
+                app.Theme(false);
+            }
+            b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (currentView != ShellView.Home || !Page.IsVisible) throw new Exception("Library insert did not return to workbench");
             if (Target.Text != (replace ? "one ephemeral" : "one two".Insert(pos, "ephemeral"))) throw new Exception("Library insert: " + Target.Text);
         }
         Target.Text = draft;
@@ -76,22 +71,25 @@ public partial class Shell
         var study = new PronunciationLab(api, Report);
         var data = await study.RefreshPlan();
         if (data["tasks"]!.AsArray().Count != 2) throw new Exception("Study enrollment");
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        app.Theme(true);
+        await ShowToday(false);
+        if (!TodayHost.IsVisible || currentView != ShellView.Today) throw new Exception("Embedded Today view not shown");
+        if (OwnedWindows.Cast<Window>().Any(w => w.IsVisible && w.Title == "今日学习")) throw new Exception("Today should be embedded, not a modal dialog");
+        Snapshot("today");
+        var done = new TaskCompletionSource();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
         int phase = 0, tries = 0, completed = 0;
-        Exception? failure = null;
         timer.Tick += (_, _) =>
         {
-            var win = OwnedWindows.Cast<Window>().FirstOrDefault(w => w.IsVisible && w.Title == "今日学习");
-            if (win == null) return;
             try
             {
-                if (++tries > 50) throw new Exception("Timeout: " + phase);
-                var card = win.OwnedWindows.Cast<Window>().FirstOrDefault(w => w.IsVisible);
-                Button? Find(Window root, string label) => ChildrenOf<Button>(root).FirstOrDefault(b => b.IsVisible && Equals(b.Content, label));
+                if (++tries > 60) throw new Exception("Timeout: " + phase);
+                var card = OwnedWindows.Cast<Window>().FirstOrDefault(w => w.IsVisible && (w.Title == "听写练习" || w.Title == "中译英复述"));
+                Button? Find(DependencyObject root, string label) => ChildrenOf<Button>(root).FirstOrDefault(b => b.IsVisible && Equals(b.Content, label));
                 void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if (phase == 0 && Find(win, "练习") is Button start)
+                if (phase == 0 && card == null && Find(TodayHost, "练习") is Button start)
                 {
-                    if (completed == 0) Shot(win, "today"); phase = 1; Click(start);
+                    phase = 1; Click(start);
                 }
                 else if (phase == 1 && card != null && Find(card, "对照原文") is Button reveal)
                 {
@@ -102,17 +100,21 @@ public partial class Shell
                 {
                     phase = 3; Click(rate);
                 }
-                else if (phase == 3 && card == null && ChildrenOf<TextBlock>(win).Count(t => t.Text.Contains("今日已练")) > completed)
-                { if (++completed == 2) { phase = 4; win.Close(); } else phase = 0; }
+                else if (phase == 3 && card == null && ChildrenOf<TextBlock>(TodayHost).Count(t => t.Text.Contains("今日已练")) > completed)
+                {
+                    if (++completed == 2) { phase = 4; timer.Stop(); done.TrySetResult(); }
+                    else phase = 0;
+                }
             }
-            catch (Exception ex) { failure = ex; win.Close(); }
+            catch (Exception ex) { timer.Stop(); done.TrySetException(ex); }
         };
         timer.Start();
-        try { await Today(); } finally { timer.Stop(); }
-        if (failure != null) throw failure;
+        try { await done.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
+        finally { timer.Stop(); }
         if (phase != 4) throw new Exception("Today not finished");
         var result = await study.RefreshPlan();
         if (result["tasks"]!.AsArray().Count(t => t!["status"]!.ToString() == "done") != 2) throw new Exception("Study grade not durable");
+        SwitchView(ShellView.Home);
     }
 }
 #endif

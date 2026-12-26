@@ -178,6 +178,7 @@ public partial class Shell
         if (new FileInfo(path).Length > 512000) throw new IOException("文件过大，请拆分后导入");
         var text = await File.ReadAllTextAsync(path);
         if (Source.Text.Length > 0 && MessageBox.Show(this, "替换当前原文与译文？", "导入", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        SwitchView(ShellView.Home);
         direction = "auto";
         Source.Text = text;
     }

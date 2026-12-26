@@ -100,6 +100,7 @@ public partial class Shell
                             {
                                 if (!CanReplace(window)) return;
                                 window.Close();
+                                SwitchView(ShellView.Home);
                                 direction = "auto";
                                 Source.Text = item["source_text"]!.ToString();
                                 Reset();

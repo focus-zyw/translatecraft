@@ -52,6 +52,8 @@
   </DockPanel>
   <Grid>
   <ContentControl x:Name="LabHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+  <ContentControl x:Name="LibraryHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+  <ContentControl x:Name="TodayHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
   <DockPanel x:Name="Page" Margin="38,17,38,16">
    <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,12">
     <StackPanel x:Name="Languages" Orientation="Horizontal">

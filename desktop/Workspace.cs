@@ -49,98 +49,152 @@ public partial class Shell
         ClearOffer();
     }
 
-    void Library()
+    DispatcherTimer? libraryDebounce;
+    TextBox? libraryQuery;
+    int libraryRevision, librarySelection;
+
+    void LeaveLibrary()
     {
+        libraryRevision++;
+        librarySelection++;
+        libraryDebounce?.Stop();
+    }
+
+    async Task ShowLibrary()
+    {
+        if (hud) return;
+        if (!Api.Ready) { Report("本机服务未连接"); return; }
+        if (currentView == ShellView.Library && libraryQuery != null)
+        {
+            libraryQuery.Focus();
+            libraryQuery.SelectAll();
+            return;
+        }
+        StopLab();
+        LeaveLibrary();
+
         var editor = !Target.IsReadOnly && !sourceLastFocused ? Target : Source;
         var before = editor.Text;
         int start = editor.SelectionStart, length = editor.SelectionLength, caret = editor.CaretIndex;
         var destination = editor == Source ? "原文" : "译文";
-        var root = new DockPanel { Margin = new Thickness(24) };
-        var frame = new Border { Background = (Brush)FindResource("Paper"), Child = root };
-        var win = Dialog("个人资料库", frame, 990, 700);
-        win.MinWidth = Math.Min(700, SystemParameters.WorkArea.Width);
-        win.MinHeight = Math.Min(480, SystemParameters.WorkArea.Height);
+
+        var shell = new DockPanel();
+        var headerActions = new List<UIElement>
+        {
+            ActionButton("词书中心", () => Books(this)),
+            ActionButton("定稿版本", () => Run("final")),
+            ActionButton("材料管理", () => Run("materials")),
+            ActionButton("历史管理", () => Run("history")),
+            ActionButton("返回工作台", () => { SwitchView(ShellView.Home); Source.Focus(); return Task.CompletedTask; })
+        };
+        var header = ViewHeader("个人资料库", "检索与管理", headerActions.ToArray());
+        DockPanel.SetDock(header, Dock.Top);
+        shell.Children.Add(header);
+
+        var root = new DockPanel { Margin = new Thickness(38, 16, 38, 14) };
+        shell.Children.Add(root);
         void DockItem(UIElement child, Dock side)
         {
             DockPanel.SetDock(child, side);
             root.Children.Add(child);
         }
-        var footer = new WrapPanel();
-        DockItem(footer, Dock.Bottom);
-        foreach (var (name, cmd) in new[] { ("定稿版本", "final"), ("材料管理", "materials"), ("历史管理", "history") })
-            footer.Children.Add(ActionButton(name, () => { win.Close(); return Run(cmd); }));
-        footer.Children.Add(ActionButton("词书中心", () => Books(win)));
-        DockItem(Caption("个人资料库    /    搜索原文、译文或主题", 18), Dock.Top);
-        var filters = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
+
+        var filters = new WrapPanel { Margin = new Thickness(0, 0, 0, 14), VerticalAlignment = VerticalAlignment.Center };
         DockItem(filters, Dock.Top);
         var query = Field();
-        query.Width = 310;
-        query.Padding = new Thickness(6, 0, 6, 0);
+        query.Width = 320;
+        query.Padding = new Thickness(10, 0, 10, 0);
         query.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
         query.TextWrapping = TextWrapping.NoWrap;
         query.MaxLength = 500;
         query.ToolTip = "搜索原文、译文或主题 · Enter 搜索";
+        libraryQuery = query;
         filters.Children.Add(query);
-        ComboBox Filter(params string[] labels)
-        {
-            var box = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Padding = new Thickness(10), Margin = new Thickness(8, 0, 0, 0) };
-            filters.Children.Add(box);
-            return box;
-        }
+
+        int typeIndex = 0, originIndex = 0, dayIndex = 0;
         string[] kinds = ["", "final", "sentence", "expression", "word", "grammar", "mistake", "history"];
-        var types = Filter("全部类型", "定稿", "例句", "表达", "生词", "语法点", "错题", "历史");
-        var origins = Filter("全部来源", "工作台", "悬浮窗", "浏览器扩展");
-        var days = Filter("全部时间", "24 小时内", "近 7 天", "近 30 天");
-        var pages = new WrapPanel();
+        string[] typeLabels = ["全部类型", "定稿", "例句", "表达", "生词", "语法点", "错题", "历史"];
+        string[] originLabels = ["全部来源", "工作台", "悬浮窗", "浏览器扩展"];
+        string[] dayLabels = ["全部时间", "24 小时内", "近 7 天", "近 30 天"];
+
+        var pages = new WrapPanel { Margin = new Thickness(0, 10, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         DockItem(pages, Dock.Bottom);
-        var list = new ListBox { Width = 335, Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
+
+        var list = new ListBox
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(4)
+        };
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
-        DockItem(list, Dock.Left);
-        win.SizeChanged += (_, _) => list.Width = Math.Clamp(win.ActualWidth * .34, 200, 335);
-        var preview = new StackPanel { Margin = new Thickness(22, 0, 0, 0) };
+        var listCard = new Border
+        {
+            Width = 335,
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Child = list
+        };
+        listCard.SetResourceReference(Border.BackgroundProperty, "Side");
+        listCard.SetResourceReference(Border.BorderBrushProperty, "Line");
+        DockItem(listCard, Dock.Left);
+        root.SizeChanged += (_, _) =>
+        {
+            if (root.ActualWidth > 0)
+                listCard.Width = Math.Clamp(root.ActualWidth * .33, 240, 360);
+        };
+
+        var preview = new StackPanel { Margin = new Thickness(24, 0, 0, 0) };
         root.Children.Add(Scroll(preview));
-        var status = Caption("");
-        int revision = 0, page = 0, selection = 0;
+        var status = Caption("", 13);
+        status.SetResourceReference(ForegroundProperty, "Muted");
+        status.Margin = new Thickness(10, 0, 0, 0);
+        status.VerticalAlignment = VerticalAlignment.Center;
+
+        int page = 0;
         var debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(230) };
+        libraryDebounce = debounce;
+
         void Insert(string value, bool replace)
         {
             if (before != editor.Text || editor.IsReadOnly)
                 throw new InvalidOperationException("编辑区已变化，请重新打开资料库。");
-            if (editor == Source && (Target.Text.Length > 0 || edits.Count > 0 || result != null) && !CanReplace(win, true)) return;
-            win.Close();
-            ShowLab(false);
+            if (editor == Source && (Target.Text.Length > 0 || edits.Count > 0 || result != null) && !CanReplace(this, true)) return;
+            SwitchView(ShellView.Home);
             editor.Focus();
             int pos = replace ? start : caret;
             editor.Select(pos, replace ? length : 0);
             editor.SelectedText = value;
             editor.Select(pos + value.Length, 0);
         }
+
         void AddText(string label, string value)
         {
             if (value.Length == 0) return;
-            preview.Children.Add(Caption(label, 16));
+            preview.Children.Add(Caption(label, 15));
             var box = Field(value, 86);
             box.IsReadOnly = true;
             box.TextWrapping = TextWrapping.Wrap;
             box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             box.VerticalContentAlignment = VerticalAlignment.Top;
             preview.Children.Add(box);
-            var actions = new WrapPanel();
+            var actions = new WrapPanel { Margin = new Thickness(0, 4, 0, 6) };
             preview.Children.Add(actions);
             actions.Children.Add(ActionButton("复制", () => { CopyText(value); return Task.CompletedTask; }));
             actions.Children.Add(ActionButton("插入" + destination + "光标处", () => { Insert(value, false); return Task.CompletedTask; }, label == "译文 / 内容"));
             if (length > 0) actions.Children.Add(ActionButton("替换" + destination + "选区", () => { Insert(value, true); return Task.CompletedTask; }));
         }
-        string Label(string kind) => types.Items[Array.IndexOf(kinds, kind)].ToString()!;
+
+        string Label(string kind) => typeLabels[Array.IndexOf(kinds, kind)];
+
         async Task Preview()
         {
-            int token = ++selection;
+            int token = ++librarySelection;
             preview.Children.Clear();
             if (list.SelectedItem is not ListBoxItem { Tag: JsonNode row }) return;
             var kind = row["kind"]!.ToString();
             var id = row["id"];
             var data = await Api.Request("/api/materials", new { action = "library", kind, id });
-            if (token != selection || !win.IsVisible) return;
+            if (token != librarySelection || currentView != ShellView.Library) return;
             if (data["items"]!.AsArray().Count == 0) { preview.Children.Add(Caption("此条目已删除，请刷新。")); return; }
             var item = data["items"]![0]!;
             var channels = item["channels"]!.ToString().Replace("extension", "浏览器扩展").Replace("web", "工作台").Replace("hud", "悬浮窗");
@@ -154,15 +208,14 @@ public partial class Shell
             tools.Children.Add(ActionButton("编辑与版本", async () =>
             {
                 var detail = await Api.Request("/api/materials", new { action = "get", kind, id });
-                if (token != selection || !win.IsVisible) return;
-                if (detail["material"] is JsonNode material) EditMaterial(win, kind, material);
-                if (win.IsVisible) await Load(page);
+                if (token != librarySelection || currentView != ShellView.Library) return;
+                if (detail["material"] is JsonNode material) EditMaterial(this, kind, material);
+                if (currentView == ShellView.Library) await Load(page);
             }));
             var english = item["direction"]!.ToString() == "zh2en" ? item["content"]!.ToString() : item["source_text"]!.ToString();
             if (english.Length is > 0 and <= 500)
                 tools.Children.Add(ActionButton("跟读", () =>
                 {
-                    win.Close();
                     StartLesson(english, item["id"]?.GetValue<int>(), kind, item["current_version"]?.GetValue<int>());
                     return Task.CompletedTask;
                 }));
@@ -170,19 +223,20 @@ public partial class Shell
                 tools.Children.Add(ActionButton(title, async () =>
                 {
                     await Api.Request("/api/materials", new { action = "enroll", id, @base = item["current_version"], mode });
-                    status.Text = "已" + title + " · 在今日学习中开始";
+                    status.Text = "已" + title + " · 可切换到今日学习开始练习";
                 }));
         }
+
         var prev = new Button { Content = "上一页" };
         var next = new Button { Content = "下一页" };
-        prev.Click += async (_, _) => await Load(page - 1);
-        next.Click += async (_, _) => await Load(page + 1);
         pages.Children.Add(prev); pages.Children.Add(next); pages.Children.Add(status);
+
         async Task Load(int number)
         {
             debounce.Stop();
-            int token = ++revision;
+            int token = ++libraryRevision;
             list.Items.Clear();
+            preview.Children.Clear();
             status.Text = "搜索中…";
             prev.Visibility = next.Visibility = Visibility.Collapsed;
             try
@@ -191,38 +245,80 @@ public partial class Shell
                 {
                     action = "library",
                     query = query.Text,
-                    kind = kinds[types.SelectedIndex],
-                    origin = new[] { "", "web", "hud", "extension" }[origins.SelectedIndex],
-                    days = new[] { 0, 1, 7, 30 }[days.SelectedIndex],
+                    kind = kinds[typeIndex],
+                    origin = new[] { "", "web", "hud", "extension" }[originIndex],
+                    days = new[] { 0, 1, 7, 30 }[dayIndex],
                     offset = number * 20
                 });
-                if (token != revision || !win.IsVisible) return;
+                if (token != libraryRevision || currentView != ShellView.Library) return;
                 page = number;
                 foreach (var item in data["items"]!.AsArray())
                 {
                     string Short(string key) => item![key]!.ToString().ReplaceLineEndings(" ");
-                    var lines = new StackPanel { Margin = new Thickness(6) };
-                    lines.Width = Math.Max(140, list.Width - 58);
-                    var title = new TextBlock { Text = Label(Short("kind")) + "    " + Short("source_text"), FontSize = 15, TextTrimming = TextTrimming.CharacterEllipsis };
+                    var lines = new StackPanel { Margin = new Thickness(6, 5, 6, 5) };
+                    lines.Width = Math.Max(140, listCard.Width - 42);
+                    var title = new TextBlock { Text = Label(Short("kind")) + "    " + Short("source_text"), FontSize = 14, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis };
+                    title.SetResourceReference(ForegroundProperty, "Ink");
+                    var sub = new TextBlock { Text = Short("content"), FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 4, 0, 0) };
+                    sub.SetResourceReference(ForegroundProperty, "Muted");
                     lines.Children.Add(title);
-                    lines.Children.Add(new TextBlock { Text = Short("content"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 5, 0, 0), Opacity = .76 });
-                    list.Items.Add(new ListBoxItem { Tag = item, Content = lines, Foreground = win.Foreground });
+                    lines.Children.Add(sub);
+                    var row = new ListBoxItem { Tag = item, Content = lines };
+                    row.SetResourceReference(ForegroundProperty, "Ink");
+                    list.Items.Add(row);
                 }
                 prev.Visibility = page > 0 ? Visibility.Visible : Visibility.Collapsed;
                 next.Visibility = data["more"]!.GetValue<bool>() ? Visibility.Visible : Visibility.Collapsed;
                 status.Text = list.Items.Count == 0 ? "没有匹配资料，试试其他关键词或筛选范围" : $"第 {page + 1} 页    ·    定稿优先    ·    插入位置为{destination}";
                 if (list.Items.Count > 0) list.SelectedIndex = 0;
             }
-            catch (Exception ex) { if (token == revision) status.Text = ex.Message; }
+            catch (Exception ex) { if (token == libraryRevision) status.Text = ex.Message; }
         }
+
+        Button FilterMenu(string[] labels, Func<int> getIndex, Action<int> setIndex)
+        {
+            var btn = new Button
+            {
+                Content = labels[getIndex()] + "  ⌄",
+                Margin = new Thickness(8, 2, 0, 2),
+                Padding = new Thickness(12, 8, 12, 8)
+            };
+            btn.SetResourceReference(BackgroundProperty, "Side");
+            var menu = new ContextMenu { PlacementTarget = btn, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int idx = i;
+                var mi = new MenuItem { Header = labels[i] };
+                mi.Click += async (_, _) =>
+                {
+                    setIndex(idx);
+                    btn.Content = labels[idx] + "  ⌄";
+                    await Load(0);
+                };
+                menu.Items.Add(mi);
+            }
+            btn.Click += (_, _) => menu.IsOpen = true;
+            filters.Children.Add(btn);
+            return btn;
+        }
+
+        FilterMenu(typeLabels, () => typeIndex, i => typeIndex = i);
+        FilterMenu(originLabels, () => originIndex, i => originIndex = i);
+        FilterMenu(dayLabels, () => dayIndex, i => dayIndex = i);
+        var searchBtn = ActionButton("搜索", () => Load(0), true);
+        searchBtn.Margin = new Thickness(8, 2, 0, 2);
+        filters.Children.Add(searchBtn);
+
+        prev.Click += async (_, _) => await Load(page - 1);
+        next.Click += async (_, _) => await Load(page + 1);
         list.SelectionChanged += async (_, _) => { try { await Preview(); } catch (Exception ex) { status.Text = ex.Message; } };
-        filters.Children.Add(ActionButton("搜索", () => Load(0), true));
         debounce.Tick += async (_, _) => await Load(0);
-        query.TextChanged += (_, _) => { revision++; list.Items.Clear(); debounce.Stop(); debounce.Start(); };
+        query.TextChanged += (_, _) => { libraryRevision++; list.Items.Clear(); debounce.Stop(); debounce.Start(); };
         query.KeyDown += async (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; await Load(0); } };
-        foreach (var box in new[] { types, origins, days }) box.SelectionChanged += async (_, _) => await Load(0);
-        win.Loaded += async (_, _) => { query.Focus(); await Load(0); };
-        win.Closed += (_, _) => { revision++; selection++; debounce.Stop(); };
-        win.ShowDialog();
+
+        LibraryHost.Content = shell;
+        SwitchView(ShellView.Library);
+        query.Focus();
+        await Load(0);
     }
 }

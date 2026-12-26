@@ -10,40 +10,35 @@ namespace TranslateCraft;
 
 public partial class Shell
 {
+    enum ShellView { Home, Library, Today, Lab }
+    ShellView currentView = ShellView.Home;
     PronunciationLab? lab;
     internal void StopLab() => lab?.Stop();
     internal void RefreshLab() => lab?.Refresh();
     int savedCaret, savedSelStart, savedSelLen;
     bool savedSourceEditor;
-    void ShowLab(bool open, string? lesson = null, int? materialId = null, string? materialKind = null, int? materialVersion = null)
+
+    void SwitchView(ShellView target)
     {
-        if (hud || (LabHost.Visibility == Visibility.Visible) == open) return;
-        if (open && !Api.Ready) { Report("请等待本机服务连接后再试"); return; }
-        if (open)
+        if (hud) return;
+        if (currentView == ShellView.Lab && target != ShellView.Lab) lab?.Leave();
+        if (currentView == ShellView.Library && target != ShellView.Library) LeaveLibrary();
+        if (currentView == ShellView.Today && target != ShellView.Today) LeaveToday();
+        currentView = target;
+        Page.Visibility = Header.Visibility = target == ShellView.Home ? Visibility.Visible : Visibility.Collapsed;
+        LabHost.Visibility = target == ShellView.Lab ? Visibility.Visible : Visibility.Collapsed;
+        LibraryHost.Visibility = target == ShellView.Library ? Visibility.Visible : Visibility.Collapsed;
+        TodayHost.Visibility = target == ShellView.Today ? Visibility.Visible : Visibility.Collapsed;
+        string activeTag = target switch
         {
-            var editor = EnglishSource ? Source : Target;
-            savedSourceEditor = EnglishSource;
-            savedCaret = editor.CaretIndex;
-            savedSelStart = editor.SelectionStart;
-            savedSelLen = editor.SelectionLength;
-            var text = SelectedEnglish.Length > 0 ? SelectedEnglish : English;
-            lab ??= new PronunciationLab(Api, Report);
-            LabHost.Content = lab;
-            lab.Enter(lesson ?? text, lesson == null && SelectedEnglish.Length == 0 ? Chinese : "",
-                materialId, materialKind, materialVersion, savedCaret, savedSelStart, savedSelLen);
-        }
-        else
-        {
-            lab?.Leave();
-            var editor = savedSourceEditor ? Source : Target;
-            if (savedSelStart >= 0 && savedSelStart + savedSelLen <= editor.Text.Length)
-                editor.Select(savedSelStart, savedSelLen);
-        }
-        Page.Visibility = Header.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
-        LabHost.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            ShellView.Library => "library",
+            ShellView.Today => "today",
+            ShellView.Lab => "lab",
+            _ => "home"
+        };
         foreach (var button in Nav.Children.OfType<Button>())
         {
-            if ((string)button.Tag == (open ? "lab" : "home"))
+            if ((string)button.Tag == activeTag)
             {
                 button.SetResourceReference(BackgroundProperty, "Accent");
                 button.SetResourceReference(ForegroundProperty, "Paper");
@@ -52,6 +47,67 @@ public partial class Shell
             {
                 button.ClearValue(BackgroundProperty);
                 button.ClearValue(ForegroundProperty);
+            }
+        }
+    }
+
+    Border ViewHeader(string section, string subTitle, params UIElement[] actions)
+    {
+        var bar = new DockPanel { LastChildFill = false };
+        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var rootCrumb = new TextBlock { Text = section + "    ›", VerticalAlignment = VerticalAlignment.Center };
+        rootCrumb.SetResourceReference(ForegroundProperty, "Muted");
+        var pageCrumb = new TextBlock
+        {
+            Text = subTitle,
+            Margin = new Thickness(15, 0, 0, 0),
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        pageCrumb.SetResourceReference(ForegroundProperty, "Ink");
+        left.Children.Add(rootCrumb);
+        left.Children.Add(pageCrumb);
+        bar.Children.Add(left);
+        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var el in actions) right.Children.Add(el);
+        DockPanel.SetDock(right, Dock.Right);
+        bar.Children.Add(right);
+        var border = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(30, 10, 30, 10), Child = bar };
+        border.SetResourceReference(Border.BorderBrushProperty, "Line");
+        return border;
+    }
+
+    void ShowLab(bool open, string? lesson = null, int? materialId = null, string? materialKind = null, int? materialVersion = null)
+    {
+        if (hud) return;
+        if (open)
+        {
+            if (currentView == ShellView.Lab && lesson == null) return;
+            if (!Api.Ready) { Report("请等待本机服务连接后再试"); return; }
+            if (currentView == ShellView.Home)
+            {
+                var editor = EnglishSource ? Source : Target;
+                savedSourceEditor = EnglishSource;
+                savedCaret = editor.CaretIndex;
+                savedSelStart = editor.SelectionStart;
+                savedSelLen = editor.SelectionLength;
+            }
+            var text = SelectedEnglish.Length > 0 ? SelectedEnglish : English;
+            lab ??= new PronunciationLab(Api, Report);
+            LabHost.Content = lab;
+            SwitchView(ShellView.Lab);
+            lab.Enter(lesson ?? text, lesson == null && SelectedEnglish.Length == 0 ? Chinese : "",
+                materialId, materialKind, materialVersion, savedCaret, savedSelStart, savedSelLen);
+        }
+        else
+        {
+            bool wasLab = currentView == ShellView.Lab;
+            SwitchView(ShellView.Home);
+            if (wasLab)
+            {
+                var editor = savedSourceEditor ? Source : Target;
+                if (savedSelStart >= 0 && savedSelStart + savedSelLen <= editor.Text.Length)
+                    editor.Select(savedSelStart, savedSelLen);
             }
         }
     }
