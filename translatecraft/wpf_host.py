@@ -24,15 +24,8 @@ def start_practice(speech, command, emit):
     options = command["options"]
     if not source or not target and options["order"] != "source":
         raise ValueError("请先输入原文并翻译，或选择只听原文")
-    state = practice.exchange({"key": key, "prefs": options})
-    previous = state["progress"]
-    order, rounds = options["order"], options["rounds"]
-    offset = 0
-    if command["resume"]:
-        if (not previous or previous["order"] != order or previous["rounds"] != rounds
-                or not 0 < previous["done"] < practice.total(order, rounds)):
-            raise ValueError("本篇没有相同设置下的未完成训练")
-        offset = previous["done"]
+    state = practice.exchange({"key": key, "prefs": options}, require_resume=command["resume"])
+    offset = state["progress"]["done"] if command["resume"] else 0
 
     speech.stop()
     checkpoint = practice.desktop_checkpoint(

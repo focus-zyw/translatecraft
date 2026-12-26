@@ -90,13 +90,29 @@ class DesktopPracticeTests(unittest.TestCase):
         before = self.read()
         exchange = practice.exchange
 
-        def fail_start(body):
+        def fail_start(body, **kwargs):
             if "progress" in body:
                 raise OSError("simulated write failure")
-            return exchange(body)
+            return exchange(body, **kwargs)
 
         with patch.object(practice, "exchange", side_effect=fail_start):
             late = self.start("host")
         late(2)
         self.assertEqual(self.read(), before)
         self.emit.assert_called_once()
+
+    def test_rejected_host_resume_keeps_shared_preferences(self):
+        checkpoint = self.start("host")
+        checkpoint(1)
+        before = self.read()
+        self.speech.reset_mock()
+        self.options = dict(order="source", rounds=3, gap=6)
+        with self.assertRaisesRegex(ValueError, "未完成训练"):
+            self.start("host", resume=True)
+        self.assertEqual(self.read(), before)
+        self.speech.stop.assert_not_called()
+        self.speech.practice.assert_not_called()
+        self.options = dict(order="both", rounds=2, gap=6)
+        self.start("host", resume=True)
+        self.assertEqual(self.read()["prefs"]["gap"], 6)
+        self.assertEqual(self.read()["session"], before["session"])

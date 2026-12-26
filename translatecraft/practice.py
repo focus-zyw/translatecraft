@@ -35,7 +35,7 @@ class StaleProgress(ValueError):
     """A checkpoint arrived after another client advanced or restarted training."""
 
 
-def exchange(body):
+def exchange(body, *, require_resume=False):
     if not isinstance(body, dict) or not body.keys() <= {"key", "prefs", "progress", "session"}:
         raise ValueError("无效训练请求")
     key = body.get("key")
@@ -87,6 +87,13 @@ def exchange(body):
         row = db.execute("SELECT data FROM progress WHERE key=?", (key,)).fetchone() if key else None
         progress = json.loads(row[0]) if row else None
         session = progress.pop("session", None) if progress else None
+        if require_resume:
+            # Reject inside the transaction so a stale desktop dialog cannot
+            # commit preferences for a run it failed to resume.
+            options = body["prefs"]
+            if (not progress or any(progress[k] != options[k] for k in ("order", "rounds"))
+                    or not 0 < progress["done"] < total(options["order"], options["rounds"])):
+                raise ValueError("本篇没有相同设置下的未完成训练")
         return {"prefs": prefs, "progress": progress, "session": session}
 
 
