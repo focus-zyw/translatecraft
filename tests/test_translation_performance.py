@@ -161,7 +161,7 @@ class TranslationPerformanceTests(unittest.TestCase):
 
     def test_bulk_hits_deduplicate_and_promote_to_memory(self):
         store = self.engine.store
-        fp = self.engine.glossary.snapshot().fingerprint
+        fp = self.engine._cache_snapshot(1).fingerprint
         items = [{"id": str(i), "text": f"word {i % 40}"} for i in range(60)]
         for item in items[:40]:
             text = item["text"]
@@ -189,3 +189,32 @@ class TranslationPerformanceTests(unittest.TestCase):
         partials = []
         self.engine.translate_batch([{"text": "one"}, {"text": "two"}], "en2zh", on_partial=partials.append)
         self.assertEqual([p["text"] for p in partials], ["A", "B"])
+
+    def test_cache_tracks_model_effort_and_backup_configuration(self):
+        from translatecraft.fallback import Fallback
+
+        text = "Cache this sentence."
+        with patch.object(self.engine, "_run_turn", return_value=("译文", {}, "fixture")) as turn:
+            self.engine.translate(text)
+            self.assertTrue(self.engine.translate(text).cached)
+            self.engine.apply_model_settings("new-model", self.config.gear2_model)
+            self.assertFalse(self.engine.translate(text).cached)
+            self.config.gear1_effort = "different"
+            self.assertFalse(self.engine.translate_batch([{"text": text}])[0]["cached"])
+            self.config.fallback = Fallback(True, "https://example.invalid/v1", "test")
+            self.assertFalse(self.engine.translate(text).cached)
+            self.config.fallback = Fallback(True, "https://example.invalid/v1", "next")
+            self.assertFalse(self.engine.translate(text).cached)
+            self.assertTrue(self.engine.translate(text).cached)
+            self.assertFalse(self.engine.translate(text, bypass_cache=True).cached)
+            self.assertEqual(turn.call_count, 6)
+
+    def test_model_change_after_restart_misses_persistent_refinement_cache(self):
+        text = "Polish this."
+        with patch.object(self.engine, "_run_turn", return_value=("edited", {}, "first")):
+            self.engine.translate(text, gear=2)
+        self.config.gear2_model = "second"
+        other = TranslationEngine(self.config)
+        self.addCleanup(other.close)
+        with patch.object(other, "_run_turn", return_value=("revised", {}, "second")):
+            self.assertEqual(other.translate(text, gear=2).translation, "revised")

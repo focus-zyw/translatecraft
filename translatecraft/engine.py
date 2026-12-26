@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import hashlib
+import json
 from pathlib import Path
 import threading
 import time
@@ -345,6 +348,21 @@ class TranslationEngine:
                 raise
         raise WorkerStreamError(str(last_error or "Unknown tutor worker error"))
 
+    def _cache_snapshot(self, gear: int) -> GlossarySnapshot:
+        """Scope memory, SQLite and in-flight sharing to the same provider configuration."""
+        snap = self.glossary.snapshot()
+        cfg = self.config
+        backup = cfg.fallback
+        identity = (
+            snap.fingerprint,
+            cfg.gear1_model if gear == 1 else cfg.gear2_model,
+            cfg.gear1_effort if gear == 1 else cfg.gear2_effort,
+            cfg.antigravity_enabled,
+            (backup.url, backup.model) if backup.enabled else None,
+        )
+        fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        return replace(snap, fingerprint=fingerprint)
+
     def analyze(
         self,
         text: str,
@@ -358,7 +376,7 @@ class TranslationEngine:
         target = pick_analysis_target(text, translation, direction_override)
         if not target:
             raise ValueError("待解读内容不能为空")
-        glossary_snap = self.glossary.snapshot()
+        glossary_snap = self._cache_snapshot(TUTOR_GEAR)
         if not bypass_cache:
             cached = self.cache.get(target, TUTOR_GEAR, "analyze", glossary_snap.fingerprint)
             if cached is None and self.store is not None:
@@ -590,7 +608,7 @@ class TranslationEngine:
             raise ValueError("待翻译内容不能为空")
 
         direction = detect_direction(cleaned, override=direction_override)
-        glossary_snap = self.glossary.snapshot()
+        glossary_snap = self._cache_snapshot(gear)
 
         local = self._local_translation(cleaned, direction, glossary_snap) if gear == 1 and not bypass_cache else None
         if local is not None:
@@ -760,7 +778,7 @@ class TranslationEngine:
         max_batch_chars: int = 3800,
     ) -> list[dict]:
         """Translate multiple webpage segments in parallel across the Gear 1 Warm Worker Pool."""
-        glossary_snap = self.glossary.snapshot()
+        glossary_snap = self._cache_snapshot(1)
         normalized: list[dict] = []
         for idx, raw_item in enumerate(items):
             text = str(raw_item.get("text", "")).strip()
