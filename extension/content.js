@@ -754,10 +754,12 @@
           // A lost acknowledgement is ambiguous. Read once without replaying the write.
           const refreshed = await rec.refreshPractice();
           if (version !== reportVersion || !run.isCurrent()) return;
-          const saved = refreshed?.data || run.acknowledged;
-          const confirmed = saved && run.session !== undefined && saved.session === run.session &&
+          // Readback may already show another window's restart. Keep its resume
+          // position while honoring a direct acknowledgement of this run.
+          const confirmed = [run.acknowledged, refreshed?.data].some(saved =>
+            saved && run.session !== undefined && saved.session === run.session &&
             saved.progress?.order === selected && saved.progress.rounds === count &&
-            saved.progress.done === sides.length * count;
+            saved.progress.done === sides.length * count);
           report(confirmed ? message : "播放结束 · 训练进度未确认，请核对续练位置");
         }, count, rest, start, done => {
           if (run.blocked || !run.isCurrent() || (start && done === start)) return;

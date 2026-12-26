@@ -282,3 +282,34 @@ test("detached completion persists once without a reconciliation read", async ()
   assert.equal(writes.length, 1);
   assert.equal(data.progress.done, 2);
 });
+
+test("a new session on readback does not undo an acknowledged completion", async () => {
+  let acknowledge;
+  const { click, plays, status, note, writes, data } = await fixture({
+    exchange(body, data) {
+      if (!body.progress) return data;
+      const saved = { ...data, progress: body.progress };
+      return new Promise(resolve => { acknowledge = () => resolve(saved); });
+    },
+  });
+  click("继续训练");
+  await tick();
+  plays[0].checkpoint(2);
+  const finished = plays[0].report("训练完成", undefined, true);
+  await tick();
+  data.session = "another-window";
+  data.progress = { order: "both", rounds: 1, done: 1 };
+  acknowledge();
+  await finished;
+  assert.equal(status.textContent, "训练完成");
+  assert.match(note.textContent, /1\/2/);
+  assert.equal(writes.length, 1);
+  click("继续训练");
+  await tick();
+  assert.equal(plays[1].start, 1);
+  plays[1].checkpoint(2);
+  await tick();
+  assert.equal(writes[1].session, "another-window");
+  acknowledge();
+  await tick();
+});
