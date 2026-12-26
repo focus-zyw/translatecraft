@@ -132,11 +132,12 @@ def desktop_checkpoint(key, options, offset, session, on_error):
     def checkpoint(done):
         nonlocal blocked
         if blocked or done <= offset:
-            return
+            return not blocked
         try:
             exchange({"key": key, "session": session, "progress": dict(plan, done=done)})
         except (sqlite3.Error, OSError, ValueError):
             blocked = True
             on_error()
+        return not blocked
 
     return checkpoint

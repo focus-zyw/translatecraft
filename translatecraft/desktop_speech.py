@@ -187,6 +187,7 @@ class DesktopSpeech:
                     for part in parts:
                         yield index, lang, name, part
 
+            saved = True
             sequence = steps()
             step = next(sequence, None)
             while step:
@@ -231,9 +232,15 @@ class DesktopSpeech:
                     seconds = min(20, max(2, ceil(monotonic() - start))) if gap == "auto" else gap
                     self._gap(token, seconds, prefix)
                 if checkpoint and token == self.generation and (not step or step[0] != index):
-                    checkpoint(index + 1)
+                    # Legacy callbacks return None. Only an explicit False
+                    # indicates the final message must retain the save warning.
+                    if checkpoint(index + 1) is False:
+                        saved = False
             if token == self.generation:
-                status(f"训练完成 · 共 {rounds} 轮" if plan[0][2] else "朗读完成", finished=True)
+                message = f"训练完成 · 共 {rounds} 轮" if plan[0][2] else "朗读完成"
+                if not saved:
+                    message = "播放结束 · 部分训练进度未保存，请核对续练位置"
+                status(message, finished=True)
         except (SpeechError, ValueError) as exc:
             status(str(exc), finished=True)
         except OSError:

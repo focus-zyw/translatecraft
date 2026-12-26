@@ -151,3 +151,27 @@ class DesktopPracticeTests(unittest.TestCase):
         self.assertEqual(learning.summary(None)["lifetime"], 3)
         restart(1)
         self.assertEqual(self.read()["progress"]["done"], 3)
+
+    @patch("translatecraft.desktop_speech.subprocess.Popen")
+    @patch("translatecraft.desktop_speech.synthesize", return_value=("audio/wav", b"mock"))
+    def test_final_status_preserves_save_failure_and_explicit_resume_recovers(self, synth, popen):
+        callback = self.start("host")
+        for done in (1, 2, 3):
+            callback(done)
+        events = Queue()
+        player = DesktopSpeech(events)
+        popen.return_value.returncode = 0
+        plan = [(("Hello",), "en-US", "原文"), (("你好",), "zh-CN", "译文")]
+        with patch.object(practice, "exchange", side_effect=OSError("private detail")):
+            player._run(player.generation, plan, "local", 1, 2, 0, offset=3, checkpoint=callback)
+        kind, (_, message) = list(events.queue)[-1]
+        self.assertEqual(kind, "speech_end")
+        self.assertIn("未保存", message)
+        self.assertNotIn("private detail", message)
+        self.assertEqual(self.read()["progress"]["done"], 3)
+        self.assertEqual(learning.summary(None)["lifetime"], 3)
+        retry = self.start("host", resume=True)
+        self.assertEqual(self.speech.practice.call_args.kwargs["offset"], 3)
+        player._run(player.generation, plan, "local", 1, 2, 0, offset=3, checkpoint=retry)
+        self.assertIn("训练完成", list(events.queue)[-1][1][1])
+        self.assertEqual(learning.summary(None)["lifetime"], 4)
