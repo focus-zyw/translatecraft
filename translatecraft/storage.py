@@ -196,7 +196,7 @@ class TranslationStore:
         naming_json = json.dumps(list(result.naming_suggestions), ensure_ascii=False)
         variants_json = json.dumps(list(result.variants), ensure_ascii=False)
 
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO translation_cache (
@@ -241,7 +241,6 @@ class TranslationStore:
                 """,
                 (self._max_cache_entries,),
             )
-            self._conn.commit()
 
     def record(self, result: TranslationResult) -> int:
         """Upsert a Translation Record while preserving any existing ``starred`` flag."""
@@ -250,7 +249,7 @@ class TranslationStore:
         naming_json = json.dumps(list(result.naming_suggestions), ensure_ascii=False)
         variants_json = json.dumps(list(result.variants), ensure_ascii=False)
 
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO translation_records (
@@ -304,7 +303,6 @@ class TranslationStore:
                 "SELECT id FROM translation_records WHERE dedup_key = ?",
                 (dedup,),
             ).fetchone()
-            self._conn.commit()
             return int(row["id"]) if row else 0
 
     @staticmethod
@@ -416,32 +414,29 @@ class TranslationStore:
 
     def set_starred(self, record_id: int, starred: bool) -> bool:
         """Toggle favorite status on a Translation Record."""
-        with self._lock:
+        with self._lock, self._conn:
             cur = self._conn.execute(
                 "UPDATE translation_records SET starred = ? WHERE id = ?",
                 (1 if starred else 0, int(record_id)),
             )
-            self._conn.commit()
             return cur.rowcount > 0
 
     def delete_record(self, record_id: int) -> bool:
         """Delete a single Translation Record by ID."""
-        with self._lock:
+        with self._lock, self._conn:
             cur = self._conn.execute(
                 "DELETE FROM translation_records WHERE id = ?",
                 (int(record_id),),
             )
-            self._conn.commit()
             return cur.rowcount > 0
 
     def clear_records(self, keep_starred: bool = True) -> int:
         """Delete Translation Records (preserving starred items when ``keep_starred=True``)."""
-        with self._lock:
+        with self._lock, self._conn:
             if keep_starred:
                 cur = self._conn.execute("DELETE FROM translation_records WHERE starred = 0")
             else:
                 cur = self._conn.execute("DELETE FROM translation_records")
-            self._conn.commit()
             return cur.rowcount
 
     def close(self) -> None:
