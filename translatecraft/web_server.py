@@ -615,7 +615,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             if not isinstance(terms, dict) or not isinstance(dnt, list):
                 self._send_json({"error": "Invalid glossary payload"}, status=HTTPStatus.BAD_REQUEST)
                 return
-            snap = self.server.engine.glossary.update(terms, [str(x) for x in dnt])
+            try:
+                snap = self.server.engine.glossary.update(terms, [str(x) for x in dnt])
+            except ValueError:
+                self._send_json({"error": "术语表格式异常，请修复 glossary.json 后重试"}, status=409)
+                return
+            except OSError:
+                self._send_json({"error": "无法保存术语表，请检查文件权限"}, status=500)
+                return
             self._send_json(
                 {
                     "terms": snap.terms,

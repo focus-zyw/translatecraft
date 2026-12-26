@@ -190,6 +190,28 @@ class BackupTests(unittest.TestCase):
         external["gear1_model"] = "new"
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), external)
 
+    def test_invalid_glossary_keeps_last_snapshot_and_blocks_overwrite(self):
+        server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root / "icon.ico")
+        url = server.start() + "/api/glossary"
+        self.addCleanup(server.stop)
+        original = self.engine.glossary.update({"a": "b"}, [])
+        path = self.cfg.glossary_path
+        req = Request(url, b'{"terms":{"x":"y"},"do_not_translate":[]}',
+                      {"Content-Type": "application/json"})
+        for data in (b"{", b"[]", b'{"terms":["a"]}', b'{"do_not_translate":"abc"}', b"\xff"):
+            path.write_bytes(data)
+            with urlopen(url, timeout=4) as resp:
+                self.assertEqual(json.load(resp)["fingerprint"], original.fingerprint)
+            with self.assertRaises(HTTPError) as err:
+                urlopen(req, timeout=4)
+            self.assertEqual(err.exception.code, 409)
+            self.assertEqual(path.read_bytes(), data)
+        path.write_bytes(b'{"terms":{"fixed":"ok"}}')
+        with urlopen(url, timeout=4) as resp:
+            self.assertEqual(json.load(resp)["terms"], {"fixed": "ok"})
+        with urlopen(req, timeout=4) as resp:
+            self.assertEqual(json.load(resp)["terms"], {"x": "y"})
+
     def test_settings_roundtrip(self):
         server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root / "icon.ico")
         url = server.start()

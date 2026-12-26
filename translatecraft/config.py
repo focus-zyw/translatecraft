@@ -269,23 +269,34 @@ class HotReloadGlossary:
         self._last_mtime_ns: int | None = None
         self._snapshot = GlossarySnapshot(terms={}, do_not_translate=(), fingerprint="empty")
 
+    def _read_payload(self) -> dict:
+        payload = json.loads(self.path.read_text(encoding="utf-8"))
+        if (not isinstance(payload, dict)
+                or not isinstance(payload.get("terms", {}), dict)
+                or not isinstance(payload.get("do_not_translate", []), list)):
+            raise ValueError("Invalid glossary structure")
+        return payload
+
     def snapshot(self) -> GlossarySnapshot:
         """Return current glossary snapshot, reloading from disk only if mtime changed."""
         with self._lock:
             try:
                 stat = self.path.stat()
                 mtime_ns = stat.st_mtime_ns
-            except OSError:
+            except FileNotFoundError:
                 self._last_mtime_ns = None
                 self._snapshot = GlossarySnapshot(terms={}, do_not_translate=(), fingerprint="empty")
+                return self._snapshot
+
+            except OSError:
                 return self._snapshot
 
             if self._last_mtime_ns == mtime_ns:
                 return self._snapshot
 
             try:
-                payload = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                payload = self._read_payload()
+            except (OSError, ValueError):
                 return self._snapshot
 
             raw_terms = payload.get("terms") or {}
@@ -323,13 +334,12 @@ class HotReloadGlossary:
 
         with self._lock:
             notes = "在此添加固定术语译法（保存即热生效，无需重启应用）"
-            if self.path.exists():
-                try:
-                    existing = json.loads(self.path.read_text(encoding="utf-8"))
-                    if isinstance(existing.get("notes"), str) and existing["notes"].strip():
-                        notes = existing["notes"]
-                except (OSError, json.JSONDecodeError):
-                    pass
+            try:
+                existing = self._read_payload()
+            except FileNotFoundError:
+                existing = {}
+            if isinstance(existing.get("notes"), str) and existing["notes"].strip():
+                notes = existing["notes"]
 
             payload = {
                 "notes": notes,

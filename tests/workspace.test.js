@@ -86,3 +86,30 @@ test("a new English refinement invalidates the old breakdown without erasing the
   assert.equal(saveAnalysis.hidden, true);
   assert.equal(tutor.history.length, 1);
 });
+
+test("glossary save retains rejected drafts and edits typed during a save", async () => {
+  let submit, ok = false;
+  const messages = [];
+  const els = {
+    glossaryForm: { addEventListener(_, handler) { submit = handler; } },
+    dntForm: { addEventListener() {} },
+    glsSrc: { value: "a", focus() {} }, glsTgt: { value: "b" },
+  };
+  const state = { glossary: { terms: {} } };
+  vm.runInNewContext(source.slice(source.indexOf("  async function saveGlossary"), source.indexOf("  const review = document")) +
+    source.slice(source.indexOf("  els.glossaryForm.addEventListener"), source.indexOf("  function resetClearConfirm")), {
+    els, state, renderGlossary() {}, showToast(message) { messages.push(message); },
+    fetch: async () => ({ ok, json: async () => ok ? { terms: { a: "b" } } : { error: "invalid" } }),
+  });
+  const event = { preventDefault() {} };
+  await submit(event);
+  assert.equal(messages[0], "invalid");
+  assert.equal(els.glsSrc.value, "a");
+  assert.equal(els.glsTgt.value, "b");
+  ok = true;
+  const pending = submit(event);
+  els.glsTgt.value = "new draft";
+  await pending;
+  assert.equal(state.glossary.terms.a, "b");
+  assert.equal(els.glsTgt.value, "new draft");
+});

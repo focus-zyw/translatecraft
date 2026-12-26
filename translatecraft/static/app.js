@@ -775,15 +775,24 @@
   }
 
   async function saveGlossary(terms, doNotTranslate) {
-    const resp = await fetch("/api/glossary", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ terms, do_not_translate: doNotTranslate }),
-    });
-    if (resp.ok) {
-      state.glossary = await resp.json();
+    try {
+      const resp = await fetch("/api/glossary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ terms, do_not_translate: doNotTranslate }),
+      });
+      const result = await resp.json();
+      if (!resp.ok) {
+        showToast(result.error || "术语表保存失败");
+        return false;
+      }
+      state.glossary = result;
       renderGlossary();
       showToast("✓ 术语表已热更新");
+      return true;
+    } catch {
+      showToast("无法确认术语表是否保存，请刷新后检查");
+      return false;
     }
   }
 
@@ -1477,24 +1486,26 @@
     });
   }
 
-  els.glossaryForm.addEventListener("submit", (e) => {
+  els.glossaryForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const src = els.glsSrc.value.trim();
     const tgt = els.glsTgt.value.trim();
     if (!src || !tgt) return;
     const nextTerms = { ...(state.glossary.terms || {}), [src]: tgt };
-    saveGlossary(nextTerms, state.glossary.do_not_translate || []);
+    if (!await saveGlossary(nextTerms, state.glossary.do_not_translate || [])) return;
+    if (els.glsSrc.value.trim() !== src || els.glsTgt.value.trim() !== tgt) return;
     els.glsSrc.value = "";
     els.glsTgt.value = "";
     els.glsSrc.focus();
   });
 
-  els.dntForm.addEventListener("submit", (e) => {
+  els.dntForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const word = els.dntInput.value.trim();
     if (!word) return;
     const nextDnt = [...(state.glossary.do_not_translate || []), word];
-    saveGlossary(state.glossary.terms || {}, nextDnt);
+    if (!await saveGlossary(state.glossary.terms || {}, nextDnt)) return;
+    if (els.dntInput.value.trim() !== word) return;
     els.dntInput.value = "";
   });
 
