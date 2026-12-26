@@ -49,6 +49,21 @@ public partial class Shell
         Choose(0);
         if (Target.Text != "Edited") throw new Exception("Lost variant edits");
         if ((await Api.Request("/api/history"))["items"]!.AsArray().Count < 3) throw new Exception("No history");
+        if (Environment.GetEnvironmentVariable("TC_TEST_STUDY") == "1")
+        {
+            var favorite = (await Api.Request("/api/history"))["items"]![0]!.DeepClone();
+            await Api.Request("/api/history/star", new { id = favorite["id"], starred = true });
+            var round = new System.Text.Json.Nodes.JsonArray(favorite);
+            var revision = (await Api.Request("/api/review"))["revision"]!.GetValue<long>();
+            var before = (await Api.Request("/api/learning"))["lifetime"]!.GetValue<int>();
+            revision = await BeginFavorites(round, revision);
+            revision = await SaveFavorites(round, revision, favorite, "retry");
+            revision = await BeginFavorites(round, revision);
+            await SaveFavorites(round, revision, favorite, "known");
+            if ((await Api.Request("/api/learning"))["lifetime"]!.GetValue<int>() != before + 2)
+                throw new Exception("Favorite first grade or retry missing");
+            await Api.Request("/api/history/star", new { id = favorite["id"], starred = false });
+        }
         const string materials = "/api/materials";
         var savedFinal = (await Api.Request(materials, new { action = "get", kind = "final", source_text = "ephemeral", direction = "en2zh" }))["material"]!;
         var id = savedFinal["id"];

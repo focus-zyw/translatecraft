@@ -288,6 +288,24 @@ public partial class Shell
         win.ShowDialog();
     }
 
+    async Task<long> SaveFavorites(JsonArray rows, long revision, JsonNode? card = null, string? grade = null)
+    {
+        var saved = await Api.Request("/api/review", new
+        {
+            @base = revision,
+            cards = rows.Select(c => new { id = c!["id"], grade = c == card ? grade : c["grade"]!.ToString() })
+        });
+        if (card != null) card["grade"] = grade;
+        return saved["revision"]!.GetValue<long>();
+    }
+
+    async Task<long> BeginFavorites(JsonArray rows, long revision)
+    {
+        foreach (var row in rows)
+            if (row!["grade"]?.ToString() != "known") row["grade"] = "pending";
+        return await SaveFavorites(rows, revision);
+    }
+
     async Task Favorites(Window owner)
     {
         var snapshot = await Api.Request("/api/review");
@@ -296,7 +314,7 @@ public partial class Shell
         if (rows.Count == 0)
         {
             rows = (await Api.Request("/api/history?starred=1"))["items"]!.AsArray();
-            foreach (var row in rows) row!["grade"] = "pending";
+            if (rows.Count > 0) revision = await BeginFavorites(rows, revision);
         }
         if (rows.Count == 0) { MessageBox.Show(owner, "先在翻译历史中标星，再开始复习。"); return; }
         var view = new StackPanel { Margin = new Thickness(28) };
@@ -309,11 +327,14 @@ public partial class Shell
             {
                 view.Children.Add(Caption("本轮完成", 22));
                 var retry = rows.Where(c => c!["grade"]!.ToString() == "retry").ToList();
-                if (retry.Count > 0) view.Children.Add(ActionButton($"重练 {retry.Count} 条", () =>
+                if (retry.Count > 0) view.Children.Add(ActionButton($"重练 {retry.Count} 条", async () =>
                 {
-                    foreach (var c in retry) rows.Remove(c);
-                    foreach (var c in retry) { c!["grade"] = "pending"; rows.Add(c); }
-                    Next(); return Task.CompletedTask;
+                    var next = new JsonArray();
+                    foreach (var c in rows.Except(retry)) next.Add(c!.DeepClone());
+                    foreach (var c in retry) next.Add(c!.DeepClone());
+                    revision = await BeginFavorites(next, revision);
+                    rows = next;
+                    Next();
                 }));
                 return;
             }
@@ -328,9 +349,7 @@ public partial class Shell
                     view.IsEnabled = false;
                     try
                     {
-                        var saved = await Api.Request("/api/review", new { @base = revision, cards = rows.Select(c => new { id = c!["id"], grade = c == card ? key : c["grade"]!.ToString() }) });
-                        revision = saved["revision"]!.GetValue<long>();
-                        card["grade"] = key;
+                        revision = await SaveFavorites(rows, revision, card, key);
                         Next();
                     }
                     finally { view.IsEnabled = true; }

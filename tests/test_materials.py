@@ -229,3 +229,13 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(latest["revision"], restart["revision"])
         self.assertEqual(latest["cards"][0]["grade"], "pending")
         self.assertEqual(list(self.store.learning_counts()[0].values()), [(1, 0)])
+
+    def test_favorite_first_grade_and_repractice_use_persisted_pending_rounds(self):
+        key = self.store.record(TranslationResult("example", "en2zh", 1, "demo", "", "例"))
+        self.store.set_starred(key, True)
+        revision, cards = self.store.review_snapshot()
+        self.assertFalse(cards)
+        for grade in ("pending", "retry", "pending", "known"):
+            revision = self.store.save_review([dict(id=key, grade=grade)], base=revision)
+        self.assertEqual(self.store.review_snapshot(), (revision, []))
+        self.assertEqual(list(self.store.learning_counts()[0].values()), [(1, 1)])
