@@ -88,3 +88,28 @@ def exchange(body):
         progress = json.loads(row[0]) if row else None
         session = progress.pop("session", None) if progress else None
         return {"prefs": prefs, "progress": progress, "session": session}
+
+
+def desktop_checkpoint(key, options, offset, session, on_error):
+    """Bind desktop playback to the run it started or resumed."""
+    plan = {"order": options["order"], "rounds": options["rounds"]}
+    blocked = False
+    if offset == 0:
+        try:
+            session = exchange({"key": key, "progress": dict(plan, done=0)})["session"]
+        except (sqlite3.Error, OSError, ValueError):
+            # Never send unbound callbacks after a failed start.
+            blocked = True
+            on_error()
+
+    def checkpoint(done):
+        nonlocal blocked
+        if blocked or done <= offset:
+            return
+        try:
+            exchange({"key": key, "session": session, "progress": dict(plan, done=done)})
+        except (sqlite3.Error, OSError, ValueError):
+            blocked = True
+            on_error()
+
+    return checkpoint

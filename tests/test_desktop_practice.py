@@ -1,0 +1,102 @@
+"""Exercise both Python desktop practice entry points without a window or audio."""
+from pathlib import Path
+from queue import Queue
+from tempfile import TemporaryDirectory
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+from translatecraft import learning, practice, speech_config
+from translatecraft.desktop_speech import DesktopSpeech
+with patch.dict(sys.modules, {"translatecraft.win32_integration": Mock()}):
+    from translatecraft import wpf_host
+    from translatecraft.hud_ui import GhostHudApp
+
+
+class DesktopPracticeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rate = patch.object(speech_config, "RATE_FILE", Path(tmp.name) / "rate")
+        rate.start()
+        self.addCleanup(rate.stop)
+        self.options = dict(order="both", rounds=2, gap=0)
+        self.key = practice.material_id("en-US", "Hello", "你好")
+        self.emit = Mock()
+        self.speech = Mock()
+        self.hud = object.__new__(GhostHudApp)
+        self.hud._practice_material = lambda: ("Hello", "你好", "en-US", self.key)
+        self.hud._refresh_rate = Mock()
+        self.hud._speech = self.speech
+        self.hud._speech_provider = "local"
+        self.hud._speech_rate = 1
+        self.hud.practice_options = self.options.copy()
+        self.hud._ui_queue = Queue()
+        for name in ("practice_bar", "speech_label", "gap_controls", "resume_btn"):
+            setattr(self.hud, name, Mock())
+
+    def start(self, client, resume=False):
+        if client == "host":
+            command = dict(source="Hello", target="你好", lang="en-US", options=self.options,
+                           provider="local", resume=resume)
+            wpf_host.start_practice(self.speech, command, self.emit)
+        else:
+            self.hud._start_practice(resume)
+        return self.speech.practice.call_args.kwargs["checkpoint"]
+
+    def read(self):
+        return practice.exchange({"key": self.key})
+
+    def test_superseded_host(self):
+        self.check_restart("host", "hud")
+
+    def test_superseded_hud(self):
+        self.check_restart("hud", "host")
+
+    def check_restart(self, first, second):
+        self.start(first)(1)
+        original = self.read()["session"]
+        late = self.start(first, resume=True)
+        self.assertEqual(self.speech.practice.call_args.kwargs["offset"], 1)
+        self.assertEqual(self.read()["session"], original)
+        active = self.start(second)
+        self.assertNotEqual(self.read()["session"], original)
+        late(2)
+        late(3)
+        self.assertEqual(self.read()["progress"]["done"], 0)
+        if first == "host":
+            self.emit.assert_called_once()
+        else:
+            self.assertEqual(self.hud._ui_queue.qsize(), 1)
+        for done in (1, 2, 3, 4, 4):
+            active(done)
+        self.assertEqual(learning.summary(None)["lifetime"], 5)
+
+    @patch("translatecraft.desktop_speech.subprocess.Popen")
+    @patch("translatecraft.desktop_speech.synthesize", return_value=("audio/wav", b"mock"))
+    def test_stop_during_playback_does_not_checkpoint(self, synth, popen):
+        callback = self.start("host")
+        player = DesktopSpeech(Queue())
+        popen.return_value.returncode = 0
+        popen.return_value.communicate.side_effect = lambda _: player.stop()
+        player._run(player.generation, [(("Hello",), "en-US", "原文")],
+                    "local", 1, 1, 0, checkpoint=callback)
+        popen.return_value.communicate.assert_called_once()
+        self.assertEqual(self.read()["progress"]["done"], 0)
+        self.assertEqual(learning.summary(None)["lifetime"], 0)
+
+    def test_failed_start_cannot_advance_previous_run(self):
+        self.start("host")(1)
+        before = self.read()
+        exchange = practice.exchange
+
+        def fail_start(body):
+            if "progress" in body:
+                raise OSError("simulated write failure")
+            return exchange(body)
+
+        with patch.object(practice, "exchange", side_effect=fail_start):
+            late = self.start("host")
+        late(2)
+        self.assertEqual(self.read(), before)
+        self.emit.assert_called_once()

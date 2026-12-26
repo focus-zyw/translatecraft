@@ -24,7 +24,8 @@ def start_practice(speech, command, emit):
     options = command["options"]
     if not source or not target and options["order"] != "source":
         raise ValueError("请先输入原文并翻译，或选择只听原文")
-    previous = practice.exchange({"key": key, "prefs": options})["progress"]
+    state = practice.exchange({"key": key, "prefs": options})
+    previous = state["progress"]
     order, rounds = options["order"], options["rounds"]
     offset = 0
     if command["resume"]:
@@ -33,14 +34,9 @@ def start_practice(speech, command, emit):
             raise ValueError("本篇没有相同设置下的未完成训练")
         offset = previous["done"]
 
-    def checkpoint(done):
-        try:
-            practice.exchange({"key": key, "progress": dict(order=order, rounds=rounds, done=done)})
-        except (sqlite3.Error, OSError, ValueError):
-            emit("status", text="训练进度未能保存")
-
     speech.stop()
-    checkpoint(offset)
+    checkpoint = practice.desktop_checkpoint(
+        key, options, offset, state["session"], lambda: emit("status", text="训练进度未能保存"))
     speech.practice(source, target, lang, command["provider"], load_rate() or 1,
                     offset=offset, checkpoint=checkpoint, **options)
 

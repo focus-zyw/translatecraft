@@ -852,6 +852,7 @@ class GhostHudApp:
             done = saved["done"]
             total = practice.total(saved["order"], saved["rounds"])
             if 0 < done < total:
+                self._resume_session = data["session"]
                 self.resume_btn.configure_state(text=f"继续 {done}/{total}")
                 self.resume_btn.pack(side="left")
                 return done
@@ -881,15 +882,11 @@ class GhostHudApp:
         if resume and not offset:
             return
         options = self.practice_options.copy()
-        def checkpoint(done):
-            item = dict(order=options["order"], rounds=options["rounds"], done=done)
-            try:
-                practice.exchange({"key": key, "progress": item})
-            except (OSError, sqlite3.Error, ValueError):
-                self._ui_queue.put(("practice_error", None))
+        checkpoint = practice.desktop_checkpoint(
+            key, options, offset, self._resume_session if resume else None,
+            lambda: self._ui_queue.put(("practice_error", None)))
         self.resume_btn.pack_forget()
         self._training = True
-        checkpoint(offset)
         self._speech.practice(source, target, lang, self._speech_provider, self._speech_rate,
                               offset=offset, checkpoint=checkpoint, **options)
 
