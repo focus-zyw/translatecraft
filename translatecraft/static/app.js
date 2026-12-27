@@ -997,6 +997,22 @@
   historyPrev.addEventListener("click", () => refreshHistory(historyPage - 1));
   historyNext.addEventListener("click", () => refreshHistory(historyPage + 1));
 
+  async function changeHistory(url, options, resultKey, message) {
+    try {
+      const response = await fetch(url, { ...options, signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (typeof result[resultKey] !== "boolean") throw new Error();
+      if (result[resultKey]) showToast(message);
+      else showToast("该记录已不存在，正在刷新历史记录。", true);
+    } catch {
+      showToast("历史操作结果未确认，请核对记录。", true);
+    }
+    // Reconcile by reading only, including when a committed response was lost.
+    refreshHistory(resultKey === "cleared" ? 1 : historyPage);
+    if (persistent && !review.open) loadReview();
+  }
+
   async function refreshHistory(page = 1, fallback = false) {
     const request = ++historyRequest;
     reviewStart.disabled = true;
@@ -1092,16 +1108,11 @@
         starBtn.addEventListener("click", async () => {
           if (typeof item.id !== "number") return;
           const nextStar = !item.starred;
-          const res = await fetch("/api/history/star", {
+          await changeHistory("/api/history/star", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ id: item.id, starred: nextStar }),
-          });
-          if (res.ok) {
-            refreshHistory(historyPage);
-            if (!nextStar && persistent) loadReview();
-            showToast(nextStar ? "已加入收藏" : "已取消收藏");
-          }
+          }, "ok", nextStar ? "已加入收藏" : "已取消收藏");
         });
 
         const delBtn = document.createElement("button");
@@ -1113,14 +1124,8 @@
           '<svg width="13" height="13" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false"><path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
         delBtn.addEventListener("click", async () => {
           if (typeof item.id !== "number") return;
-          const res = await fetch(`/api/history?id=${encodeURIComponent(item.id)}`, {
-            method: "DELETE",
-          });
-          if (res.ok) {
-            refreshHistory(historyPage);
-            if (persistent) loadReview();
-            showToast("已删除该条记录");
-          }
+          await changeHistory(`/api/history?id=${encodeURIComponent(item.id)}`,
+            { method: "DELETE" }, "deleted", "已删除该条记录");
         });
 
         actions.append(copyBtn, starBtn, delBtn);
@@ -1543,9 +1548,12 @@
       return;
     }
     resetClearConfirm();
-    await fetch("/api/history", { method: "DELETE" });
-    refreshHistory();
-    showToast("已清空未收藏的历史记录");
+    els.clearHistoryBtn.disabled = true;
+    try {
+      await changeHistory("/api/history", { method: "DELETE" }, "cleared", "已清空未收藏的历史记录");
+    } finally {
+      els.clearHistoryBtn.disabled = false;
+    }
   });
 
   document.addEventListener("keydown", (e) => {
