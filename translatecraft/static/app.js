@@ -827,6 +827,7 @@
   let persistent = false;
   let saveQueue = Promise.resolve();
   let reviewVersion = 0, reviewRevision;
+  let reviewNeedsReload = false;
   const listenOnly = document.getElementById("listen-only");
   const cardSource = document.getElementById("review-source");
   const speech = createSpeechPlayer(translated => {
@@ -866,6 +867,7 @@
       const data = await resp.json();
       if (version !== reviewVersion) return;
       persistent = data.persistent;
+      reviewNeedsReload = false;
       reviewRevision = data.revision;
       updateResume(data.cards);
       return true;
@@ -903,7 +905,13 @@
       if (version !== reviewVersion) return;
       reviewSave.textContent = error.message === "conflict"
         ? "其他窗口已更新进度，请关闭后重新打开复习。" : "保存失败，刷新后可能丢失进度";
-      if (!review.open) showToast(reviewSave.textContent);
+      // Keep the current round's base frozen while it is visible. The optimistic
+      // Resume button must reflect the persisted round once this dialog closes.
+      reviewNeedsReload = true;
+      if (!review.open) {
+        showToast(reviewSave.textContent);
+        loadReview();
+      }
     });
   }
 
@@ -959,6 +967,7 @@
   document.getElementById("review-close").addEventListener("click", () => review.close());
   review.addEventListener("close", () => {
     speech.move(false);
+    if (reviewNeedsReload) loadReview();
     round = [];
     retry = [];
     reviewAnswer.textContent = "";

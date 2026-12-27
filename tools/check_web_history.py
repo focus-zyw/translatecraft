@@ -66,7 +66,35 @@ def check(browser, origin, store):
     assert store.material_request(dict(action="get", kind="sentence", id=material["id"]))["material"] == material
     assert store.material_request({"action": "daily"})["reviewed"] == 1
     assert list(store.learning_counts()[0].values()) == [(1, 0)]
-    print("Stale history, confirmation expiry, selective cleanup and retained materials passed")
+
+    a.click("#review-start")
+    expect(a.locator("#review-save")).to_contain_text("已保存")
+    b.reload()
+    expect(b.locator("#review-resume")).to_be_visible()
+    b.click("#review-resume")
+    for page in (a, b):
+        expect(page.locator("#review-source")).to_have_text("Favorite example")
+        page.click("#review-action")
+    with a.expect_response("**/api/review") as accepted:
+        a.click("#review-again")
+    assert accepted.value.status == 200
+    with b.expect_response("**/api/review") as rejected:
+        b.click("#review-action")
+    assert rejected.value.status == 409
+    expect(b.locator("#review-save")).to_contain_text("其他窗口")
+    assert list(store.learning_counts()[0].values()) == [(1, 1)]
+    b.click("#review-close")
+    expect(b.locator("#review-resume")).to_have_text("重练 1 条")
+    expect(b.locator("#review-resume")).to_be_visible()
+    b.click("#review-resume")
+    expect(b.locator("#review-source")).to_have_text("Favorite example")
+    expect(b.locator("#review-save")).to_contain_text("已保存")
+    b.click("#review-action")
+    b.click("#review-action")
+    expect(b.locator("#review-save")).to_contain_text("已保存")
+    assert store.load_review() == []
+    assert list(store.learning_counts()[0].values()) == [(2, 1)]
+    print("History cleanup, retained materials, conflicting favorite grades and resume passed")
 
 
 if __name__ == "__main__":
