@@ -157,7 +157,11 @@ public partial class Shell
                     }, task == resume);
                     var skip = ActionButton("今日跳过", async () =>
                     {
-                        await Api.Request("/api/learning/attempts", new { task = task["task"], mode, lang, outcome = "skip" });
+                        await Api.Request("/api/learning/attempts", new
+                        {
+                            task = task["task"], mode, lang, outcome = "skip",
+                            attempt_id = task["attempt_id"]?.ToString()
+                        });
                         await Load();
                     });
                     skip.Visibility = state is "started" or "due" ? Visibility.Visible : Visibility.Collapsed;
@@ -327,10 +331,11 @@ public partial class Shell
         var (english, chinese) = material["direction"]!.ToString() == "zh2en" ? (content, original) : (original, content);
         bool dictation = mode == "dictation";
         var key = task["task"]!.ToString();
-        var uid = Guid.NewGuid().ToString("N");
+        var uid = task["attempt_id"]?.ToString() ?? Guid.NewGuid().ToString("N");
         string? attempted = null;
         Task<JsonNode> Submit(string outcome) => Api.Request("/api/learning/attempts", new { task = key, lang, mode, outcome, attempt_id = uid });
-        await Submit("started");
+        var started = await Submit("started");
+        if (started["duplicate"]?.GetValue<bool>() == true) return; // Already graded in another window.
         var panel = new StackPanel { Margin = new Thickness(24) };
         var win = Dialog(dictation ? "听写练习" : "中译英复述", Scroll(panel), 710, 620, owner);
         using var cancel = new CancellationTokenSource();

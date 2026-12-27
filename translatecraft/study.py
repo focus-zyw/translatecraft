@@ -21,6 +21,12 @@ def init(db):
         task TEXT NOT NULL, mode TEXT NOT NULL, lang TEXT NOT NULL, day TEXT NOT NULL,
         status TEXT NOT NULL, PRIMARY KEY(task, mode, lang))""")
 
+    # Older clients insert exactly five values in study_pending. Keep that table
+    # intact and track identified cards separately, without copying user text.
+    db.execute("""CREATE TABLE IF NOT EXISTS study_open_attempts(
+        uid TEXT PRIMARY KEY, task TEXT NOT NULL, mode TEXT NOT NULL, lang TEXT NOT NULL,
+        day TEXT NOT NULL)""")
+
 
 def _identity(body):
     key, mode, lang = (body.get(k) for k in ("task", "mode", "lang"))
@@ -39,6 +45,7 @@ def _write(db, body, today):
         raise ValueError("无效的练习结果")
     # Older pending notifications omit the ID. Desktop starts share an ID
     # with the final answer, which must win even if the start arrives last.
+    opened = None
     if not pending or uid is not None:
         if not isinstance(uid, str) or not re.fullmatch("[0-9a-f]{32}", uid):
             raise ValueError("无效的提交编号")
@@ -47,13 +54,35 @@ def _write(db, body, today):
             if previous[1:4] != (key, mode, lang) or (not pending and previous[4] != outcome):
                 raise ValueError("提交编号与练习内容不一致")
             return {"saved": True, "duplicate": True, "day": previous[0]}
+        opened = db.execute("SELECT task,mode,lang FROM study_open_attempts WHERE uid=?", (uid,)).fetchone()
+        if opened and opened != (key, mode, lang):
+            raise ValueError("提交编号与练习内容不一致")
+    card = mode in ("dictation", "recall")
+    if card and uid:
+        if outcome == "started":
+            if not opened:
+                db.execute("INSERT INTO study_open_attempts VALUES (?,?,?,?,?)",
+                           (uid, key, mode, lang, today.isoformat()))
+                # Adopt the legacy task marker when continuing an unnumbered card.
+                db.execute("DELETE FROM study_pending WHERE task=? AND mode=? AND lang=?", (key, mode, lang))
+            return {"saved": True}
+        db.execute("DELETE FROM study_open_attempts WHERE uid=?", (uid,))
+    elif card and outcome == "skip" and "attempt_id" not in body:
+        # Old clients omit the ID. Do not guess which of several cards to skip.
+        candidates = db.execute("""SELECT uid FROM study_open_attempts
+            WHERE task=? AND mode=? AND lang=? LIMIT 2""", (key, mode, lang)).fetchall()
+        if len(candidates) > 1:
+            raise ValueError("有多次未完成的练习，请刷新并指定要跳过的练习")
+        if candidates:
+            db.execute("DELETE FROM study_open_attempts WHERE uid=?", candidates[0])
     if pending:
         db.execute("INSERT OR REPLACE INTO study_pending VALUES (?,?,?,?,?)",
                    (key, mode, lang, today.isoformat(), outcome))
         return {"saved": True}
     db.execute("INSERT INTO study_attempts VALUES (?,?,?,?,?,?)",
                (uid, today.isoformat(), mode, key, lang, outcome))
-    db.execute("DELETE FROM study_pending WHERE task=? AND mode=? AND lang=?", (key, mode, lang))
+    if not opened:
+        db.execute("DELETE FROM study_pending WHERE task=? AND mode=? AND lang=?", (key, mode, lang))
     return {"saved": True, "duplicate": False, "day": today.isoformat()}
 
 
@@ -65,6 +94,10 @@ def _today(db, store, lang, today):
         "SELECT DISTINCT task FROM study_attempts WHERE day=? AND lang=? AND mode='shadow'", (day, lang))]
     pending = {(key, mode): state for key, mode, state in db.execute(
         "SELECT task,mode,status FROM study_pending WHERE lang=? AND (status='started' OR day=?)", (lang, day))}
+    # One row per task in Today. Resume the newest open attempt first. Repeated
+    # starts do not change insertion order or hide other unfinished attempts.
+    opened = {(key, mode): uid for key, mode, uid in db.execute(
+        "SELECT task,mode,uid FROM study_open_attempts WHERE lang=? ORDER BY rowid", (lang,))}
     tasks = []
     if store and store.db_path is not None:
         for row in store.material_request({"action": "lessons"})["items"]:
@@ -87,7 +120,10 @@ def _today(db, store, lang, today):
                 due = date.fromisoformat(last[0]) + timedelta(days=(1, 2, 4, 7)[streak])
             status = ("done" if last and last[0] == day else state or
                       ("later" if due and due > today else "due"))
-            tasks.append(dict(row, task=key, status=status, due=due.isoformat() if due else day))
+            task = dict(row, task=key, status=status, due=due.isoformat() if due else day)
+            if (key, mode) in opened:
+                task.update(status="started", attempt_id=opened[key, mode])
+            tasks.append(task)
     tasks.sort(key=lambda t: (("started", "due", "skip", "done", "later").index(t["status"]), t["due"]))
     return dict(day=day, lang=lang, completed=done, tasks=tasks,
                 skipped=[k for (k, m), s in pending.items() if m == "shadow" and s == "skip"])
@@ -102,6 +138,7 @@ def exchange(store, body, *, write, today=None):
         if write:
             db.execute("BEGIN IMMEDIATE")
             return _write(db, body, today)
+        db.execute("BEGIN")  # Keep open cards and completed results on one snapshot.
         return _today(db, store, body.get("lang"), today)
 
 

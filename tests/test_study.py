@@ -1,3 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import sqlite3
+from threading import Barrier
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -99,6 +103,109 @@ class StudyTests(TestCase):
         submit("started", attempt_id="c"*32)
         self.assertEqual(self.today(1)["tasks"][0]["status"], "started")
         self.assertEqual(learning.summary(self.store)["lifetime"], 1)
+
+    def recall_key(self):
+        item = self.store.material_request(dict(action="save", kind="sentence", source_text="Example",
+                                                content="示例", direction="en2zh", base=0))["material"]
+        self.store.material_request(dict(action="enroll", id=item["id"], base=1, mode="recall"))
+        return self.today()["tasks"][0]["task"]
+
+    def test_older_completion_preserves_newer_attempt_across_restart_and_midnight(self):
+        key = self.recall_key()
+        old = dict(task=key, attempt_id="1"*32)
+        new = dict(task=key, attempt_id="2"*32)
+        self.send(-1, **old, outcome="started")
+        self.send(-1, **new, outcome="started")
+        self.send(-1, **old)
+        # Reopen the material store. The ledger already opens a new connection per request.
+        self.engine.close()
+        self.engine = TranslationEngine(self.cfg)
+        self.addCleanup(self.engine.close)
+        self.store = self.engine.store
+        self.assertEqual(self.today()["tasks"][0]["status"], "started")
+        self.assertEqual(self.today()["tasks"][0]["attempt_id"], new["attempt_id"])
+        self.assertTrue(self.send(**old)["duplicate"])
+        self.assertTrue(self.send(**old, outcome="started")["duplicate"])
+        self.send(**new, outcome="retry")
+        self.assertTrue(self.send(**new, outcome="retry")["duplicate"])
+        self.assertEqual(self.today()["tasks"][0]["status"], "done")
+        stats = learning.summary(self.store)
+        self.assertEqual(stats["lifetime"], 2)
+        self.assertEqual([d["attempts"] for d in stats["days"][-2:]], [1, 1])
+        self.assertEqual(stats["days"][-1]["first"], 1)
+        self.assertEqual(stats["days"][-1]["passed"], 0)
+
+    def test_newer_completion_leaves_older_attempt_and_preserves_daily_totals(self):
+        key = self.recall_key()
+        old = dict(task=key, attempt_id="1"*32)
+        new = dict(task=key, attempt_id="2"*32)
+        self.send(**old, outcome="started")
+        self.send(**new, outcome="started")
+        self.send(**old, outcome="started")
+        self.assertEqual(self.today()["tasks"][0]["attempt_id"], new["attempt_id"])
+        with self.assertRaises(ValueError):
+            self.send(**new, lang="en-GB")
+        self.send(**new)
+        task = self.today()["tasks"][0]
+        self.assertEqual((task["status"], task["attempt_id"]), ("started", old["attempt_id"]))
+        self.send(**old)
+        self.assertEqual(self.today()["tasks"][0]["status"], "done")
+        day = learning.summary(self.store)["days"][-1]
+        self.assertEqual([day[k] for k in ("total", "attempts", "recall")], [1, 2, 1])
+
+    def test_legacy_pending_table_survives_upgrade_and_resume(self):
+        key = self.recall_key()
+        path = self.root / "practice.sqlite3"
+        # Recreate the exact pre-upgrade database in the temporary store.
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DROP TABLE study_open_attempts")
+            db.execute("INSERT INTO study_pending VALUES (?,?,?,?,?)",
+                       (key, "recall", "en-US", self.day.isoformat(), "started"))
+            db.execute("INSERT INTO study_attempts VALUES (?,?,?,?,?,?)",
+                       ("e"*32, self.day.isoformat(), "listening", "f"*64, "en-US", "known"))
+        task = self.today(1)["tasks"][0]
+        self.assertEqual(task["status"], "started")
+        self.assertNotIn("attempt_id", task)
+        self.send(task=key, outcome="started")
+        self.send(task=key)
+        self.assertEqual(self.today(1)["tasks"][0]["status"], "later")
+        self.assertEqual(learning.summary(self.store)["lifetime"], 2)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(len(db.execute("PRAGMA table_info(study_pending)").fetchall()), 5)
+
+    def test_legacy_skip_of_one_identified_dictation(self):
+        key = "d"*64
+        self.send(task=key, mode="dictation", outcome="started")
+        study.exchange(self.store, dict(task=key, mode="dictation", lang="en-US", outcome="skip"),
+                       write=True)
+        with closing(sqlite3.connect(self.root / "practice.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM study_open_attempts").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT status FROM study_pending").fetchone()[0], "skip")
+
+    def test_overlapping_skip_and_concurrent_completion(self):
+        key = self.recall_key()
+        old = dict(task=key, attempt_id="1"*32)
+        new = dict(task=key, attempt_id="2"*32)
+        for fields in (old, new):
+            self.send(**fields, outcome="started")
+        legacy = dict(task=key, mode="recall", lang="en-US", outcome="skip")
+        with self.assertRaises(ValueError):
+            study.exchange(self.store, legacy, write=True)
+        self.send(**old, outcome="skip")
+        self.assertEqual(self.today()["tasks"][0]["attempt_id"], new["attempt_id"])
+        with self.assertRaises(ValueError):
+            self.send(**new, mode="listening")
+        gate = Barrier(2)
+
+        def grade():
+            gate.wait(timeout=5)
+            return self.send(**new)["duplicate"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(grade) for _ in range(2)]
+            self.assertEqual(sorted(f.result() for f in results), [False, True])
+        self.assertEqual(self.today()["tasks"][0]["status"], "done")
+        self.assertEqual(learning.summary(self.store)["days"][-1]["attempts"], 1)
 
     def test_material_lifecycle(self):
         save = dict(action="save",kind="sentence",source_text="I can swim.",content="我会游泳",direction="en2zh",base=0)
