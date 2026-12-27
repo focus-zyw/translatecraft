@@ -9,6 +9,8 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
   const validWord = /^[a-zA-Z]+(?:[-'’][a-zA-Z]+)*$/;
   const words = new Map();
   const histories = new WeakMap();
+  // A sibling edit redraws every panel, but an unchanged alternative is still the same check.
+  let dismissed = new WeakMap();
   try {
     enabled.checked = localStorage.getItem("tc_proof") !== "off";
     const prefs = JSON.parse(localStorage.getItem("tc_proof_preferences") || "{}");
@@ -225,7 +227,9 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
       }));
       actions.append(button("忽略", () => {
         if (body) removeMarks(body);
-        display(job, issues.filter(i => i !== issue));
+        const remaining = issues.filter(i => i !== issue);
+        if (body && job.owner !== input) dismissed.set(job.owner, { text, remaining });
+        display(job, remaining);
       }));
       detail.replaceChildren(note, actions);
       detail.hidden = false;
@@ -288,6 +292,11 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
   function submit(job) {
     const { panel, text } = job;
     if (!enabled.checked || !/[a-z]/i.test(text)) return status(job, "");
+    const prior = dismissed.get(job.owner);
+    if (prior?.text === text) {
+      panel.hidden = false;
+      return display(job, prior.remaining);
+    }
     status(job, "正在本地检查英文…");
     const id = ++serial;
     pending.set(panel, { ...job, id });
@@ -358,6 +367,7 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
         owner: variant || res,
         current: () => state.lastResult === res && (variant ? variant.text : res.translation) === text,
         write(edited) {
+          dismissed.delete(variant || res);
           if (variant) variant.text = edited;
           if (index === 0) res.translation = edited;
           renderResult(res);
@@ -368,6 +378,7 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
   }
 
   function refresh() {
+    dismissed = new WeakMap();
     checkInput();
     resetResults();
     checkResults(state.lastResult);
