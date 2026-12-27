@@ -57,3 +57,9 @@ Invoke-OfflineSmoke 'study-reader'
 - 基础场景核对同文选区移动、正文修改和光标移动的取消语义，ECDICT 查询、上下文、模拟流式翻译、三版编辑切换与生成稿、材料恢复、一次评分和四级词表。查看两组截图中的工作台、夜间模式、悬浮窗和精修卡片。
 - 第二次另查学习页、资料库、WebView2 Markdown 和 Harper 返回结果、原生对话框打开关闭。查看第二组的 today、library、library-night 截图。失败时记录提交号、退出码、控制台以及存在时的 `build/wpf-smoke/smoke-error.log`，不要沿用失败目录的旧截图。
 - 不设置 LAB、MIC、HUMAN 或评分相关开关，不运行 `tools.wpf_live`。本检查不验证真人录音、真实语音或模型、全局热键、凭据恢复、安装包和已安装浏览器扩展。验收后丢弃虚拟机快照。
+
+## 纠音接口离线检查（独立运行）
+
+使用已安装 Playwright 和 Chromium 的测试环境运行 `python -m tools.check_web_assessment --chromium <浏览器可执行文件路径>`。脚本用临时数据库、合成 PCM 和模拟 HTTPS 服务检查同源接口。未同意时应拒绝发送，缺少有效准确度时应返回错误，显式重试应使用原片段，换录后应使用新片段。另用 `python -m unittest discover -s tests -p test_assessment.py` 检查并发拒绝、超时释放和评分格式。
+
+录音与确认界面位于 WPF。此处 Chromium 只模拟接口客户端，无法验证原生确认框、停止后迟到响应是否被界面丢弃或换录后按钮状态。停止等待无法撤回已经发出的请求。检查无需麦克风、Azure 密钥或联网评分。

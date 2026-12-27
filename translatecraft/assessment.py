@@ -37,6 +37,42 @@ def assess(body):
         _slot.release()
 
 
+def _validate_scores(item, *, overall=False):
+    scores = item.get("PronunciationAssessment", item)
+    if not isinstance(scores, dict):
+        raise SpeechError("评测结果格式无效")
+    fields = ("AccuracyScore",)
+    if overall:
+        fields += ("PronScore", "FluencyScore", "CompletenessScore")
+    for field in fields:
+        value = scores.get(field)
+        # Omitted words may legitimately have no score. Zero is a valid grade.
+        if value is None and not (overall and field == "AccuracyScore"):
+            continue
+        if type(value) not in (int, float) or not 0 <= value <= 100:
+            raise SpeechError("未返回有效发音评分，请检查语音资源和语言设置")
+
+
+def _validate_report(best):
+    _validate_scores(best, overall=True)
+    words = best.get("Words")
+    if not isinstance(words, list) or not words:
+        raise SpeechError("未返回单词评分，请检查语音资源和语言设置")
+    for word in words:
+        if not isinstance(word.get("Word"), str) or not word["Word"].strip():
+            raise SpeechError("评测结果格式无效")
+        _validate_scores(word)
+        phones = word.get("Phonemes")
+        if phones is None:
+            continue
+        if not isinstance(phones, list):
+            raise SpeechError("评测结果格式无效")
+        for phone in phones:
+            if not isinstance(phone.get("Phoneme"), str) or not phone["Phoneme"].strip():
+                raise SpeechError("评测结果格式无效")
+            _validate_scores(phone)
+
+
 def _request(text, lang, pcm, key, region):
     data = io.BytesIO()
     with wave.open(data, "wb") as wav:
@@ -65,8 +101,7 @@ def _request(text, lang, pcm, key, region):
         if result.get("RecognitionStatus") != "Success" or not result.get("NBest"):
             raise SpeechError("未识别到清晰语音，请在安静环境下重录")
         best = result["NBest"][0]
-        if not best.get("Words") or "AccuracyScore" not in best.get("PronunciationAssessment", best):
-            raise SpeechError("未返回发音评分，请检查语音资源和语言设置")
+        _validate_report(best)
         return best
     except (OSError, http.client.HTTPException):
         raise SpeechError("无法连接 Azure 评测服务，请检查网络与区域") from None
