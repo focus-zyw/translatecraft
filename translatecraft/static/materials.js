@@ -589,12 +589,16 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     }
   };
   el("export").onclick = () => {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(current, null, 2)], { type: "application/json" }));
-    a.download = "translatecraft-" + kind + "-" + current.id + ".json";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    status("已导出本条材料的所有已保存版本。");
+    // Export the saved history without changing the editor's draft or conflict base.
+    request({ action: "get", id: current.id }, ({ material }) => {
+      if (!material) return status("材料已被删除，无法导出。已保留编辑内容。", true);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(material, null, 2)], { type: "application/json" }));
+      a.download = "translatecraft-" + material.kind + "-" + material.id + ".json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      status("已导出本条材料的所有已保存版本，最新为 V" + material.current_version + "。");
+    });
   };
 
   function fromResult(res, variant) {
