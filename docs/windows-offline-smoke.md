@@ -63,3 +63,9 @@ Invoke-OfflineSmoke 'study-reader'
 使用已安装 Playwright 和 Chromium 的测试环境运行 `python -m tools.check_web_assessment --chromium <浏览器可执行文件路径>`。脚本用临时数据库、合成 PCM 和模拟 HTTPS 服务检查同源接口。未同意时应拒绝发送，缺少有效准确度时应返回错误，显式重试应使用原片段，换录后应使用新片段。另用 `python -m unittest discover -s tests -p test_assessment.py` 检查并发拒绝、超时释放和评分格式。
 
 录音与确认界面位于 WPF。此处 Chromium 只模拟接口客户端，无法验证原生确认框、停止后迟到响应是否被界面丢弃或换录后按钮状态。停止等待无法撤回已经发出的请求。检查无需麦克风、Azure 密钥或联网评分。
+
+## 训练档案持久化（独立运行）
+
+使用 .NET 10 SDK，在仓库根目录运行 `dotnet run --project tests/TrainingLogChecks --artifacts-path <临时构建目录>`。测试直接编译桌面端的 TrainingLog.cs，在自动清理的临时目录使用模拟评分，覆盖并发保存、清空后再写、残留临时文件、写入失败、异常记录和最近 500 条上限。无需 WPF、录音或网络服务。
+
+保存和清空共用同目录的 .lock 文件。文件可在退出后保留，锁由系统在句柄关闭时释放。旧版程序不参与加锁，请先关闭旧版再使用新版。遇到只读提示时，先关闭各窗口，备份 training.json，再检查格式、磁盘空间和权限。可解析的数组会显示其中的有效记录，截断文件不会自动重建。请用已知完整的备份恢复并重启。只在本次运行显示的新评分不会自动补写。不要用“清空全部档案”修复损坏。
