@@ -578,9 +578,14 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
           }
           const latest = material?.versions[0];
           const keys = [...fields, "generated", "model", "gear", "variant"];
-          const matches = latest && latest.version === payload.base + 1 &&
-            (action === "restore" ? latest.restored_from === payload.version :
-              keys.every(key => !(key in payload) || latest[key] === payload[key]));
+          // Identical saves and restores intentionally keep the current version.
+          const unchanged = latest && latest.version === payload.base;
+          const restored = action === "restore" && material?.versions.find(v => v.version === payload.version);
+          const matches = latest && (unchanged || latest.version === payload.base + 1) &&
+            (action === "restore"
+              ? restored && (unchanged || latest.restored_from === payload.version) &&
+                keys.every(key => latest[key] === restored[key])
+              : keys.every(key => !(key in payload) || latest[key] === payload[key]));
           if (!matches || snapshot() !== draft) {
             status("未能核对保存结果或编辑内容已变化。已保留草稿，请复制后再重新打开。", true);
             return;

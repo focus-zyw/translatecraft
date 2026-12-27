@@ -69,6 +69,40 @@ def check(browser, origin, store):
     assert saved() == latest
     expect(b.locator("#final-text")).to_have_value("Unpublished draft")
 
+    # V3 already equals V1. V2, in contrast, should create a new revision.
+    versions = []
+
+    def lose_reply(route):
+        response = route.fetch()
+        assert response.status == 200
+        versions.append(response.json()["material"]["current_version"])
+        route.abort("failed")
+
+    for version, expected in [(1, 3), (2, 4)]:
+        a.select_option("#final-right", str(version))
+        a.route("**/api/materials", lose_reply, times=1)
+        a.once("dialog", lambda d: d.accept())
+        a.click("#final-restore")
+        expect(a.locator("#final-verify")).to_be_visible()
+        if version == 2:
+            a.fill("#final-text", "Newer work")
+            a.click("#final-verify")
+            expect(a.locator("#final-status")).to_contain_text("已保留草稿")
+            expect(a.locator("#final-text")).to_have_value("Newer work")
+            a.fill("#final-text", "Example.")
+        a.click("#final-verify")
+        expect(a.locator("#final-status")).to_contain_text(f"已核对本机保存版本 V{expected}")
+        expect(a.locator("#final-verify")).to_be_hidden()
+    a.route("**/api/materials", lose_reply, times=1)
+    a.click("#final-save")
+    expect(a.locator("#final-verify")).to_be_visible()
+    a.click("#final-verify")
+    expect(a.locator("#final-status")).to_contain_text("已核对本机保存版本 V4")
+    assert versions == [3, 4, 4]
+    latest = saved()
+    assert latest["versions"][0]["restored_from"] == 2
+    assert download(a) == latest
+
     a.once("dialog", lambda d: d.dismiss())
     a.click("#final-delete")
     assert saved() == latest

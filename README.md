@@ -232,6 +232,10 @@ python -m tools.check_practice_clients --client extension --mock-runtime --chrom
 
 以上检查不覆盖扩展后台、浏览器权限或系统语音。要验证这些环节，请在支持加载解压扩展并已安装中英文语音的 Chromium 上去掉 `--mock-runtime`。
 
+### 工作台跨窗口版本验收
+
+`python -m tools.check_web_versions --chromium /usr/bin/chromium` 在临时数据库中验证导出文件、历史版本恢复、冲突和删除确认。遇到保存、恢复或删除响应丢失时，可点击核对按钮读取本机状态，不会再次提交操作。
+
 ### 工作台跨窗口每日复习验收
 
 `python -m tools.check_web_review --chromium /usr/bin/chromium` 在两个独立浏览器上下文中验证笔记编辑冲突、同卡重复评分、删除后的每日限额与学习中心统计。使用临时数据库，不需要模型服务。
