@@ -1,0 +1,59 @@
+# Windows 离线桌面验收
+
+在一次性 Windows 虚拟机的交互式桌面执行。使用全新本地测试账户，禁用麦克风和剪贴板共享，断开外网并保留本机回环。不要挂载日常工作目录或复制个人配置、数据库、密钥、浏览器资料。使用只读介质带入已核验的 Git bundle。
+
+## 准备
+
+预装 Git、Python 3.10+（含 py 启动器）、.NET 10 SDK、WebView2 Runtime。准备离线 Pillow 轮子目录和已填充的 NuGet 缓存，含 Microsoft.Web.WebView2 1.0.2903.40、NAudio.WinMM 2.2.1 及其依赖。缓存缺失时停止，单独准备依赖后用新快照重试。
+
+`tools/wpf_smoke.py` 启动临时配置、临时 SQLite、随机回环端口和模拟模型，并重定向语速文件。它没有隔离所有配置。桌面启动会通过 `App.LoadReadings` 读取用户目录中的个人发音，语音设置也使用该目录，WebView2 使用本地应用数据目录。因此仅复制仓库或设置临时工作目录不足以隔离测试。
+
+## 在新 PowerShell 窗口运行
+
+替换介质路径。将输出的提交号与对应备份的独立验收记录核对。仅在全新账户执行，脚本不删除已有数据。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$bundle = 'D:\translatecraft-review-scheduling.bundle'
+$wheels = 'D:\wheels'
+$root = Join-Path $env:TEMP ('tc-smoke-' + [guid]::NewGuid())
+if ((Test-Path "$HOME\.translatecraft") -or (Test-Path "$env:LOCALAPPDATA\TranslateCraft")) {
+    throw 'Use a fresh disposable Windows account'
+}
+function Assert-Exit { if ($LASTEXITCODE -ne 0) { throw "Exit $LASTEXITCODE" } }
+git clone --branch dev/review-scheduling $bundle $root
+Assert-Exit
+Set-Location $root
+git fsck --full
+Assert-Exit
+git rev-parse HEAD
+Assert-Exit
+Get-ChildItem Env:TC_TEST_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+py -3 -m venv .venv
+Assert-Exit
+$python = '.\.venv\Scripts\python.exe'
+& $python -m pip install --no-index --find-links $wheels -r requirements.txt
+Assert-Exit
+dotnet build desktop -c Release
+Assert-Exit
+function Invoke-OfflineSmoke([string]$label) {
+    & $python -m tools.wpf_smoke
+    Assert-Exit
+    foreach ($name in 'studio','night','hud','polish') {
+        if ((Get-Item "build\wpf-smoke\$name.png").Length -eq 0) { throw "Empty $name" }
+    }
+    Rename-Item build\wpf-smoke "wpf-smoke-$label"
+}
+Invoke-OfflineSmoke 'base'
+$env:TC_TEST_STUDY = '1'
+$env:TC_TEST_READER = '1'
+Invoke-OfflineSmoke 'study-reader'
+```
+
+## 通过标准
+
+- 两次退出码均为零。脚本自行构建 Debug，只有 Debug 的 `--smoke` 路径执行断言。Release 仅验证编译。
+- 基础场景核对同文选区移动、正文修改和光标移动的取消语义，ECDICT 查询、上下文、模拟流式翻译、三版编辑切换与生成稿、材料恢复、一次评分和四级词表。查看两组截图中的工作台、夜间模式、悬浮窗和精修卡片。
+- 第二次另查学习页、资料库、WebView2 Markdown 和 Harper 返回结果、原生对话框打开关闭。查看第二组的 today、library、library-night 截图。失败时记录提交号、退出码、控制台以及存在时的 `build/wpf-smoke/smoke-error.log`，不要沿用失败目录的旧截图。
+- 不设置 LAB、MIC、HUMAN 或评分相关开关，不运行 `tools.wpf_live`。本检查不验证真人录音、真实语音或模型、全局热键、凭据恢复、安装包和已安装浏览器扩展。验收后丢弃虚拟机快照。

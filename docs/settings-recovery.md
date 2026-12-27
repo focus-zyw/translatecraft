@@ -48,6 +48,7 @@ with TemporaryDirectory() as tmp:
 副本或密钥到配置文件，也不得自动重放请求。此方案尚未实施。
 
 ## Windows 桌面验证（待执行）
+一个完整的离线流程见[一次性 Windows 桌面验收](windows-offline-smoke.md)，包括用户目录隔离、清理可选录音开关和逐次截图核对。
 
 使用隔离测试账户、项目 Python 虚拟环境、.NET 10 SDK 和 WebView2 Runtime。
 先从托盘退出旧实例，在仓库根目录打开新的 PowerShell 会话，逐条执行，失败即停。
