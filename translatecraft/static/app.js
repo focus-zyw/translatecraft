@@ -510,6 +510,34 @@
     syncTutorContext();
   }
 
+  // An open tab can outlive its loopback listener. Never forward a draft to
+  // another origin, even if a replacement service redirects the status probe.
+  async function workbenchStatus(signal) {
+    const timeout = AbortSignal.timeout(3000);
+    try {
+      const resp = await fetch("/api/status", {
+        cache: "no-store", credentials: "omit", redirect: "error",
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      const data = resp.ok && await resp.json();
+      if (data?.protocol === "translatecraft-workbench/1" && data.port === Number(location.port || 80)) {
+        return data;
+      }
+    } catch {
+      signal?.throwIfAborted();
+    }
+    throw new Error("未确认本机工作台，未发送内容。请重启工作台后手动重试。若端口已变，请复制草稿并打开新地址。");
+  }
+
+  async function streamRequest(url, body, signal) {
+    await workbenchStatus(signal);
+    signal.throwIfAborted();
+    return fetch(url, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body, signal, credentials: "omit", redirect: "error",
+    });
+  }
+
   async function runTranslate(bypassCache = false) {
     const text = els.sourceInput.value.trim();
     if (!text) {
@@ -568,12 +596,7 @@
     }
 
     try {
-      const resp = await fetch("/api/translate/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-        signal: controller.signal,
-      });
+      const resp = await streamRequest("/api/translate/stream", body, controller.signal);
       const result = await readTranslationStream(resp, controller.signal, (ev) => {
         state.lastStreamRaw = ev.text;
         if (ev.gear === 1) {
@@ -708,9 +731,7 @@
   async function refreshStatus() {
     try {
       const updateRate = speech.rateListener();
-      const resp = await fetch("/api/status");
-      if (!resp.ok) return;
-      const data = await resp.json();
+      const data = await workbenchStatus();
       updateRate(data.speech_rate);
       state.models.g1 = data.gear1_model || state.models.g1;
       state.models.g2 = data.gear2_model || state.models.g2;
@@ -1900,12 +1921,7 @@
   }
 
   async function streamTutor(url, payload, controller, onDelta) {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
+    const resp = await streamRequest(url, JSON.stringify(payload), controller.signal);
     return readTranslationStream(resp, controller.signal, (ev) => onDelta(ev.text || ""));
   }
 
