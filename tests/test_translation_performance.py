@@ -244,6 +244,25 @@ class TranslationPerformanceTests(unittest.TestCase):
         self.assertEqual([r["model"] for r in emitted], ["API · fixture"] * 2)
         self.assertEqual(self.engine.translate("First.").translation, "甲")
 
+    def test_empty_markdown_cannot_replace_valid_history_or_poison_cache(self):
+        text = "# Test heading"
+        with patch.object(self.engine, "_run_turn") as turn:
+            turn.return_value = ("# 标题", {}, "fixture")
+            self.engine.translate(text)
+            turn.return_value = ("```markdown\n\n```", {}, "fixture")
+            with self.assertRaisesRegex(WorkerStreamError, "有效译文"):
+                self.engine.translate(text, bypass_cache=True)
+            self.engine.cache.clear()
+            self.assertEqual(self.engine.translate(text).translation, "# 标题")
+            self.assertEqual(self.engine.history()[0]["translation"], "# 标题")
+            self.assertEqual(turn.call_count, 2)
+            with self.engine.store._conn as db:
+                db.execute("UPDATE translation_cache SET translation=''")
+            self.engine.cache.clear()
+            turn.return_value = ("# 新标题", {}, "fixture")
+            self.assertEqual(self.engine.translate(text).translation, "# 新标题")
+            self.assertEqual(turn.call_count, 3)
+
     def test_malformed_polish_cannot_replace_valid_versions(self):
         text = "Polish this."
         with patch.object(self.engine, "_run_turn") as turn:

@@ -761,6 +761,8 @@ class TranslationEngine:
             translation, naming = parse_gear1_output(restored_raw)
             if markdown_mode:
                 translation = strip_spurious_markdown_fence(cleaned, translation)
+            if not translation.strip():
+                raise WorkerStreamError("模型未返回有效译文，请重试。")
             result = TranslationResult(
                 source_text=cleaned,
                 direction=direction,

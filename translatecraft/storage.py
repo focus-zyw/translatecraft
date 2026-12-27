@@ -188,6 +188,9 @@ class TranslationStore:
                         [now, *chunk],
                     )
             for row in rows:
+                # Older builds could cache an empty translation after unwrapping Markdown.
+                if gear == 1 and not row["translation"].strip():
+                    continue
                 hits[(row["direction"], row["source_text"])] = self._cached_result(row)
         return hits
 
