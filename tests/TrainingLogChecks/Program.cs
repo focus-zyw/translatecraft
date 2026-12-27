@@ -13,6 +13,7 @@ void Check(bool ok, string name)
 try
 {
     PronunciationLab.CheckDaily(root.FullName, Check);
+    await PronunciationLab.CheckProgress(Check);
     await ListeningChecks.Run(root.FullName, Check);
     ListeningChecks.CheckFirstAttempts(root.FullName, Check);
     ListeningChecks.CheckContext(Check);

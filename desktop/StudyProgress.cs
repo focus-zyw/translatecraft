@@ -1,8 +1,7 @@
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Windows;
-using System.Windows.Controls;
 
 namespace TranslateCraft;
 
@@ -10,17 +9,15 @@ internal sealed partial class PronunciationLab
 {
     string? recordingAttempt;
     readonly Dictionary<string, object> unsaved = new();
+    readonly HashSet<string> submitting = new();
+    internal int PendingGrades => unsaved.Count;
+    internal const string ProgressWarning = "学习进度保存未确认 · 请在今日学习中重试，退出后将丢失待重试请求";
     readonly HashSet<string> skipped = new();
     internal string Accent => Lang;
     internal static string TaskKey(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.Trim().Replace("\r\n", "\n")))).ToLowerInvariant();
     internal async Task<JsonNode> RefreshPlan()
     {
         string lang = Lang;
-        foreach (var pair in unsaved.ToArray())
-        {
-            await api.Request("/api/learning/attempts", pair.Value);
-            unsaved.Remove(pair.Key);
-        }
         var data = await api.Request("/api/learning/today", new { lang });
         if (lang != Lang) return await RefreshPlan();
         var done = data["completed"]!.AsArray().Select(x => x!.ToString()).ToHashSet();
@@ -31,20 +28,38 @@ internal sealed partial class PronunciationLab
         foreach (var item in DailyPlan(today)) if (done.Contains(TaskKey(item.Text))) shadowDone.Add((today, lang, item.Text));
         return data;
     }
+    // UI-thread only. Retain just the original ledger request until acknowledged.
+    async Task<bool> SaveGrade(string id, object body)
+    {
+        if (!submitting.Add(id)) return false;
+        try
+        {
+            var result = await api.Request("/api/learning/attempts", body);
+            if (result["saved"]?.GetValue<bool>() != true) throw new InvalidDataException();
+            unsaved.Remove(id);
+            return true;
+        }
+        catch (Exception)
+        {
+            unsaved[id] = body;
+            status(ProgressWarning);
+            return false;
+        }
+        finally { submitting.Remove(id); }
+    }
+    internal async Task RetryGrades()
+    {
+        foreach (var id in unsaved.Keys.ToArray())
+            if (unsaved.TryGetValue(id, out var body) && !await SaveGrade(id, body)) break;
+    }
     async Task Complete(string text, string mode, string outcome, string? id = null)
     {
         string lang = Lang;
         id ??= Guid.NewGuid().ToString("N");
+        if (unsaved.ContainsKey(id)) { status(ProgressWarning); return; }
         var body = new { attempt_id = id, task = TaskKey(text), mode, lang, outcome };
-        unsaved[id] = body;
-        try
-        {
-            await api.Request("/api/learning/attempts", body);
-            unsaved.Remove(id);
-            if (mode == "shadow" && DailyPlan(DateTime.Today).Any(l => l.Text == text))
-                shadowDone.Add((DateTime.Today, lang, text));
-        }
-        catch (Exception) { status("进度未保存 · 打开今日学习时将重试"); }
+        if (await SaveGrade(id, body) && mode == "shadow" && DailyPlan(DateTime.Today).Any(l => l.Text == text))
+            shadowDone.Add((DateTime.Today, lang, text));
     }
     internal void OpenProfile() => ShowTraining();
     internal bool HasSkipped(string text) => skipped.Contains(TaskKey(text));

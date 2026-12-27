@@ -7,12 +7,10 @@ internal sealed partial class PronunciationLab
     readonly TrainingLog training = new(Path.Combine(Path.GetDirectoryName(HistoryPath)!, "scores.json"));
     readonly LabHistory history = new(HistoryPath);
     readonly ContrastBank bank = ContrastBank.Default;
-    readonly HashSet<string> skipped = [];
     readonly (string Text, string Translation)[] samples = [("a", ""), ("b", ""), ("c", "")];
     string Lang = "en-US";
     OriginSession? originSession => null;
     static string Mark(double? score) => score.ToString()!;
-    internal static string TaskKey(string text) => text;
     internal static string FormatGroupLabel(ContrastGroup group, int side) => group.Labels[side];
 
     internal static void CheckDaily(string root, Action<bool, string> check)

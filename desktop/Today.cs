@@ -131,6 +131,13 @@ public partial class Shell
             var title = Caption($"今日学习     {day["total"]} / {stats["goal"]} 项", 24);
             title.Margin = new Thickness(2, 0, 2, 8);
             body.Children.Add(title);
+            if (lab.PendingGrades > 0)
+                Line($"有 {lab.PendingGrades} 次盲听或跟读进度待确认", PronunciationLab.ProgressWarning,
+                    ActionButton("重试保存", async () =>
+                    {
+                        await lab.RetryGrades();
+                        if (stamp == todayRevision && currentView == ShellView.Today) await Load();
+                    }));
             var progress = new ProgressBar { Height = 5, Maximum = stats["goal"]!.GetValue<int>(), Value = day["total"]!.GetValue<int>(), BorderThickness = new Thickness(0) };
             progress.SetResourceReference(ForegroundProperty, "Pitch");
             progress.SetResourceReference(BackgroundProperty, "Side");
