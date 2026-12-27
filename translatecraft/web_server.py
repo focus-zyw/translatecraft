@@ -14,6 +14,7 @@ import select
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlparse
@@ -38,6 +39,14 @@ MAX_JSON_BYTES = 512_000
 MAX_MATERIAL_SAVE_BYTES = 2_000_000
 MAX_TUTOR_CHARS = 6000
 _EXT_ORIGIN_RE = re.compile(r"^(?:chrome-extension|moz-extension|extension)://[a-zA-Z0-9._-]+$")
+
+
+WORKBENCH_PROTOCOL = "translatecraft-workbench/1"
+
+
+def workbench_ports(port: int) -> tuple[int, ...]:
+    """Keep in sync with extension/background.js. Zero requests an isolated port."""
+    return (port, port + 1 if port < 65535 else port - 1) if port else (0,)
 
 
 def _find_msedge() -> str | None:
@@ -71,7 +80,7 @@ def open_workbench_window(url: str) -> None:
 
 class _WorkbenchHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = sys.platform != "win32"
 
     def __init__(
         self,
@@ -237,6 +246,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     "hotkey_input": self.server.config.hotkey_input,
                     "auto_copy_gear1": self.server.config.auto_copy_gear1,
                     "port": self.server.server_port,
+                    "protocol": WORKBENCH_PROTOCOL,
+                    "requested_port": self.server.requested_port,
                 }
             )
             return
@@ -973,21 +984,18 @@ class WorkbenchServer:
         """Bind to ``127.0.0.1`` and start serving in a daemon thread."""
         if not self._icon_path.exists():
             generate_tray_icon_file(self._icon_path)
-        try:
-            self._httpd = _WorkbenchHTTPServer(
-                ("127.0.0.1", self._requested_port),
-                self.config,
-                self.engine,
-                self._icon_path,
-            )
-        except OSError:
-            self._httpd = _WorkbenchHTTPServer(
-                ("127.0.0.1", 0),
-                self.config,
-                self.engine,
-                self._icon_path,
-            )
+        candidates = workbench_ports(self._requested_port)
+        # Retain an OS-assigned port as a last resort for the desktop and standalone UI.
+        for port in (*candidates, 0) if self._requested_port else candidates:
+            try:
+                self._httpd = _WorkbenchHTTPServer(
+                    ("127.0.0.1", port), self.config, self.engine, self._icon_path)
+                break
+            except OSError as exc:
+                if not port:
+                    raise OSError("本机工作台无法监听，请检查端口占用和本机网络权限后重试") from exc
 
+        self._httpd.requested_port = self._requested_port
         self._httpd.on_selection = self._on_selection
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,

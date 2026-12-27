@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ from .ui_kit import (
     SIGNAL_G2_INK,
     contrast_ratio,
 )
-from .web_server import WorkbenchServer, open_workbench_window
+from .web_server import WORKBENCH_PROTOCOL, WorkbenchServer, open_workbench_window, workbench_ports
 from .win32_integration import (
     GlobalHotkeyListener,
     SingleInstanceGuard,
@@ -46,12 +47,24 @@ def _open_file_in_shell(path: Path) -> None:
         os.startfile(str(path))  # type: ignore[attr-defined]
 
 
-def _probe_running_workbench(port: int) -> bool:
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=0.4) as resp:
-            return resp.status == 200
-    except OSError:
-        return False
+def _probe_running_workbench(port: int) -> int | None:
+    for candidate in workbench_ports(port):
+        connection = HTTPConnection("127.0.0.1", candidate, timeout=0.4)
+        try:
+            connection.request("GET", "/api/status")
+            response = connection.getresponse()
+            if response.status != 200:
+                continue
+            status = json.loads(response.read(65537))
+            if (isinstance(status, dict) and status.get("protocol") == WORKBENCH_PROTOCOL
+                    and status.get("port") == candidate
+                    and (candidate == port or status.get("requested_port") == port)):
+                return candidate
+        except (OSError, HTTPException, ValueError, RecursionError):
+            pass
+        finally:
+            connection.close()
+    return None
 
 
 def _translate_via_daemon(
@@ -62,7 +75,8 @@ def _translate_via_daemon(
     bypass_cache: bool = False,
 ) -> dict | None:
     """Delegate a CLI translation to the running local daemon to reuse its Warm Worker pool."""
-    if not _probe_running_workbench(port):
+    port = _probe_running_workbench(port)
+    if not port:
         return None
     origin = f"http://127.0.0.1:{port}"
     payload = json.dumps(
@@ -74,17 +88,13 @@ def _translate_via_daemon(
         },
         ensure_ascii=False,
     ).encode("utf-8")
-    req = urllib.request.Request(
-        f"{origin}/api/translate/stream",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Origin": origin,
-        },
-        method="POST",
-    )
+    connection = HTTPConnection("127.0.0.1", port, timeout=180)
     try:
-        with urllib.request.urlopen(req, timeout=180.0) as resp:
+        connection.request("POST", "/api/translate/stream", payload,
+                           {"Content-Type": "application/json", "Origin": origin})
+        with connection.getresponse() as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"本机翻译请求失败 (HTTP {resp.status})")
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
@@ -94,9 +104,9 @@ def _translate_via_daemon(
                     return ev.get("result")
                 if ev.get("type") == "error":
                     raise RuntimeError(str(ev.get("error") or "Daemon translation error"))
-    except OSError:
-        return None
-    return None
+    finally:
+        connection.close()
+    raise RuntimeError("本机翻译响应中断，请确认结果后手动重试")
 
 
 def _format_cli_output(gear: int, translation: str, naming: list[str], variants: list[dict], note: str) -> str:
@@ -164,8 +174,8 @@ def _run_cli_once(
 
 def _run_web_workbench() -> int:
     config = AppConfig.load()
-    if _probe_running_workbench(config.web_port):
-        url = f"http://127.0.0.1:{config.web_port}"
+    if port := _probe_running_workbench(config.web_port):
+        url = f"http://127.0.0.1:{port}"
         print(f"TranslateCraft daemon already active — opening {url}")
         open_workbench_window(url)
         return 0
@@ -288,8 +298,8 @@ def _run_desktop_hud() -> int:
     config = AppConfig.load()
     guard = SingleInstanceGuard()
     if not guard.acquire():
-        if _probe_running_workbench(config.web_port):
-            open_workbench_window(f"http://127.0.0.1:{config.web_port}")
+        if port := _probe_running_workbench(config.web_port):
+            open_workbench_window(f"http://127.0.0.1:{port}")
             return 0
         ctypes.windll.user32.MessageBoxW(
             None,

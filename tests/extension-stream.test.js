@@ -17,8 +17,11 @@ function broker({ settings = async () => ({}), chunks = [] } = {}) {
     runtime: { onInstalled: event(), onStartup: event(), onMessage: event(), onConnect: event() },
     commands: { onCommand: event() },
   };
-  vm.runInNewContext(background, { chrome, AbortController, TextDecoder,
+  vm.runInNewContext(background, { chrome, AbortController, AbortSignal, TextDecoder,
     async fetch(url, opts) {
+      assert.equal(opts.redirect, "error");
+      if (url.endsWith("/api/status")) return { ok: true,
+        json: async () => ({ protocol: "translatecraft-workbench/1", port: 18765 }) };
       calls.push({ url, opts });
       return { ok: true, body: { getReader: () => ({
         read: async () => chunks.length ? { value: Buffer.from(chunks.shift()) } : { done: true },

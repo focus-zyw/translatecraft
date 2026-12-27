@@ -57,7 +57,7 @@ async function prewarmDaemonPool(portOverride) {
   const settings = await getSettings();
   const port = portOverride || settings.port;
   try {
-    await fetch(`http://127.0.0.1:${port}/api/warmup?pool=1`, {
+    await daemonFetch(port, "/api/warmup?pool=1", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pool: true }),
@@ -69,29 +69,33 @@ async function prewarmDaemonPool(portOverride) {
 }
 
 async function fetchDaemonStatus(portOverride) {
-  const settings = await getSettings();
-  const port = portOverride || settings.port;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1600);
-  try {
-    const resp = await fetch(`http://127.0.0.1:${port}/api/status`, {
-      method: "GET",
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      return { ok: false, port, error: `HTTP ${resp.status}` };
-    }
-    const status = await resp.json();
-    return { ok: true, port, status };
-  } catch {
-    return {
-      ok: false,
-      port,
-      error: `未连接到本机 TranslateCraft 守护进程 (127.0.0.1:${port})，请先双击 TranslateCraft.lnk（或运行 translatecraft-gui）启动桌面托盘。`,
-    };
-  } finally {
-    clearTimeout(timer);
+  const requested = normalizeSettings({ port: portOverride ?? (await getSettings()).port }).port;
+  // Only probe the configured port and the workbench's designated fallback.
+  for (const port of [requested, requested === 65535 ? requested - 1 : requested + 1]) {
+    try {
+      const resp = await fetch(`http://127.0.0.1:${port}/api/status`, {
+        method: "GET", signal: AbortSignal.timeout(800), cache: "no-store",
+        credentials: "omit", redirect: "error",
+      });
+      if (!resp.ok) continue;
+      const status = await resp.json();
+      if (status?.protocol === "translatecraft-workbench/1" && status.port === port &&
+          (port === requested || status.requested_port === requested)) {
+        return { ok: true, port, status };
+      }
+    } catch { /* Unavailable or incompatible. Never send content on probe failure. */ }
   }
+  return { ok: false, port: requested,
+    error: `未找到兼容的 TranslateCraft 服务。请启动或更新工作台，并核对扩展端口（当前 ${requested}）。` };
+}
+
+async function daemonFetch(requested, path, options) {
+  const result = await fetchDaemonStatus(requested);
+  if (!result.ok) throw new Error(result.error);
+  if (options.signal?.aborted) throw new Error("请求已取消");
+  return fetch(`http://127.0.0.1:${result.port}${path}`, {
+    ...options, credentials: "omit", redirect: "error",
+  });
 }
 
 async function ensureTabInjected(tabId) {
@@ -150,7 +154,7 @@ async function collectMaterial(kind, english, chinese = "") {
   if (english.length > 10000 || chinese.length > 10000) return "选文过长，请分段收藏";
   try {
     const { port } = await getSettings();
-    const response = await fetch(`http://127.0.0.1:${port}/api/materials/collect`, {
+    const response = await daemonFetch(port, "/api/materials/collect", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind, english, chinese }), signal: AbortSignal.timeout(8000),
     });
@@ -165,7 +169,7 @@ async function sendSelection(text) {
   if (!text?.trim() || text.length > 12000) return "请选取 1 至 12000 个字符";
   try {
     const { port } = await getSettings();
-    const response = await fetch(`http://127.0.0.1:${port}/api/desktop/selection`, {
+    const response = await daemonFetch(port, "/api/desktop/selection", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }), signal: AbortSignal.timeout(8000),
     });
@@ -265,7 +269,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === "TC_PRACTICE") {
     getSettings().then(async ({ port }) => {
-      const response = await fetch(`http://127.0.0.1:${port}/api/practice`, {
+      const response = await daemonFetch(port, "/api/practice", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(msg.body), signal: AbortSignal.timeout(3000),
       });
@@ -279,7 +283,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     getSettings().then(async ({ port }) => {
       const write = msg.rate !== undefined;
       if (write && ![0.5, 0.75, 0.9, 1, 1.25, 1.5].includes(msg.rate)) return null;
-      const response = await fetch(`http://127.0.0.1:${port}/api/speech/rate`, {
+      const response = await daemonFetch(port, "/api/speech/rate", {
         method: write ? "POST" : "GET",
         headers: { "Content-Type": "application/json" },
         body: write ? JSON.stringify({ rate: msg.rate }) : undefined,
@@ -310,7 +314,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === "TC_OPEN_WORKBENCH") {
-    getSettings().then((settings) => {
+    fetchDaemonStatus().then((settings) => {
+      if (!settings.ok) return sendResponse(settings);
       chrome.tabs.create({ url: `http://127.0.0.1:${settings.port}/${msg.materials ? "#materials" : ""}` });
       sendResponse({ ok: true });
     });
@@ -357,7 +362,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const settings = cachedSettings || (await getSettings());
       if (closed) return;
       apiPort = settings.port;
-      const resp = await fetch(`http://127.0.0.1:${apiPort}/api/translate/batch`, {
+      const resp = await daemonFetch(apiPort, "/api/translate/batch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

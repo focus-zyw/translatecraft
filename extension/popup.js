@@ -121,6 +121,7 @@
     const resp = await chrome.runtime.sendMessage({ type: "TC_GET_STATUS", port: portOverride });
     if (resp && resp.ok && resp.status) {
       const st = resp.status;
+      if (els.portBadge) els.portBadge.textContent = `127.0.0.1:${resp.port}`;
       const clsMap = { ready: "is-ready", warming: "is-warming", error: "is-error" };
       els.daemonDot.className = `status-dot ${clsMap[st.state] || "is-warming"}`;
       els.daemonText.textContent = st.detail || "已连接";
@@ -208,15 +209,13 @@
     await refreshDaemonStatus(port);
   });
 
-  els.openWorkbenchBtn.addEventListener("click", () => {
-    if (hasChromeRuntime) {
-      chrome.runtime.sendMessage({ type: "TC_OPEN_WORKBENCH" });
-    }
-  });
-
-  document.getElementById("open-materials-btn").addEventListener("click", () => {
-    if (hasChromeRuntime) chrome.runtime.sendMessage({ type: "TC_OPEN_WORKBENCH", materials: true });
-  });
+  async function openWorkbench(materials) {
+    if (!hasChromeRuntime) return;
+    const result = await chrome.runtime.sendMessage({ type: "TC_OPEN_WORKBENCH", materials });
+    if (!result?.ok) showError(result?.error || "请检查工作台端口");
+  }
+  els.openWorkbenchBtn.addEventListener("click", () => openWorkbench(false));
+  document.getElementById("open-materials-btn").addEventListener("click", () => openWorkbench(true));
 
   async function boot() {
     if (!hasChromeRuntime) {

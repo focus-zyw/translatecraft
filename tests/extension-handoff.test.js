@@ -14,6 +14,9 @@ test("right click sends only the selected text to the configured desktop port", 
     tabs: { sendMessage: async (_, msg) => messages.push(msg) },
   };
   const fetch = async (url, options) => {
+    assert.equal(options.redirect, "error");
+    if (url.endsWith("/api/status")) return { ok: true,
+      json: async () => ({ protocol: "translatecraft-workbench/1", port: 19188 }) };
     requests.push([url, options.method, JSON.parse(options.body)]);
     return { ok: true, json: async () => ({ sent: true }) };
   };

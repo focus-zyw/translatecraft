@@ -101,6 +101,8 @@ def main():
         url = server.start()
         tray.start()
         warnings = hotkeys.start()
+        if cfg.web_port and server.port != cfg.web_port:
+            warnings.append(f"端口 {cfg.web_port} 不可用，工作台已改用 {server.port}。扩展未连接时请将端口设为 {server.port}")
         emit("ready", url=url, text=" / ".join(warnings) or
              f"已连接  ·  {cfg.hotkey_selection} 划词  ·  {cfg.hotkey_input} 输入",
              auto_copy=cfg.auto_copy_gear1)
