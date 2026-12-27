@@ -85,7 +85,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     clearTimeout(queryTimer);
     const token = ++generation;
     pendingRead?.abort();
-    const controller = ["daily", "rate", "save", "restore", "delete", "get"].includes(payload.action) ? new AbortController() : null;
+    const controller = ["daily", "rate", "save", "restore", "delete", "get", "mastery", "book_save", "wordbooks"].includes(payload.action) ? new AbortController() : null;
     pendingRead = write ? null : controller;
     const timeout = controller && setTimeout(() => controller.abort(), 15000);
     if (!dialog.open) dialog.showModal();
@@ -302,6 +302,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   function loadBooks(next = 1, change = null) {
     if (busy || shelf("panel").hidden) return;
     const list = shelf("list");
+    shelf("verify").hidden = true;
     const scroll = change ? list.scrollTop : 0;
     if (!change) resetBookResults();
     list.inert = true;
@@ -330,8 +331,18 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
       shelf("next").disabled = bookPage >= data.pages;
       status(change ? change.word + (change.action === "book_save" ? " 已收藏" :
         change.known ? " 已标为掌握" : " 已取消掌握标记") : "ECDICT · " + bookNames[selectedBook] + " · 备考参考词表");
-    }, !!change);
+    }, !!change, uncertain => {
+      shelf("verify").hidden = false;
+      if (!change || !uncertain) return;
+      resetBookResults();
+      for (const button of shelf("stats").children) {
+        button.querySelector("progress").removeAttribute("value");
+        button.querySelector("small").textContent = button.querySelector("b").textContent = "";
+      }
+      status(change.word + " 的保存结果未确认，请核对本机状态后再操作。", true);
+    });
   }
+  shelf("verify").onclick = () => loadBooks(bookPage);
   for (const [code, name] of Object.entries(bookNames)) {
     const button = document.createElement("button");
     button.type = "button";
