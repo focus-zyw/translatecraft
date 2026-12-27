@@ -224,6 +224,14 @@ translatecraft-gui
 3. 点击 **「加载解压缩的扩展」**，选择本项目目录下的 **`extension`** 文件夹。
 4. 打开任意英文技术文档、GitHub 或 Wiki 页面，按 **`Alt+A`**（若 Windows 微信等软件占用了 `Alt+A`，可点击浏览器工具栏扩展图标或网页右键菜单触发，或在 `edge://extensions/shortcuts` 自定义热键）即可开始沉浸式双语阅读。
 
+开发者可用 Python Playwright 与 Chromium 在临时配置目录中验证跟读、停止和断点保存。以下命令用本地样例、模拟扩展消息和模拟语音运行实际内容脚本，并检查 SQLite 进度。请按需替换浏览器路径。
+
+```bash
+python -m tools.check_practice_clients --client extension --mock-runtime --chromium /usr/bin/chromium
+```
+
+此检查不覆盖扩展后台、浏览器权限或系统语音。要验证这些环节，请在支持加载解压扩展并已安装中英文语音的 Chromium 上去掉 `--mock-runtime`。
+
 ---
 
 ## Antigravity CLI 回退

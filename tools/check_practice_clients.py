@@ -1,4 +1,4 @@
-"""Opt-in Windows HUD and unpacked Chromium extension practice checks."""
+"""Opt-in HUD, unpacked extension and headless content-script practice checks."""
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,7 +14,6 @@ from translatecraft import speech_config, practice
 from translatecraft.cache import TranslationResult
 from translatecraft.config import AppConfig
 from translatecraft.engine import TranslationEngine
-from translatecraft.hud_ui import GhostHudApp
 
 
 SOURCE = "Open the book."
@@ -22,6 +21,8 @@ TARGET = "打开书。"
 
 
 def check_hud(root, azure=False):
+    from translatecraft.hud_ui import GhostHudApp
+
     cfg = AppConfig(config_path=root/"config.json", db_path=root/"data.db",
                     glossary_path=root/"terms.json", auto_copy_gear1=False)
     engine = TranslationEngine(cfg)
@@ -142,22 +143,28 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(b'{"type":"done"}\n')
 
 
-def check_extension(root, executable):
+def check_extension(root, executable, mock_runtime=False):
     from playwright.sync_api import sync_playwright, expect
 
     ext = Path(__file__).resolve().parents[1] / "extension"
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         ctx = pw.chromium.launch_persistent_context(
-            root/"profile", executable_path=executable, channel="chromium", headless=False,
-            ignore_default_args=["--mute-audio"],
-            args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"])
+            root/"profile", executable_path=executable, channel="chromium", headless=mock_runtime,
+            ignore_default_args=[] if mock_runtime else ["--mute-audio"],
+            args=[] if mock_runtime else [f"--disable-extensions-except={ext}", f"--load-extension={ext}"])
         try:
-            worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
-            worker.evaluate("port => chrome.storage.local.set({port})", server.server_port)
+            if not mock_runtime:
+                worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
+                worker.evaluate("port => chrome.storage.local.set({port})", server.server_port)
             page = ctx.new_page()
             page.set_default_timeout(10000)
             page.goto(f"http://127.0.0.1:{server.server_port}/article")
+            if mock_runtime:
+                page.expose_function("practiceKey", practice.material_id)
+                page.add_style_tag(path=ext/"content.css")
+                page.add_script_tag(path=Path(__file__).with_name("practice_fixture.js"))
+                page.add_script_tag(path=ext/"content.js")
             page.wait_for_timeout(600)
             page.locator("p").hover()
             page.keyboard.press("Alt+t")
@@ -175,6 +182,8 @@ def check_extension(root, executable):
                 for side in ("原文", "译文"):
                     expect(status).to_contain_text(f"{turn}/2 轮 · {side} · 朗读中")
             expect(status).to_contain_text("训练完成")
+            key = practice.material_id("en-US", SOURCE, TARGET)
+            assert practice.exchange({"key": key})["progress"] == {"order": "both", "rounds": 2, "done": 4}
             block.get_by_label("顺序").press("ArrowDown")
             block.get_by_label("跟读留白").press("ArrowDown")
             click("开始训练")
@@ -197,10 +206,19 @@ def check_extension(root, executable):
             block.get_by_label("跟读留白").press("ArrowDown")
             click("开始训练")
             expect(status).to_contain_text("请跟读")
+            if mock_runtime:
+                page.evaluate("document.documentElement.dataset.hold = 'yes'")
+                click("跳过")
+                expect(status).to_contain_text("朗读中")
             page.locator("article").evaluate("el => el.remove()")
+            if mock_runtime:
+                assert page.evaluate("document.documentElement.dataset.cancelled === 'yes'")
             page.wait_for_timeout(2400)
             assert not page.evaluate("speechSynthesis.speaking || speechSynthesis.pending")
-            print("Extension: two rounds, reverse, pause, skip, stop and removal passed", flush=True)
+            if mock_runtime:
+                assert practice.exchange({"key": key})["progress"] == {"order": "target", "rounds": 2, "done": 1}
+            print("Content script (mock runtime):" if mock_runtime else "Extension:",
+                  "two rounds, reverse, pause, skip, stop and removal passed", flush=True)
         finally:
             ctx.close()
             server.shutdown()
@@ -209,9 +227,13 @@ def check_extension(root, executable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium")
+    parser.add_argument("--mock-runtime", action="store_true",
+                        help="Headless content script check with simulated extension messaging and speech")
     parser.add_argument("--azure", action="store_true", help="Use Azure quota for the two fixed HUD samples")
     parser.add_argument("--client", choices=["hud", "extension", "both"], default="both")
     args = parser.parse_args()
+    if args.mock_runtime and args.client != "extension":
+        parser.error("--mock-runtime requires --client extension")
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         if args.client != "extension":
@@ -220,4 +242,4 @@ if __name__ == "__main__":
                 check_hud(root, args.azure)
         if args.client != "hud":
             with patch.object(speech_config, "RATE_FILE", root/"browser"/"rate"):
-                check_extension(root, args.chromium)
+                check_extension(root, args.chromium, args.mock_runtime)
