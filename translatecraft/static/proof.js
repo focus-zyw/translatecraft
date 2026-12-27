@@ -11,8 +11,10 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
   const histories = new WeakMap();
   // A sibling edit redraws every panel, but an unchanged alternative is still the same check.
   let dismissed = new WeakMap();
+  let lastPreferences;
   function loadPreferences(value) {
     const prefs = JSON.parse(value || "{}") || {};
+    lastPreferences = value;
     words.clear();
     dialect.value = prefs.dialect === "uk" ? "uk" : "us";
     if (Array.isArray(prefs.words)) {
@@ -25,41 +27,67 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
     enabled.checked = localStorage.getItem("tc_proof") !== "off";
     loadPreferences(localStorage.getItem("tc_proof_preferences"));
   } catch { /* Allow checking without persistent browser storage. */ }
-  function savePreferences() {
-    try {
-      localStorage.setItem("tc_proof_preferences", JSON.stringify({
-        dialect: dialect.value, words: Array.from(words.values()),
-      }));
-    } catch {
-      showToast("无法保存偏好，本次修改仅在当前页面有效");
+  function savePreferences(change) {
+    // A storage event may still be queued when another tab starts editing.
+    function commit() {
+      try {
+        const latest = localStorage.getItem("tc_proof_preferences");
+        if (latest !== lastPreferences) loadPreferences(latest);
+      } catch { /* Continue with the current session when storage is unavailable. */ }
+      if (change() === false) {
+        renderWords();
+        return;
+      }
+      try {
+        const value = JSON.stringify({ dialect: dialect.value, words: Array.from(words.values()) });
+        localStorage.setItem("tc_proof_preferences", value);
+        lastPreferences = value;
+      } catch {
+        showToast("无法保存偏好，本次修改仅在当前页面有效");
+      }
+      renderWords();
+      refresh();
     }
-    renderWords();
-    refresh();
+    if (!navigator.locks) return commit();
+    let started = false;
+    navigator.locks.request("tc_proof_preferences", () => {
+      started = true;
+      commit();
+    }).catch(error => {
+      if (started) throw error;
+      commit();
+    });
   }
   function renderWords() {
     wordList.replaceChildren();
     if (!words.size) wordList.textContent = "还没有词条，也可以在拼写建议中加入单词。";
     for (const [key, word] of words) {
       const remove = button(word + " ×", () => {
-        words.delete(key);
-        savePreferences();
+        savePreferences(() => { words.delete(key); });
       });
       remove.setAttribute("aria-label", "移除 " + word);
       wordList.append(remove);
     }
   }
-  function addWord(word) {
+  function addWord(word, submitted) {
     if (!validWord.test(word)) return showToast("请一次输入一个英文单词，可含连字符或撇号");
     const key = word.toLowerCase();
-    if (words.has(key)) return showToast("个人词典已有该单词");
-    words.set(key, word);
-    savePreferences();
-    return true;
+    savePreferences(() => {
+      if (words.has(key)) {
+        showToast("个人词典已有该单词");
+        return false;
+      }
+      words.set(key, word);
+      if (submitted && wordInput.value.trim() === word) wordInput.value = "";
+    });
   }
-  dialect.onchange = savePreferences;
+  dialect.onchange = () => {
+    const selected = dialect.value;
+    savePreferences(() => { dialect.value = selected; });
+  };
   document.getElementById("proof-add").onsubmit = event => {
     event.preventDefault();
-    if (addWord(wordInput.value.trim())) wordInput.value = "";
+    addWord(wordInput.value.trim(), true);
   };
   renderWords();
   enabled.onchange = () => {

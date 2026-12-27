@@ -12,6 +12,62 @@ from tools.check_web_versions import download
 from translatecraft.engine import TranslationEngine
 
 
+def check_dictionary(browser, origin):
+    context = browser.new_context()
+    # Hold notifications only. Both tabs still read and write the same real localStorage.
+    context.add_init_script("""
+        window.addEventListener("storage", event => {
+          if (event.key === "tc_proof_preferences") event.stopImmediatePropagation();
+        });
+    """)
+    a, b = context.new_page(), context.new_page()
+    for tab in (a, b):
+        tab.goto(origin)
+        tab.click("#tab-settings")
+
+    def add(tab, word):
+        tab.fill("#proof-word", word)
+        tab.click("#proof-add button")
+        expect(tab.locator("#proof-words")).to_contain_text(word)
+
+    def saved():
+        return a.evaluate("JSON.parse(localStorage.getItem('tc_proof_preferences'))")
+
+    add(a, "LexAlpha")
+    add(b, "LexBravo")
+    assert saved()["words"] == ["LexAlpha", "LexBravo"], saved()
+    a.get_by_role("button", name="移除 LexAlpha").click()
+    expect(a.locator("#proof-words")).not_to_contain_text("LexAlpha")
+    b.select_option("#proof-dialect", "uk")
+    b.wait_for_function("JSON.parse(localStorage.tc_proof_preferences).dialect === 'uk'")
+    add(a, "LexCharlie")
+    assert saved() == {"dialect": "uk", "words": ["LexBravo", "LexCharlie"]}, saved()
+    b.reload()
+    b.click("#tab-settings")
+    expect(b.locator("#proof-dialect")).to_have_value("uk")
+    expect(b.locator("#proof-words button")).to_have_text(["LexBravo ×", "LexCharlie ×"])
+    # Queue both submissions behind a real exclusive lock before either can commit.
+    a.evaluate("""() => {
+      navigator.locks.request("tc_proof_preferences", () => new Promise(resolve => {
+        window.unlock = resolve;
+      }));
+    }""")
+    a.wait_for_function("!!window.unlock")
+    try:
+        for tab, word in ((a, "LexDelta"), (b, "LexEcho")):
+            tab.fill("#proof-word", word)
+            tab.click("#proof-add button")
+        a.fill("#proof-word", "UnsentDraft")
+        assert saved()["words"] == ["LexBravo", "LexCharlie"]
+    finally:
+        a.evaluate("unlock()")
+    a.wait_for_function("JSON.parse(localStorage.tc_proof_preferences).words.length === 4")
+    assert set(saved()["words"]) == {"LexBravo", "LexCharlie", "LexDelta", "LexEcho"}
+    expect(a.locator("#proof-word")).to_have_value("UnsentDraft")
+    context.close()
+    print("Cross-tab dictionary additions, removal and dialect persisted despite stale tabs")
+
+
 def check_delayed(browser, origin):
     page = browser.new_context().new_page()
     page.set_default_timeout(15000)
@@ -77,6 +133,7 @@ def check_delayed(browser, origin):
 
 
 def check(browser, origin, store):
+    check_dictionary(browser, origin)
     page = browser.new_page()
     page.set_default_timeout(8000)
     page.goto(origin)
