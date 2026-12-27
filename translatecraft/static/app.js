@@ -423,6 +423,7 @@
       copyBtn.type = "button";
       copyBtn.className = "btn-subtle";
       copyBtn.textContent = "复制此版";
+      copyBtn.disabled = streaming || !v.text;
       copyBtn.addEventListener("click", () => copyToClipboard(v.text, `版本 ${v.index}`));
 
       head.append(titleGroup);

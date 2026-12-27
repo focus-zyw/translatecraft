@@ -136,6 +136,40 @@ def check(browser, origin, store):
         expect(a.locator("#gear1-prose")).to_contain_text("更新已就绪")
         verify_saved()
     print("Forced translation, cache, interrupted streams and explicit recovery passed")
+    check_refinement(a)
+
+
+def check_refinement(page):
+    page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
+    second = page.locator('.variant-card[data-index="2"]')
+    copy = second.get_by_text("复制此版")
+    partial = "[1|First]\n第一稿\n[2|Second]\n未完成"
+
+    def interrupt(route):
+        route.fulfill(content_type="application/x-ndjson",
+                      body=json.dumps({"type": "delta", "gear": 2, "text": partial}) + "\n")
+
+    url = "**/api/translate/stream"
+    page.route(url, interrupt)
+    page.click("#gear2-btn")
+    expect(page.locator("#error-banner")).to_be_visible()
+    expect(second).to_contain_text("未完成")
+    expect(copy).to_be_disabled(timeout=1000)
+    page.click("#view-raw-btn")
+    expect(copy).to_be_disabled()
+    page.unroute(url, interrupt)
+
+    complete = "[1|First]\n第一稿\n[2|Second]\n第二稿\n[3|Third]\n第三稿"
+    with patch.object(TranslationEngine, "_run_turn", return_value=(complete, {}, "fixture")):
+        page.click("#submit-btn")
+        expect(second).to_contain_text("第二稿")
+        copy.click()
+        assert page.evaluate("window.copied") == "第二稿"
+        page.click("#copy-primary-btn")
+        assert page.evaluate("window.copied") == "第一稿"
+        with page.expect_download() as download:
+            page.click("#export-md-btn")
+        assert download.value.path().read_text(encoding="utf-8") == "第一稿"
 
 
 if __name__ == "__main__":
