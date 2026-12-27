@@ -74,13 +74,19 @@ def analyze(text: str) -> list[dict]:
                 import spacy
 
                 _pipeline = spacy.load("en_core_web_sm", exclude=["ner"])
-            except (ImportError, OSError, ValueError) as exc:
+            except (ImportError, OSError, ValueError, RuntimeError) as exc:
                 raise Unavailable(
                     "本地分析需要 spaCy 和 en_core_web_sm。请按 README 的本地语法分析步骤安装，"
                     "也可以直接使用 AI 精讲。"
                 ) from exc
-        doc = _pipeline(text)
-        return [_sentence(sent, text) for sent in doc.sents if sent.text.strip()]
+        try:
+            doc = _pipeline(text)
+            sentences = list(doc.sents)
+        except (ImportError, OSError, ValueError, RuntimeError) as exc:
+            raise Unavailable(
+                "本地分析失败，请尝试缩短句子。若仍失败，请按 README 检查 spaCy 和 en_core_web_sm 的版本并重启工作台。"
+            ) from exc
+        return [_sentence(sent, text) for sent in sentences if sent.text.strip()]
 
 
 _ROLES = {

@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from importlib.util import find_spec
 import urllib.error
 import urllib.request
@@ -148,6 +148,21 @@ class TutorEngineTests(unittest.TestCase):
 
 
 class LocalGrammarTests(unittest.TestCase):
+    def test_local_model_failure_allows_explicit_retry(self):
+        from translatecraft import grammar
+
+        pipeline = Mock(side_effect=[ValueError("fixture input"), Mock(sents=[])])
+        spacy = Mock()
+        spacy.load.side_effect = [RuntimeError("fixture loader"), pipeline]
+        with patch.dict("sys.modules", {"spacy": spacy}), patch.object(grammar, "_pipeline", None):
+            for _ in range(2):
+                with self.assertRaisesRegex(grammar.Unavailable, "en_core_web_sm") as error:
+                    grammar.analyze(EN_SENTENCE)
+                self.assertNotIn("fixture", str(error.exception))
+            self.assertEqual(grammar.analyze(EN_SENTENCE), [])
+            self.assertEqual(spacy.load.call_count, 2)
+            self.assertEqual(pipeline.call_count, 2)
+
     @unittest.skipUnless(find_spec("benepar") and find_spec("en_core_web_sm"), "optional syntax parser")
     def test_nested_clause_spans(self):
         import nltk
