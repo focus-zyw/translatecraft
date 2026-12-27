@@ -33,6 +33,14 @@ def check_stale(a, b):
             return r.json();
         }""", {"kind": "sentence", **payload})
 
+    def tasks(mid):
+        return [t for t in post(a, "today")["tasks"] if t["id"] == mid]
+
+    def stale_grade(data):
+        return a.evaluate("""async body => (await fetch("/api/learning/attempts", {
+            method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
+        })).status""", dict(data, outcome="known", lang="en-US"))
+
     statuses = []
     for i, change in enumerate(("save", "unenroll", "delete"), 1):
         mode = "dictation" if i == 2 else "recall"
@@ -40,22 +48,15 @@ def check_stale(a, b):
         mid = item["id"]
         material(action="enroll", id=mid, base=1, mode=mode)
 
-        def tasks():
-            return [t for t in post(a, "today")["tasks"] if t["id"] == mid]
-
-        key = tasks()[0]["task"]
+        key = tasks(mid)[0]["task"]
         data = dict(task=key, mode=mode, attempt_id=str(i+3)*32)
         post(a, "attempts", **data, outcome="started")
         material(action=change, id=mid, base=1, mode=mode, content="新版本")
-        statuses.append(a.evaluate("""async body => {
-            const r = await fetch("/api/learning/attempts", {method:"POST",
-              headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
-            return r.status;
-        }""", dict(data, outcome="known", lang="en-US")))
+        statuses.append(stale_grade(data))
         if change == "save":
-            assert tasks()[0]["status"] == "due" and tasks()[0]["task"] != key
+            assert tasks(mid)[0]["status"] == "due" and tasks(mid)[0]["task"] != key
         else:
-            assert not tasks()
+            assert not tasks(mid)
     a.reload()
     a.click("#tab-learning")
     expect(a.locator("#learn-stats")).to_contain_text("累计")
@@ -65,6 +66,32 @@ def check_stale(a, b):
     expect(a.locator("#learn-stats")).to_contain_text("累计 2 项")
     expect(a.locator("#learn-detail")).to_contain_text("复述 1")
     expect(a.locator("#learn-detail")).to_contain_text("听写 0")
+    results = []
+    for i, mode in enumerate(("recall", "dictation")):
+        item = material(action="save", base=0, source_text=f"Return {i}.", content="回来")["material"]
+        mid = item["id"]
+        enrollment = dict(id=mid, base=1, mode=mode)
+        material(action="enroll", **enrollment)
+        original = tasks(mid)[0]["task"]
+        old = dict(task=original, mode=mode, attempt_id=str(i+7)*32)
+        post(a, "attempts", **old, outcome="started")
+        material(action="unenroll", **enrollment)
+        material(action="enroll", **enrollment)
+        a.reload()
+        fresh = tasks(mid)[0]
+        status = stale_grade(old)
+        results.append((mode, fresh["status"], fresh["task"] != original, status))
+        new = dict(task=fresh["task"], mode=mode, attempt_id=str(i+9).zfill(32))
+        post(a, "attempts", **new, outcome="started")
+        assert not post(a, "attempts", **new, outcome="known")["duplicate"]
+        assert tasks(mid)[0]["status"] == "done"
+    print("Re-enrollment (mode, status, changed key, stale grade):", results)
+    assert results == [(mode, "due", True, 409) for mode in ("recall", "dictation")]
+    a.reload()
+    a.click("#tab-learning")
+    expect(a.locator("#learn-stats")).to_contain_text("累计 4 项")
+    expect(a.locator("#learn-detail")).to_contain_text("复述 2")
+    expect(a.locator("#learn-detail")).to_contain_text("听写 1")
 
 
 def check(browser, origin, store):

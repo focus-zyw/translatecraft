@@ -27,6 +27,11 @@ def init(db):
         uid TEXT PRIMARY KEY, task TEXT NOT NULL, mode TEXT NOT NULL, lang TEXT NOT NULL,
         day TEXT NOT NULL)""")
 
+    # Preserve the request identity for idempotent retries. Completed history
+    # continues to use the stable material-version key for totals and scheduling.
+    db.execute("""CREATE TABLE IF NOT EXISTS study_grade_keys(
+        uid TEXT PRIMARY KEY, task TEXT NOT NULL)""")
+
 
 def _identity(body):
     key, mode, lang = (body.get(k) for k in ("task", "mode", "lang"))
@@ -36,8 +41,15 @@ def _identity(body):
     return key, mode, lang
 
 
-def _task_key(row):
+def _history_key(row):
     return hashlib.sha256(f"{row['id']}/{row['created_at']}/{row['current_version']}/{row['mode']}".encode()).hexdigest()
+
+
+def _task_key(row):
+    history = _history_key(row)
+    if not row.get("enrollment"):
+        return history
+    return hashlib.sha256(f"{history}/{row['enrollment']}".encode()).hexdigest()
 
 
 def _write(db, body, today, lessons):
@@ -53,7 +65,9 @@ def _write(db, body, today, lessons):
     if not pending or uid is not None:
         if not isinstance(uid, str) or not re.fullmatch("[0-9a-f]{32}", uid):
             raise ValueError("无效的提交编号")
-        previous = db.execute("SELECT day,task,mode,lang,outcome FROM study_attempts WHERE uid=?", (uid,)).fetchone()
+        previous = db.execute("""SELECT a.day,coalesce(k.task,a.task),a.mode,a.lang,a.outcome
+            FROM study_attempts a LEFT JOIN study_grade_keys k ON k.uid=a.uid
+            WHERE a.uid=?""", (uid,)).fetchone()
         if previous:
             if previous[1:4] != (key, mode, lang) or (not pending and previous[4] != outcome):
                 raise ValueError("提交编号与练习内容不一致")
@@ -63,8 +77,12 @@ def _write(db, body, today, lessons):
             raise ValueError("提交编号与练习内容不一致")
     card = mode in ("dictation", "recall")
     # Already committed grades above remain verifiable even after material deletion.
-    if card and not any(row["mode"] == mode and _task_key(row) == key for row in lessons):
-        raise materials.Conflict("材料已变化或已移出练习，请刷新今日学习")
+    history = key
+    if card:
+        lesson = next((row for row in lessons if row["mode"] == mode and _task_key(row) == key), None)
+        if lesson is None:
+            raise materials.Conflict("材料已变化或已移出练习，请刷新今日学习")
+        history = _history_key(lesson)
     if card and uid:
         if outcome == "started":
             if not opened:
@@ -87,7 +105,9 @@ def _write(db, body, today, lessons):
                    (key, mode, lang, today.isoformat(), outcome))
         return {"saved": True}
     db.execute("INSERT INTO study_attempts VALUES (?,?,?,?,?,?)",
-               (uid, today.isoformat(), mode, key, lang, outcome))
+               (uid, today.isoformat(), mode, history, lang, outcome))
+    if history != key:
+        db.execute("INSERT INTO study_grade_keys VALUES (?,?)", (uid, key))
     if not opened:
         db.execute("DELETE FROM study_pending WHERE task=? AND mode=? AND lang=?", (key, mode, lang))
     return {"saved": True, "duplicate": False, "day": today.isoformat()}
@@ -110,17 +130,18 @@ def _today(db, lessons, lang, today):
         for row in lessons:
             mode = row["mode"]
             key = _task_key(row)
+            history = _history_key(row)
             state = pending.get((key, mode))
             last = db.execute("""SELECT day,outcome FROM study_attempts
                 WHERE task=? AND mode=? AND lang=? ORDER BY day DESC,rowid DESC LIMIT 1""",
-                              (key, mode, lang)).fetchone()
+                              (history, mode, lang)).fetchone()
             due = None
             if last:
                 streak = 0
                 for result, in db.execute("""SELECT outcome FROM study_attempts a
                     WHERE task=? AND mode=? AND lang=? AND rowid=(SELECT max(rowid)
                     FROM study_attempts WHERE task=a.task AND mode=a.mode AND lang=a.lang AND day=a.day)
-                    ORDER BY day DESC LIMIT 3""", (key, mode, lang)):
+                    ORDER BY day DESC LIMIT 3""", (history, mode, lang)):
                     if result != "known":
                         break
                     streak += 1
@@ -128,6 +149,7 @@ def _today(db, lessons, lang, today):
             status = ("done" if last and last[0] == day else state or
                       ("later" if due and due > today else "due"))
             task = dict(row, task=key, status=status, due=due.isoformat() if due else day)
+            task.pop("enrollment", None)
             if (key, mode) in opened:
                 task.update(status="started", attempt_id=opened[key, mode])
             tasks.append(task)

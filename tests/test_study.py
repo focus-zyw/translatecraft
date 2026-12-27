@@ -267,6 +267,100 @@ class StudyTests(TestCase):
         self.assertEqual(stats["lifetime"], 1)
         self.assertEqual(stats["days"][-1]["attempts"], 1)
 
+    def test_reenrollment_preserves_grades_and_rejects_stale_attempts(self):
+        for i, mode in enumerate(("dictation", "recall")):
+            with self.subTest(mode=mode):
+                request = self.store.material_request
+                item = request(dict(action="save", kind="sentence", source_text=f"Sample {i}.",
+                                    content="例子", base=0))["material"]
+                fields = dict(id=item["id"], base=1, mode=mode)
+
+                def card(day=0):
+                    return next(t for t in self.today(day)["tasks"] if t["id"] == item["id"])
+
+                request(dict(action="enroll", **fields))
+                key = card()["task"]
+                old = dict(mode=mode, task=key, attempt_id=str(i+1)*32)
+                pending = dict(mode=mode, task=key, attempt_id=str(i+3)*32)
+                self.send(**old)
+                self.send(**pending, outcome="started")
+                request(dict(action="enroll", **fields))
+                self.assertEqual(card()["attempt_id"], pending["attempt_id"])
+                request(dict(action="unenroll", **fields))
+                request(dict(action="enroll", **fields))
+                fresh = card()
+                self.assertNotEqual(key, fresh["task"])
+                self.assertNotIn("attempt_id", fresh)
+                self.assertEqual(fresh["status"], "done")
+                self.assertEqual(card(1)["status"], "later")
+                self.assertTrue(self.send(**old)["duplicate"])
+                for outcome in ("started", "skip", "known"):
+                    with self.assertRaises(materials.Conflict):
+                        self.send(**pending, outcome=outcome)
+                with self.assertRaises(ValueError):
+                    self.send(**(pending | dict(task=fresh["task"])))
+                new = dict(mode=mode, task=fresh["task"], attempt_id=str(i+5)*32)
+                self.send(**new, outcome="started")
+                self.assertEqual(card()["attempt_id"], new["attempt_id"])
+                self.send(**new)
+                self.assertTrue(self.send(**new)["duplicate"])
+        day = learning.summary(self.store)["days"][-1]
+        self.assertEqual([day[k] for k in ("total", "attempts", "dictation", "recall")], [2, 4, 1, 1])
+
+    def test_grade_key_failure_rolls_back_completion_and_preserves_open_attempt(self):
+        key = self.lesson_key()
+        self.send(task=key, outcome="started")
+        path = self.root / "practice.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TRIGGER fail_receipt BEFORE INSERT ON study_grade_keys
+                        BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "fixture"):
+            self.send(task=key)
+        self.assertEqual(self.today()["tasks"][0]["attempt_id"], self.data["attempt_id"])
+        self.assertEqual(learning.summary(self.store)["lifetime"], 0)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DROP TRIGGER fail_receipt")
+        self.assertFalse(self.send(task=key)["duplicate"])
+        self.assertTrue(self.send(task=key)["duplicate"])
+        self.assertEqual(learning.summary(self.store)["lifetime"], 1)
+
+    def test_pre_upgrade_enrollment_and_atomic_reenrollment(self):
+        self.lesson_key()
+        mid = self.today()["tasks"][0]["id"]
+        # Simulate the old two-column lesson table with a pending attempt.
+        with closing(sqlite3.connect(self.store.db_path)) as db, db:
+            db.execute("DROP TRIGGER identify_study_enrollment")
+            db.execute("DROP TABLE study_enrollments")
+        self.engine.close()
+        self.engine = TranslationEngine(self.cfg)
+        self.addCleanup(self.engine.close)
+        self.store = self.engine.store
+        row = self.store.material_request({"action": "lessons"})["items"][0]
+        old = study._history_key(row)
+        self.assertEqual(self.today()["tasks"][0]["task"], old)
+        self.send(task=old, outcome="started")
+        fields = dict(id=mid, base=1, mode="recall")
+        with closing(sqlite3.connect(self.store.db_path)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            materials.exchange(db, dict(action="unenroll", **fields))
+            materials.exchange(db, dict(action="enroll", **fields))
+            self.assertEqual(db.execute("SELECT count(*) FROM study_enrollments").fetchone()[0], 1)
+            db.rollback()
+        self.assertEqual(self.today()["tasks"][0]["attempt_id"], self.data["attempt_id"])
+        self.store.material_request(dict(action="unenroll", **fields))
+        self.store.material_request(dict(action="enroll", **fields))
+        key = self.today()["tasks"][0]["task"]
+        self.engine.close()
+        self.engine = TranslationEngine(self.cfg)
+        self.addCleanup(self.engine.close)
+        self.store = self.engine.store
+        resumed = self.today()["tasks"][0]
+        self.assertEqual((resumed["task"], resumed["status"]), (key, "due"))
+        with self.assertRaises(materials.Conflict):
+            self.send(task=old)
+
     def test_material_lifecycle(self):
         save = dict(action="save",kind="sentence",source_text="I can swim.",content="我会游泳",direction="en2zh",base=0)
         item = self.store.material_request(save)["material"]

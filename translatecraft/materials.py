@@ -28,6 +28,19 @@ CREATE TABLE IF NOT EXISTS study_lessons (
     mode TEXT NOT NULL CHECK(mode IN ('recall','dictation')),
     PRIMARY KEY(material_id,mode)
 );
+-- Existing enrollments keep their original task keys until explicitly removed.
+-- INSERT OR IGNORE on an already enrolled lesson must not rotate its identity.
+CREATE TABLE IF NOT EXISTS study_enrollments (
+    material_id INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    token TEXT NOT NULL,
+    PRIMARY KEY(material_id,mode),
+    FOREIGN KEY(material_id,mode) REFERENCES study_lessons(material_id,mode) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS identify_study_enrollment AFTER INSERT ON study_lessons
+BEGIN
+    INSERT INTO study_enrollments VALUES (NEW.material_id,NEW.mode,lower(hex(randomblob(16))));
+END;
 CREATE TABLE IF NOT EXISTS material_schedule (
     material_id INTEGER PRIMARY KEY REFERENCES personal_materials(id) ON DELETE CASCADE,
     introduced TEXT NOT NULL,
@@ -287,8 +300,10 @@ def exchange(db, data, channel="web"):
     if action == "library":
         return _library(db, data)
     if action == "lessons":
-        rows = db.execute("""SELECT m.id,m.current_version,m.kind,l.mode,m.direction,m.created_at
+        rows = db.execute("""SELECT m.id,m.current_version,m.kind,l.mode,m.direction,m.created_at,
+                   e.token AS enrollment
             FROM study_lessons l JOIN personal_materials m ON m.id=l.material_id
+            LEFT JOIN study_enrollments e ON e.material_id=l.material_id AND e.mode=l.mode
             ORDER BY m.updated_at DESC,m.id DESC""")
         return {"items": [dict(r) for r in rows]}
     if action in ("enroll", "unenroll"):
