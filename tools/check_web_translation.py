@@ -1,6 +1,7 @@
 """Exercise production translation HTTP streaming, history and caches with a scripted provider."""
 
 import argparse
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -104,11 +105,43 @@ def check(browser, origin, store):
         expect(a.locator("#source-input")).to_have_value("Local unsent edit.")
         verify_saved()
         assert len(calls) == 4 and all("Local unsent edit." not in prompt for prompt in calls)
-    print("Concurrent retranslation, cache hit, empty Markdown and source edit cancellation passed")
+
+    # Corrupt only the client-facing transport. No model call or mutation is expected.
+    wrong = dict(source_text="Other request", gear=1, direction="en2zh", translation="Wrong answer")
+    bodies = [
+        json.dumps({"type": "result", "result": wrong}),
+        "private-fixture-fragment {",
+        json.dumps({"type": "delta", "gear": 1, "text": "partial"}) + "\n",
+    ]
+    requests = []
+
+    def corrupt(route):
+        requests.append(route.request.post_data_json)
+        route.fulfill(content_type="application/x-ndjson", body=bodies[len(requests)-1])
+
+    a.fill("#source-input", SOURCE)
+    a.route("**/api/translate/stream", corrupt)
+    for i in range(len(bodies)):
+        a.click("#submit-btn")
+        expect(a.locator("#output-live")).to_have_attribute("aria-busy", "false")
+        expect(a.locator("#error-banner")).to_be_visible()
+        expect(a.locator("#error-banner")).not_to_contain_text("private-fixture")
+        expect(a.locator("#copy-primary-btn")).to_be_disabled()
+        expect(a.locator("#export-md-btn")).to_be_disabled()
+        assert len(requests) == i + 1
+    a.unroute("**/api/translate/stream", corrupt)
+    with patch.object(TranslationEngine, "_run_turn", side_effect=AssertionError("Expected cache hit")):
+        a.click("#submit-btn")
+        expect(a.locator("#latency-badge")).to_contain_text("缓存命中")
+        expect(a.locator("#gear1-prose")).to_contain_text("更新已就绪")
+        verify_saved()
+    print("Forced translation, cache, interrupted streams and explicit recovery passed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium")
-    with TemporaryDirectory() as tmp:
+    with TemporaryDirectory() as tmp, patch.object(
+        TranslationEngine, "_run_turn", side_effect=AssertionError("Unexpected provider request")
+    ):
         run(Path(tmp), parser.parse_args().chromium, check)

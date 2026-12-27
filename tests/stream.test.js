@@ -39,3 +39,27 @@ test("aborted request discards buffered output", async () => {
   const response = new Response('{"type":"delta","text":"stale"}\n');
   await assert.rejects(readStream(response, controller.signal, assert.fail), { name: "AbortError" });
 });
+
+test("only a complete translation matching the active request can finish", async () => {
+  const request = { text: "sample", direction: "en2zh", gear: 2 };
+  const valid = { source_text: request.text, direction: "en2zh", gear: 2,
+    translation: "样例", variants: [{ text: "样例" }] };
+  const read = (result, expected = request) => readStream(
+    new Response(JSON.stringify({ type: "result", result })),
+    new AbortController().signal, assert.fail, expected);
+  assert.deepEqual(await read(valid), valid);
+  const single = { ...valid, gear: 1, variants: [] };
+  assert.deepEqual(await read(single, { ...request, gear: 1, direction: "auto" }), single);
+  for (const change of [{ gear: 1 }, { source_text: "other" }, { direction: "zh2en" },
+    { translation: " " }, { variants: [] }, { variants: [null] }, { variants: [{ text: "" }] }]) {
+    await assert.rejects(read({ ...valid, ...change }), /不匹配/);
+  }
+});
+
+test("malformed and unrelated deltas never reach the renderer or leak parse context", async () => {
+  for (const line of ['private-fixture', '{"type":"delta","gear":1,"text":42}',
+    '{"type":"delta","gear":2,"text":"other"}']) {
+    await assert.rejects(readStream(new Response(line), new AbortController().signal,
+      assert.fail, { gear: 1 }), { message: "响应格式错误，请重试" });
+  }
+});

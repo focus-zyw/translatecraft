@@ -556,15 +556,11 @@
     }
 
     try {
+      const request = { text, gear: state.gear, direction: state.direction, bypass_cache: Boolean(bypassCache) };
       const resp = await fetch("/api/translate/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          gear: state.gear,
-          direction: state.direction,
-          bypass_cache: Boolean(bypassCache),
-        }),
+        body: JSON.stringify(request),
         signal: controller.signal,
       });
       const result = await readTranslationStream(resp, controller.signal, (ev) => {
@@ -576,7 +572,7 @@
           const parsed = parseGear2Partial(ev.text);
           renderGear2Cards(parsed.variants, parsed.note, true);
         }
-      });
+      }, request);
       controller.signal.throwIfAborted();
       renderResult(result);
       refreshHistory();
