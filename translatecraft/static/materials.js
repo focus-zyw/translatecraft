@@ -1,5 +1,5 @@
 // The generated snapshot survives Harper's in-place edits and view changes.
-function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
+function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStatus) {
   const el = name => document.getElementById("final-" + name);
   const dialog = el("dialog"), editor = el("editor"), library = el("library");
   const daily = key => document.getElementById("daily-" + key);
@@ -100,9 +100,17 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
       if (new Blob([body]).size > limit) {
         throw new Error(`材料请求超过 ${limit} 字节，请缩短内容或分段保存。已保留编辑内容。`);
       }
+      // A new entry and its read-only verification both carry the source text.
+      // A failed probe means no write was attempted, so don't offer reconciliation.
+      if (payload.action === "save" || payload.source_text !== undefined) {
+        await workbenchStatus(controller?.signal);
+        if (token !== generation) return;
+        controller?.signal.throwIfAborted();
+      }
       awaitingResponse = true;
       const response = await fetch("/api/materials", {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller?.signal,
+        credentials: "omit", redirect: "error",
       });
       const data = await response.json();
       if (token !== generation) return;

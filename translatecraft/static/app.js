@@ -457,7 +457,8 @@
   }
 
   const finals = createMaterialLibrary(text => speech.speakWord(text), word => pronunciation.wordDetails(word),
-    (container, markdown) => MD.renderMarkdown(container, markdown, { streaming: false, onCopyCode: handleCopyCodeBlock }));
+    (container, markdown) => MD.renderMarkdown(container, markdown, { streaming: false, onCopyCode: handleCopyCodeBlock }),
+    workbenchStatus);
 
   function renderResult(res) {
     proof.resetResults();

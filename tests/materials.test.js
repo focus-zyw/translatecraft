@@ -26,7 +26,7 @@ function fixture(fetchOverride, wordDetails) {
         now: now / 1000, upcoming: calls > 2 ? null : midnight / 1000 + 86400, due: 0, new: 0, limit: 10 }) };
     },
   };
-  const library = vm.runInNewContext(source + "\ncreateMaterialLibrary(null, wordDetails)", context);
+  const library = vm.runInNewContext(source + "\ncreateMaterialLibrary(null, wordDetails, null, async () => {})", context);
   get("learn-daily").onclick();
   return { library, get, events, midnight, get calls() { return calls; }, get timer() { return timer; },
     advance(time) { now = time; } };
@@ -140,6 +140,8 @@ test("lost save response can be checked without resending or replacing a newer d
   const app = fixture((call, now, options) => {
     const body = JSON.parse(options.body);
     actions.push(body.action);
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
     if (body.action === "save") {
       material = { id: 7, source_text: "example", current_version: 1,
         versions: [{ version: 1, content: body.content, context: "", us: "", uk: "", notes: "" }] };
