@@ -28,6 +28,20 @@ class MaterialTests(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.send = self.store.material_request
 
+    def test_verify_save_checks_original_revision_even_after_version_advance(self):
+        first = self.send(dict(NEW, editor_view=True))["material"]
+        base = dict(id=first["id"], base=1, base_token=first["revision_token"])
+        second = self.send(dict(base, action="save", content="Second"))["material"]
+        self.assertNotEqual(first["revision_token"], second["revision_token"])
+        self.assertEqual(self.send(dict(base, action="get"))["material"], second)
+        with self.assertRaises(Conflict):
+            self.send(dict(base, action="get", base_token=second["revision_token"]))
+        with self.assertRaises(Conflict):
+            self.send(dict(base, action="delete", base=2, base_token=""))
+        # Older clients omit the identity and retain numeric optimistic locking.
+        third = self.send(dict(id=first["id"], action="restore", base=2, version=1))["material"]
+        self.assertEqual(third["versions"][1:], second["versions"])
+
     def test_editor_index_and_selected_revision_match_full_archive(self):
         first = self.send(dict(NEW, editor_view=True))["material"]
         mid = first["id"]

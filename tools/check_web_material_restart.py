@@ -8,6 +8,7 @@ from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
 
+from tools.backup_database import snapshot
 from tools.check_web_restart import backend
 
 
@@ -102,6 +103,48 @@ def check(root, page):
         assert len(writes) == len(versions) == 1
         assert (versions[0]["content"], versions[0]["notes"]) == (draft, notes)
         print("Unrelated listener, redirect rejection, intact draft and one explicit save passed")
+
+        branch = root / "branch"
+        branch.mkdir()
+        snapshot(root / "data.db", branch / "data.db")
+        page.fill("#final-text", "原库第二版")
+        page.click("#final-save")
+        expect(status).to_contain_text("已保存 V2")
+        page.fill("#final-text", draft)
+        page.fill("#final-notes", notes + " edited")
+        page.select_option("#final-right", "1")
+        expect(page.locator("#final-restore")).to_be_visible()
+
+    with backend(branch, port) as replacement:
+        assert replacement == origin
+
+        def mutate(action, **fields):
+            response = page.request.post(origin + "/api/materials", headers={"Origin": origin},
+                data=dict(action=action, kind="sentence", id=mid, **fields))
+            assert response.ok, response.text()
+            return response.json()
+
+        mid = saved()["id"]
+        current = mutate("save", base=1, content="新库第二版")["material"]
+        for action in ("save", "restore", "delete"):
+            if action != "save":
+                page.once("dialog", lambda d: d.accept())
+            with page.expect_response(lambda r: r.url.endswith("/api/materials") and
+                                      r.request.post_data_json["action"] == action) as event:
+                page.click("#final-" + action)
+            assert event.value.status == 409, (action, event.value.status)
+            expect(status).to_contain_text("重新打开")
+            expect(page.locator("#final-text")).to_have_value(draft)
+            expect(page.locator("#final-notes")).to_have_value(notes + " edited")
+            assert saved() == current
+        for action, fields in [("save", dict(content="新库第三版")), ("restore", dict(version=1))]:
+            before = current["current_version"]
+            current = mutate(action, base=before, base_token=current["revision_token"], **fields)["material"]
+            assert current["current_version"] == before + 1
+        assert current["versions"][0]["content"] == draft
+        assert mutate("delete", base=4, base_token=current["revision_token"])["deleted"]
+        assert saved() is None
+        print("Divergent V2 rejected stale save, restore and delete. Fresh operations passed.")
 
 
 if __name__ == "__main__":

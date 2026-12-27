@@ -620,7 +620,9 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   function write(action) {
     const identity = current.id ? { id: current.id } :
       { source_text: current.source_text, direction: current.direction, topic: current.topic || "" };
-    const payload = { action, ...identity, base: current.current_version, editor_view: true };
+    const base = { base: current.current_version };
+    if (current.id && current.revision_token !== undefined) base.base_token = current.revision_token;
+    const payload = { action, ...identity, ...base, editor_view: true };
     if (action === "save") {
       if (isFinal() && !field.value.trim()) return status("请输入最终译文。", true);
       if (isFinal()) Object.assign(payload, candidate, { content: field.value });
@@ -648,7 +650,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       if (action === "delete") status("删除结果未确认，请先核对本机记录。", true);
       el("verify").hidden = false;
       el("verify").onclick = () => {
-        request({ action: "get", ...identity }, ({ material }) => {
+        request({ action: "get", ...identity, ...base }, ({ material }) => {
           if (action === "delete") {
             if (material) {
               status("该材料仍在本机，最新为 V" + material.current_version + "。已保留编辑内容。");

@@ -195,6 +195,13 @@ def _find(db, data, kind):
                       (kind, *_identity(data, kind))).fetchone()
 
 
+def _revision_token(db, mid, version):
+    row = db.execute("SELECT token FROM study_revisions WHERE material_id=? AND version=?",
+                     (mid, version)).fetchone()
+    # Pre-upgrade revisions have no token. Distinguish them from newer branches.
+    return row[0] if row else ""
+
+
 def _detail(db, row, editor=False):
     if row is None:
         return None
@@ -202,6 +209,7 @@ def _detail(db, row, editor=False):
     versions = db.execute(query + (" LIMIT 1" if editor else ""), (row["id"],))
     origins = db.execute("SELECT channel FROM material_origins WHERE material_id=? ORDER BY channel", (row["id"],))
     result = {**dict(row), "versions": [dict(v) for v in versions], "origins": [r[0] for r in origins]}
+    result["revision_token"] = _revision_token(db, row["id"], row["current_version"])
     if editor:
         index = db.execute("""SELECT version, created_at, variant, restored_from FROM material_versions
                               WHERE material_id=? ORDER BY version DESC""", (row["id"],))
@@ -403,6 +411,13 @@ def exchange(db, data, channel="web"):
     if action not in ("get", "save", "restore", "delete"):
         raise ValueError("未知材料操作")
     row = _find(db, data, kind)
+    # A restored database can reuse the same numeric base on a different branch.
+    # Check the original base even on read-only reconciliation after a lost reply.
+    if "base_token" in data and row is not None:
+        expected = _number(data, "base")
+        if (not 1 <= expected <= row["current_version"] or
+                data["base_token"] != _revision_token(db, row["id"], expected)):
+            raise Conflict("材料版本已变化，请复制当前修改后重新打开。")
     if action == "get":
         result = {"material": _detail(db, row, editor)}
         if editor and row is not None and data.get("query"):
