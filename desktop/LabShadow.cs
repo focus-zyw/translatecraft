@@ -189,9 +189,8 @@ internal sealed partial class PronunciationLab
                 Timeline(0);
                 if (!record || recording is { Quiet: false })
                 {
-                    var id = Guid.NewGuid().ToString("N");
-                    if (record) recordingAttempt = id;
-                    await Complete(Target, "shadow", "complete", id);
+                    if (record) await CompleteRecording(Target);
+                    else await Complete(Target, "shadow", "complete");
                 }
             }
             finally

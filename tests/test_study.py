@@ -70,6 +70,34 @@ class StudyTests(TestCase):
         self.assertEqual(today_row["first"], 0)
         self.assertEqual(today_row["passed"], 0)
 
+    def test_shadow_failure_and_explicit_retry_over_http(self):
+        server = WorkbenchServer(self.cfg, self.engine, port=0, icon_path=self.root/"icon.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+
+        def submit(uid):
+            body = dict(self.data, mode="shadow", outcome="complete", attempt_id=uid)
+            req = Request(origin + "/api/learning/attempts", json.dumps(body).encode(),
+                          {"Content-Type": "application/json", "Origin": origin})
+            with urlopen(req, timeout=4) as response:
+                return json.load(response)
+
+        first, second = "1"*32, "2"*32
+        self.assertFalse(submit(first)["duplicate"])
+        with closing(sqlite3.connect(self.root / "practice.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER fail_shadow BEFORE INSERT ON study_attempts
+                          BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+            with self.assertRaises(HTTPError) as failure:
+                submit(second)
+            self.assertEqual(failure.exception.code, 503)
+            self.assertTrue(submit(first)["duplicate"])
+            self.assertEqual(learning.summary(self.store)["days"][-1]["attempts"], 1)
+            db.execute("DROP TRIGGER fail_shadow")
+        self.assertFalse(submit(second)["duplicate"])
+        self.assertTrue(submit(second)["duplicate"])
+        day = learning.summary(self.store)["days"][-1]
+        self.assertEqual((day["attempts"], day["shadow"]), (2, 1))
+
     def test_shadow_restore_and_isolation(self):
         self.send(mode="shadow", outcome="complete")
         self.assertEqual(self.today()["completed"], ["a"*64])

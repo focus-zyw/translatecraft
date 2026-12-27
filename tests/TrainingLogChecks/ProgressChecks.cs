@@ -18,6 +18,7 @@ internal sealed partial class PronunciationLab
         internal int Writes;
         internal TaskCompletionSource<JsonNode>? Delay;
         internal bool Offline = true;
+        internal bool Reject;
         internal HashSet<string> Grades = [];
         internal Task<JsonNode> Request(string path, object body)
         {
@@ -25,25 +26,61 @@ internal sealed partial class PronunciationLab
                 return Task.FromResult(JsonNode.Parse("""{"completed":[],"skipped":[]}""")!);
             Writes++;
             var data = JsonSerializer.SerializeToNode(body)!;
-            if (Offline && data["mode"]!.ToString() == "listening") throw new IOException();
+            if (Reject || Offline && data["mode"]!.ToString() == "listening") throw new IOException();
             Grades.Add(data["attempt_id"]!.ToString());
             if (Offline) throw new IOException("lost acknowledgement");
             return Delay?.Task ?? Task.FromResult(JsonNode.Parse("""{"saved":true}""")!);
         }
     }
 
+    internal static async Task CheckScoreWrites(string root, Action<bool, string> check)
+    {
+        var path = Path.Combine(root, "scores.json");
+        var lab = new PronunciationLab();
+        var take = Take.Parse("synthetic", lab.Lang, JsonNode.Parse("""{"PronScore":78,"Words":[]}""")!);
+        lab.training.Add(take with { Text = "prior" });
+        var prior = File.ReadAllBytes(path);
+
+        // A recorded shadow session already completed before the user requested a score.
+        lab.api.Offline = false;
+        await lab.CompleteRecording(take.Text);
+        lab.api.Offline = true;
+        Directory.CreateDirectory(path + ".tmp");
+        lab.training.Add(take);
+        Directory.Delete(path + ".tmp");
+        await lab.CompleteRecording(take.Text);
+        check(lab.training.Error != null && prior.SequenceEqual(File.ReadAllBytes(path)),
+              "failed score staging preserves prior archive and reports session-only score");
+        check(lab.api.Writes == 1 && lab.PendingGrades == 0,
+              "assessment cannot turn acknowledged shadow progress into a pending grade");
+
+        // A standalone assessment saves its score even when the ledger fails.
+        lab = new PronunciationLab();
+        lab.training.Add(take);
+        lab.api.Reject = true;
+        await lab.CompleteRecording(take.Text);
+        var saved = File.ReadAllBytes(path);
+        check(lab.PendingGrades == 1 && new TrainingLog(path).Matches(take.Text, lab.Lang).Count() == 1,
+              "failed progress leaves one durable score");
+        var id = lab.unsaved.Keys.Single();
+        check(id == lab.recordingAttempt, "standalone score keeps its original attempt identity");
+        lab.api.Reject = lab.api.Offline = false;
+        await lab.RetryGrades();
+        check(lab.api.Grades.SetEquals([id]) && lab.PendingGrades == 0 && saved.SequenceEqual(File.ReadAllBytes(path)),
+              "explicit retry only writes original grade without touching score history");
+    }
+
     internal static async Task CheckProgress(Action<bool, string> check)
     {
         var lab = new PronunciationLab();
         await lab.Complete("sample", "listening", "known");
-        lab.recordingAttempt = Guid.NewGuid().ToString("N");
-        await lab.Complete("sample", "shadow", "complete", lab.recordingAttempt);
+        await lab.CompleteRecording("sample");
         check(lab.api.Grades.Count == 1 && lab.unsaved.Count == 2, "progress write failure and lost acknowledgement");
         check(lab.message.Contains("未确认") && lab.message.Contains("退出"), "progress warns about restart");
         var reopened = new PronunciationLab();
         check(reopened.unsaved.Count == 0, "no automatic replay on restart");
         var ids = lab.unsaved.Keys.ToArray();
-        await lab.Complete("sample", "shadow", "complete", lab.recordingAttempt);
+        await lab.CompleteRecording("sample");
         lab.api.Offline = false;
         await lab.RefreshPlan();
         check(lab.api.Writes == 2 && lab.unsaved.Count == 2, "plan refresh never retries progress");

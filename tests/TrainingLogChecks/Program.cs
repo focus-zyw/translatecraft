@@ -14,6 +14,7 @@ try
 {
     PronunciationLab.CheckDaily(root.FullName, Check);
     await PronunciationLab.CheckProgress(Check);
+    await PronunciationLab.CheckScoreWrites(root.FullName, Check);
     await ListeningChecks.Run(root.FullName, Check);
     ListeningChecks.CheckFirstAttempts(root.FullName, Check);
     ListeningChecks.CheckContext(Check);

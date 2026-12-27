@@ -52,6 +52,18 @@ internal sealed partial class PronunciationLab
         foreach (var id in unsaved.Keys.ToArray())
             if (unsaved.TryGetValue(id, out var body) && !await SaveGrade(id, body)) break;
     }
+    Task CompleteRecording(string text)
+    {
+        // A shadow recording and its optional assessment share one completion.
+        // Only RetryGrades may resubmit a request with uncertain acknowledgement.
+        if (recordingAttempt != null)
+        {
+            if (unsaved.ContainsKey(recordingAttempt)) status(ProgressWarning);
+            return Task.CompletedTask;
+        }
+        recordingAttempt = Guid.NewGuid().ToString("N");
+        return Complete(text, "shadow", "complete", recordingAttempt);
+    }
     async Task Complete(string text, string mode, string outcome, string? id = null)
     {
         string lang = Lang;
