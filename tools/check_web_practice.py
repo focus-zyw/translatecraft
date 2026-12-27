@@ -49,7 +49,9 @@ def finish_side(page, target=False):
     page.evaluate("window.playing.onended()")
 
 
-def check(browser, origin):
+def check(browser, origin, store):
+    sample = TranslationResult(SOURCE, "en2zh", 1, "demo", TARGET, TARGET)
+    store.set_starred(store.record(sample), True)
     practice.exchange({"prefs": {"order": "both", "rounds": 1, "gap": 0}})
     a = open_review(browser, origin)
     a.click("#practice-start")
@@ -98,13 +100,11 @@ def check(browser, origin):
     print("Workbench resume, stale session rejection and lost acknowledgement passed")
 
 
-def run(root, executable):
+def run(root, executable, scenario=check):
     cfg = AppConfig(config_path=root/"config.json", db_path=root/"data.db", glossary_path=root/"terms.json")
     engine = TranslationEngine(cfg)
     server = web_server.WorkbenchServer(cfg, engine, port=0, icon_path=root/"test.ico")
     try:
-        sample = TranslationResult(SOURCE, "en2zh", 1, "demo", TARGET, TARGET)
-        engine.store.set_starred(engine.store.record(sample), True)
         with (patch.object(speech_config, "RATE_FILE", root/"rate"),
               patch.object(web_server, "is_launch_at_startup_enabled", return_value=False),
               patch.object(web_server, "azure_available", return_value=False),
@@ -113,7 +113,7 @@ def run(root, executable):
               sync_playwright() as pw):
             browser = pw.chromium.launch(executable_path=executable, headless=True)
             try:
-                check(browser, server.start())
+                scenario(browser, server.start(), engine.store)
             finally:
                 browser.close()
     finally:
