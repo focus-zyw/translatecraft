@@ -36,7 +36,7 @@ function fixture(phonetics) {
     },
   };
   const setup = vm.runInNewContext(source + "\nsetupPronunciation", context);
-  const api = setup({}, () => english);
+  const api = setup({}, () => english, null, context.fetch);
   return { get, handlers, api, change(text) { english = text; api.sync(); },
     async replaceHoveredText() {
       get("ipa-hover").checked = true;

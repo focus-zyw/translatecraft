@@ -530,9 +530,10 @@
     throw new Error("未确认本机工作台，未发送内容。请重启工作台后手动重试。若端口已变，请复制草稿并打开新地址。");
   }
 
-  async function verifiedPost(url, body, signal) {
+  async function verifiedPost(url, body, signal, stillCurrent) {
     await workbenchStatus(signal);
     signal?.throwIfAborted();
+    if (stillCurrent && !stillCurrent()) throw new DOMException("请求已取消", "AbortError");
     return fetch(url, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body, signal, credentials: "omit", redirect: "error",
@@ -2113,7 +2114,7 @@
   const pronunciation = setupPronunciation(speech, () => {
     const { source, translation } = currentTutorContext();
     return detectClientDirection(source) === "zh2en" ? translation : source;
-  }, finals.collect);
+  }, finals.collect, verifiedPost);
 
   function collectEnglish(kind) {
     const { source, translation } = currentTutorContext();

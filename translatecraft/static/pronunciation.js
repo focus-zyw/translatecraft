@@ -32,7 +32,7 @@ function appendVocabulary(container, info, compact = false) {
   }
 }
 
-function setupPronunciation(speech, getEnglish, collect) {
+function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
   const byId = id => document.getElementById(id);
   const card = byId("ipa-card"), result = byId("ipa-result");
   const field = byId("ipa-word"), hover = byId("ipa-hover");
@@ -60,12 +60,9 @@ function setupPronunciation(speech, getEnglish, collect) {
   let timer, dismissTimer, hoverId = 0, queryId = 0;
   try { hover.checked = localStorage.getItem("tc_ipa_hover") !== "off"; } catch {}
 
-  async function lookup(word) {
+  async function lookup(word, stillCurrent) {
     if (cache.has(word)) return cache.get(word);
-    const response = await fetch("/api/pronunciation", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ word }),
-    });
+    const response = await verifiedPost("/api/pronunciation", JSON.stringify({ word }), undefined, stillCurrent);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "音标查询失败");
     if (cache.size >= 300) cache.delete(cache.keys().next().value);
@@ -73,19 +70,17 @@ function setupPronunciation(speech, getEnglish, collect) {
     return data;
   }
 
-  function analyze(text) {
+  function analyze(text, stillCurrent) {
     if (!contexts.has(text)) {
-      const request = fetch("/api/phonetics", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      }).then(async response => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "无法生成整句音标");
-        return data.tokens;
-      }).catch(error => {
-        if (contexts.get(text) === request) contexts.delete(text);
-        throw error;
-      });
+      const request = verifiedPost("/api/phonetics", JSON.stringify({ text }), undefined, stillCurrent)
+        .then(async response => {
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || "无法生成整句音标");
+          return data.tokens;
+        }).catch(error => {
+          if (contexts.get(text) === request) contexts.delete(text);
+          throw error;
+        });
       if (contexts.size >= 30) contexts.delete(contexts.keys().next().value);
       contexts.set(text, request);
     }
@@ -484,7 +479,7 @@ function setupPronunciation(speech, getEnglish, collect) {
         return false;
       }
       try {
-        const data = await lookup(hit.word);
+        const data = await lookup(hit.word, stillCurrent);
         if (!stillCurrent()) return;
         function show(token, message) {
           if (!stillCurrent()) return;
@@ -497,7 +492,7 @@ function setupPronunciation(speech, getEnglish, collect) {
         }
         show(null, "正在分析语境…");
         try {
-          const tokens = await analyze(hit.context);
+          const tokens = await analyze(hit.context, stillCurrent);
           let cursor = 0;
           const token = tokens.find(t => {
             const match = cursor === hit.start && t.text === hit.word;
