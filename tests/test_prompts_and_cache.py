@@ -86,6 +86,11 @@ class PromptsAndCacheTests(unittest.TestCase):
             ["concurrentIdempotentLock", "concurrent_idempotent_lock", "ConcurrentIdempotentLock"],
         )
 
+    def test_naming_inside_code_is_not_a_suggestion(self):
+        for marker in ("````", "~~~~"):
+            code = f"{marker}yaml\n{marker[:3]}\n  NAMING: retry_policy | fallback\n{marker}"
+            self.assertEqual(parse_gear1_output(code + "\nNAMING: realName"), (code, ["realName"]))
+
     def test_parse_gear2_streaming_and_final(self) -> None:
         partial = "[1|Tech / PR 技术精炼]\nStabilize the foundation first"
         parsed_partial = parse_gear2_output(partial)

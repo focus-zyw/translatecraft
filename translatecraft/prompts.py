@@ -368,7 +368,18 @@ def parse_gear1_output(raw: str) -> tuple[str, list[str]]:
     naming: list[str] = []
     body_lines: list[str] = []
 
+    # Restored Markdown may contain literal protocol lines, e.g. YAML keys.
+    closing = None
     for line in lines:
+        if closing:
+            body_lines.append(line)
+            if closing.match(line):
+                closing = None
+            continue
+        fence = _MD_FENCE_OPEN_RE.match(line)
+        if fence and not (fence.group(1).startswith("`") and "`" in fence.group(2)):
+            marker = fence.group(1)
+            closing = re.compile(rf"^[ \t]{{0,3}}{re.escape(marker[0])}{{{len(marker)},}}[ \t]*$")
         match = re.match(r"^\s*NAMING\s*:\s*(.+)$", line, flags=re.IGNORECASE)
         if match:
             candidates = [part.strip().strip("`") for part in match.group(1).split("|")]

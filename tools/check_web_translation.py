@@ -137,6 +137,41 @@ def check(browser, origin, store):
         verify_saved()
     print("Forced translation, cache, interrupted streams and explicit recovery passed")
     check_refinement(a)
+    check_technical(browser.new_page(), origin, store)
+
+
+def check_technical(page, origin, store):
+    page.set_default_timeout(6000)
+    page.goto(origin)
+    code = r"""~~~yaml
+NAMING: retry_policy
+path: C:\build\new\test.yaml
+timeout: 250 ms
+~~~"""
+    source = "Keep `request_id` in `/var/tmp/result.json`.\n\n" + code
+    translated = "在 `/var/tmp/result.json` 中保留 `request_id`。\n\n"
+    expected = translated + code
+
+    def provider(*, prompt, **kwargs):
+        assert "request_id" in prompt and "/var/tmp/result.json" in prompt
+        assert "<<TC_CODE_BLOCK_0>>" in prompt and "retry_policy" not in prompt
+        return translated + "<<TC_CODE_BLOCK_0>>", {}, "fixture"
+
+    with patch.object(TranslationEngine, "_run_turn", side_effect=provider) as turns:
+        page.fill("#source-input", source)
+        for cached in (False, True):
+            page.click("#submit-btn")
+            expect(page.locator("#output-live")).to_have_attribute("aria-busy", "false")
+            if cached:
+                expect(page.locator("#latency-badge")).to_contain_text("缓存命中")
+            with page.expect_download() as download:
+                page.click("#export-md-btn")
+            actual = download.value.path().read_text(encoding="utf-8")
+            assert actual == expected, repr(actual)
+            assert turns.call_count == 1
+        rows = [r for r in store.list_records() if r["source_text"] == source]
+        assert rows and all(r["translation"] == expected for r in rows)
+    print("Technical Markdown fence, identifiers, paths, units, history and cached export passed")
 
 
 def check_refinement(page):
