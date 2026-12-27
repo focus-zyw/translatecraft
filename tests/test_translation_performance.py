@@ -281,6 +281,38 @@ class TranslationPerformanceTests(unittest.TestCase):
             self.assertEqual(self.engine.translate(text).translation, "# 新标题")
             self.assertEqual(turn.call_count, 3)
 
+    def test_code_blocks_required_in_order_in_every_translation(self):
+        source = "Example:\n~~~yaml\nkey: value\n~~~\nThen:\n```sh\necho done\n```"
+        first, second = ("<<TC_CODE_BLOCK_0>>", "<<TC_CODE_BLOCK_1>>")
+        valid = f"示例：\n`{first}`\n然后：\n{second}"
+        expected = source.replace("Example:", "示例：").replace("Then:", "然后：")
+        with patch.object(self.engine, "_run_turn") as turn:
+            for gear in (1, 2):
+                def output(body):
+                    return body if gear == 1 else f"[1|A]\n{valid}\n[2|B]\n{body}\n[3|C]\n{valid}"
+
+                for tokens in ((first,), (first, first, second), (second, first),
+                               (first, second, "<<TC_CODE_BLOCK_2>>"),
+                               (first, "inline " + second), (first, second, "extra " + first)):
+                    with self.subTest(gear=gear, tokens=tokens):
+                        turn.return_value = (output("示例：\n" + "\n".join(tokens)), {}, "fixture")
+                        before = self.engine.history()
+                        with self.assertRaisesRegex(WorkerStreamError, "代码块"):
+                            self.engine.translate(source, gear=gear)
+                        self.assertEqual(self.engine.history(), before)
+                        self.assertIsNone(self.engine.store._conn.execute(
+                            "SELECT 1 FROM translation_cache WHERE gear=?", (gear,)).fetchone())
+                turn.return_value = (output(valid), {}, "fixture")
+                result = self.engine.translate(source, gear=gear)
+                self.assertEqual(result.translation, expected)
+                if gear == 2:
+                    self.assertEqual([v["text"] for v in result.variants], [expected] * 3)
+                turn.return_value = (output("缺失"), {}, "fixture")
+                with self.assertRaises(WorkerStreamError):
+                    self.engine.translate(source, gear=gear, bypass_cache=True)
+                self.engine.cache.clear()
+                self.assertEqual(self.engine.translate(source, gear=gear).translation, expected)
+
     def test_malformed_polish_cannot_replace_valid_versions(self):
         text = "Polish this."
         with patch.object(self.engine, "_run_turn") as turn:
