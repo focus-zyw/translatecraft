@@ -95,7 +95,10 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     let awaitingResponse = false;
     try {
       const body = JSON.stringify({ ...payload, kind });
-      if (new Blob([body]).size > 512000) throw new Error("内容超过本机接口容量，请分段保存。");
+      const limit = payload.action === "save" ? 2000000 : 512000;
+      if (new Blob([body]).size > limit) {
+        throw new Error(`材料请求超过 ${limit} 字节，请缩短内容或分段保存。已保留编辑内容。`);
+      }
       awaitingResponse = true;
       const response = await fetch("/api/materials", {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller?.signal,

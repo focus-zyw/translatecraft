@@ -220,3 +220,21 @@ test("a stalled grade unlocks refresh without replaying the mutation", async () 
   assert.deepEqual(actions, ["daily", "rate", "daily"]);
   assert.equal(get("daily-reveal").hidden, false);
 });
+
+test("oversized UTF-8 save stays editable without a write or uncertain acknowledgement", async () => {
+  const app = fixture(() => ({ ok: true, json: async () => ({ material: null }) }));
+  await flush();
+  app.library.collect("sentence", "example");
+  await flush();
+  const field = app.get("final-text");
+  const draft = "稿".repeat(666667);
+  field.value = draft;
+  const reads = app.calls;
+  app.get("final-save").onclick();
+  await flush();
+  assert.equal(app.calls, reads);
+  assert.equal(field.value, draft);
+  assert.equal(app.get("final-editor").inert, false);
+  assert.equal(app.get("final-verify").hidden, true);
+  assert.match(app.get("final-status").textContent, /2000000.*分段/);
+});

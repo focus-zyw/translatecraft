@@ -161,6 +161,49 @@ class MaterialTests(unittest.TestCase):
             self.assertFalse(check.execute("SELECT * FROM material_versions WHERE material_id=7").fetchall())
             self.assertFalse(check.execute("PRAGMA foreign_key_check").fetchall())
 
+    def test_material_save_byte_limits_and_atomic_rejection(self):
+        from http.client import HTTPConnection
+        from urllib.parse import urlsplit
+
+        cfg = AppConfig(glossary_path=self.path.parent / "glossary.json", db_path=self.path)
+        engine = TranslationEngine(cfg)
+        self.addCleanup(engine.close)
+        server = WorkbenchServer(cfg, engine, port=0, icon_path=self.path.parent / "tc.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+
+        def post(data, expected, size=None):
+            body = json.dumps(data, ensure_ascii=False).encode()
+            headers = {"Origin": origin, "Content-Type": "application/json"}
+            if size and size > 2_000_000:
+                # A rejected Content-Length must not trigger a read of the body.
+                headers["Content-Length"] = str(size)
+                body = b""
+            elif size:
+                body = body.ljust(size)
+            with closing(HTTPConnection(urlsplit(origin).netloc, timeout=5)) as conn:
+                conn.request("POST", "/api/materials", body, headers)
+                response = conn.getresponse()
+                result = json.loads(response.read())
+                self.assertEqual(response.status, expected, result.get("error"))
+                return result
+
+        large = dict(NEW, generated="译" * 100000, content="改" * 100000)
+        saved = post(large, 200, 2_000_000)["material"]
+        key = dict(id=saved["id"], base=1)
+        rejected = post(dict(key, action="save", content="draft"), 413, 2_000_001)
+        self.assertIn("2000000", rejected["error"])
+        post(dict(key, action="delete"), 413, 512001)
+        post(dict(key, action="save", content="改" * 100001), 400)
+        self.assertEqual(post(dict(key, action="get"), 200, 512000)["material"], saved)
+        study = dict(action="save", kind="grammar", base=0, source_text="This is a test.",
+                     content="语" * 90000, generated="文" * 90000, notes="注" * 10000)
+        first = post(study, 200)["material"]
+        edited = post(dict(action="save", kind="grammar", id=first["id"], base=1, notes="修改"), 200)
+        versions = edited["material"]["versions"]
+        self.assertEqual([v["notes"] for v in versions], ["修改", study["notes"]])
+        self.assertTrue(all(v["generated"] == study["generated"] for v in versions))
+
     def test_api_origin_and_temp_mode(self):
         cfg = AppConfig(glossary_path=self.path.parent / "glossary.json", web_port=0)
         engine = TranslationEngine(cfg)

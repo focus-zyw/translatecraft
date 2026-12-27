@@ -34,6 +34,8 @@ from .win32_integration import (
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_JSON_BYTES = 512_000
+# Three 100k-character fields at up to six bytes each in browser JSON, plus metadata.
+MAX_MATERIAL_SAVE_BYTES = 2_000_000
 MAX_TUTOR_CHARS = 6000
 _EXT_ORIGIN_RE = re.compile(r"^(?:chrome-extension|moz-extension|extension)://[a-zA-Z0-9._-]+$")
 
@@ -426,9 +428,20 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "个人材料读写失败，请重试。"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             return
         if path == "/api/materials":
-            body = self._read_json_body()
             if not self._is_workbench_json():
                 self._send_json({"error": "仅限本机工作台"}, status=HTTPStatus.FORBIDDEN)
+                return
+            size = self._content_length()
+            if size > MAX_MATERIAL_SAVE_BYTES:
+                self.close_connection = True
+                self._send_json({"error": f"材料请求超过 {MAX_MATERIAL_SAVE_BYTES} 字节，请缩短内容或分段保存。"},
+                                status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return
+            # The operation is inside the JSON. Check it before opening a transaction.
+            body = self._read_json_body(MAX_MATERIAL_SAVE_BYTES)
+            if size > MAX_JSON_BYTES and body.get("action") != "save":
+                self._send_json({"error": f"此材料操作超过 {MAX_JSON_BYTES} 字节，请缩短请求内容。"},
+                                status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                 return
             store = self.server.engine.store
             if not store or store.db_path is None:
