@@ -179,13 +179,17 @@ def _find(db, data, kind):
                       (kind, *_identity(data, kind))).fetchone()
 
 
-def _detail(db, row):
+def _detail(db, row, editor=False):
     if row is None:
         return None
-    versions = db.execute(_VERSIONS + " WHERE v.material_id=? ORDER BY v.version DESC",
-                          (row["id"],))
+    query = _VERSIONS + " WHERE v.material_id=? ORDER BY v.version DESC"
+    versions = db.execute(query + (" LIMIT 1" if editor else ""), (row["id"],))
     origins = db.execute("SELECT channel FROM material_origins WHERE material_id=? ORDER BY channel", (row["id"],))
     result = {**dict(row), "versions": [dict(v) for v in versions], "origins": [r[0] for r in origins]}
+    if editor:
+        index = db.execute("""SELECT version, created_at, variant, restored_from FROM material_versions
+                              WHERE material_id=? ORDER BY version DESC""", (row["id"],))
+        result["version_index"] = [dict(v) for v in index]
     if row["kind"] == "word":
         result["vocabulary"] = ecdict.study_word(row["source_text"])
     return result
@@ -352,11 +356,19 @@ def exchange(db, data, channel="web"):
         raise ValueError("无效的材料类型")
     if action == "search":
         return _search(db, data, kind)
+    if action == "revision":
+        version = db.execute(_VERSIONS + """ JOIN personal_materials m ON m.id=v.material_id
+            WHERE m.kind=? AND v.material_id=? AND v.version=?""",
+            (kind, _number(data, "id"), _number(data, "version"))).fetchone()
+        if version is None:
+            raise ValueError("找不到所选版本，请重新打开材料。")
+        return {"revision": dict(version)}
+    editor = data.get("editor_view") is True
     if action not in ("get", "save", "restore", "delete"):
         raise ValueError("未知材料操作")
     row = _find(db, data, kind)
     if action == "get":
-        result = {"material": _detail(db, row)}
+        result = {"material": _detail(db, row, editor)}
         if kind == "word" and row is None and "id" not in data:
             result["vocabulary"] = ecdict.study_word(data["source_text"])
         return result
@@ -415,7 +427,7 @@ def exchange(db, data, channel="web"):
         current = db.execute(_VERSIONS + " WHERE v.material_id=? AND v.version=?", (mid, base)).fetchone()
         keys = ("content", "generated", "model", "gear", "variant", *_FIELDS)
         if tuple(current[k] for k in keys) == (content, generated, model, gear, variant, *details):
-            return {"material": _detail(db, row), "unchanged": True}
+            return {"material": _detail(db, row, editor), "unchanged": True}
     db.execute("""INSERT INTO material_versions
         (material_id,version,content,generated,model,gear,variant,restored_from,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -424,4 +436,4 @@ def exchange(db, data, channel="web"):
         db.execute("INSERT INTO material_details(material_id,version,context,notes,us,uk) VALUES(?,?,?,?,?,?)",
                    (mid, base + 1, *details))
     db.execute("UPDATE personal_materials SET current_version=?, updated_at=? WHERE id=?", (base + 1, now, mid))
-    return {"material": _detail(db, _find(db, {"id": mid}, kind))}
+    return {"material": _detail(db, _find(db, {"id": mid}, kind), editor)}

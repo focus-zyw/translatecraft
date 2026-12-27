@@ -28,6 +28,26 @@ class MaterialTests(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.send = self.store.material_request
 
+    def test_editor_index_and_selected_revision_match_full_archive(self):
+        first = self.send(dict(NEW, editor_view=True))["material"]
+        mid = first["id"]
+        for v in range(1, 5):
+            result = self.send(dict(action="save", id=mid, base=v, content=str(v), editor_view=True))
+            self.assertEqual(len(result["material"]["versions"]), 1)
+        compact = self.send(dict(action="restore", id=mid, base=5, version=1, editor_view=True))["material"]
+        full = self.send(dict(action="get", id=mid))["material"]
+        self.assertNotIn("version_index", full)
+        self.assertEqual(compact["versions"], full["versions"][:1])
+        self.assertEqual(len(compact["version_index"]), 6)
+        for label, row in zip(compact["version_index"], full["versions"]):
+            self.assertEqual(label, {k: row[k] for k in ("version", "created_at", "variant", "restored_from")})
+            request = dict(action="revision", id=mid, version=label["version"])
+            self.assertEqual(self.send(request), {"revision": row})
+        for invalid in (dict(version=7), dict(kind="word"), dict(id=mid + 1)):
+            with self.assertRaises(ValueError):
+                self.send(request | invalid)
+        self.assertEqual(self.send(dict(action="get", id=mid))["material"], full)
+
     def test_revision_history_is_independent(self):
         result = TranslationResult("重复请求", "zh2en", 2, "local", "raw", "Repeat requests")
         self.store.record(result)

@@ -24,7 +24,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   const field = el("text"), left = el("left"), right = el("right");
   const originals = new WeakMap();
   let current, candidate, initial = "", busy = false, page = 0, queryTimer, diffTimer;
-  let generation = 0;
+  let generation = 0, comparison;
   const book = name => document.getElementById("material-" + name);
   const exam = book("exam");
   for (const [code, name] of Object.entries(examNames)) exam.add(new Option(name, code));
@@ -67,6 +67,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   dialog.oncancel = event => { if (!canLeave()) event.preventDefault(); };
   el("close").onclick = () => { if (canLeave()) dialog.close(); };
   dialog.onclose = () => {
+    comparison?.abort();
     leaveDaily();
     shelf("panel").hidden = true;
     generation++;
@@ -130,6 +131,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   const sourceNames = { web: "工作台", hud: "悬浮窗", extension: "浏览器扩展" };
   const origins = channels => channels.map(key => sourceNames[key]).filter(Boolean).join(" / ");
   function search(next = 0) {
+    comparison?.abort();
     leaveDaily();
     shelf("panel").hidden = true;
     editor.hidden = el("back").hidden = true;
@@ -440,7 +442,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     el("back").textContent = "返回" + books[kind][0];
     editor.hidden = library.hidden = true;
     el("back").hidden = false;
-    request({ action: "get", ...identity }, data => {
+    request({ action: "get", ...identity, editor_view: !query }, data => {
       if (!data.material && !proposal) throw new Error("材料已被删除，请返回列表。");
       if (!isFinal() && data.material && proposal) {
         if (study() && proposal.generated && proposal.generated !== data.material.versions[0].generated) {
@@ -524,7 +526,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     left.replaceChildren(new Option("原始生成稿", "generated"));
     if (!isFinal()) left.replaceChildren();
     right.replaceChildren(new Option("当前编辑内容", "edit"));
-    for (const v of material.versions) {
+    for (const v of material.version_index || material.versions) {
       const title = "V" + v.version + " · " + date(v.created_at) + " · " + v.variant +
         (v.restored_from ? " · 恢复自 V" + v.restored_from : "");
       left.add(new Option(title, v.version));
@@ -538,15 +540,56 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   }
   const revision = select => current.versions.find(v => v.version === Number(select.value));
   const draftValues = () => ({ ...values(), generated: (candidate || current.versions[0])?.generated });
+  // Comparison reads must not cancel an export or change the draft's conflict base.
+  async function loadRevision(version) {
+    const material = current;
+    const controller = comparison = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch("/api/materials", {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+        body: JSON.stringify({ action: "revision", kind, id: material.id, version }),
+      });
+      const { revision: item } = await response.json();
+      controller.signal.throwIfAborted();
+      if (current !== material) return;
+      if (!response.ok || item?.material_id !== material.id || item.version !== version) {
+        throw new Error("历史版本不匹配");
+      }
+      material.versions.push(item);
+      compare();
+    } catch {
+      if (comparison === controller && current === material) {
+        el("diff-note").textContent = "读取失败，请重新选择版本或重新打开材料。";
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
   function compare() {
     clearTimeout(diffTimer);
+    comparison?.abort();
+    comparison = null;
     book("correction").hidden = kind !== "mistake" || !field.value;
     if (!book("correction").hidden) {
       renderMaterialDiff(document.getElementById("mistake-before"), document.getElementById("mistake-after"),
         current.source_text, field.value);
     }
-    const target = revision(right);
     if (el("versions").hidden) return;
+    if (current.version_index) {
+      // Retain only the latest revision and the two selected for comparison.
+      const selected = [Number(left.value), Number(right.value)].filter(Boolean);
+      current.versions = current.versions.filter(v => v.version === current.current_version || selected.includes(v.version));
+      const missing = selected.find(n => !current.versions.some(v => v.version === n));
+      if (missing) {
+        el("restore").hidden = true;
+        el("before").textContent = el("after").textContent = "";
+        el("diff-note").textContent = "正在读取历史版本…";
+        loadRevision(missing);
+        return;
+      }
+    }
+    const target = revision(right);
     if (isFinal()) left.options[0].textContent = target ? "V" + target.version + " 的生成稿" : "原始生成稿";
     const before = revision(left) ? describe(revision(left)) : (target || candidate || current.versions[0]).generated;
     const after = describe(target || draftValues());
@@ -564,7 +607,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   function write(action) {
     const identity = current.id ? { id: current.id } :
       { source_text: current.source_text, direction: current.direction, topic: current.topic || "" };
-    const payload = { action, ...identity, base: current.current_version };
+    const payload = { action, ...identity, base: current.current_version, editor_view: true };
     if (action === "save") {
       if (isFinal() && !field.value.trim()) return status("请输入最终译文。", true);
       if (isFinal()) Object.assign(payload, candidate, { content: field.value });
