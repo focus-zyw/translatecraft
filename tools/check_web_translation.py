@@ -171,6 +171,26 @@ timeout: 250 ms
             assert turns.call_count == 1
         rows = [r for r in store.list_records() if r["source_text"] == source]
         assert rows and all(r["translation"] == expected for r in rows)
+    # A failed forced batch must leave the manual result intact.
+    def batch():
+        return page.evaluate("""async source => {
+            const r = await fetch('/api/translate/batch', {method:'POST',
+                headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({items:[{text:source}], bypass_cache:true})});
+            return (await r.text()).trim().split('\\n').map(line => JSON.parse(line));
+        }""", source)
+
+    with patch.object(TranslationEngine, "_run_turn", return_value=("代码丢失", {}, "fixture")):
+        events = batch()
+        assert [event["type"] for event in events] == ["error"], events
+        assert "代码块" in events[0]["error"]
+    with patch.object(TranslationEngine, "_run_turn", side_effect=AssertionError("Expected manual cache hit")):
+        page.click("#submit-btn")
+        expect(page.locator("#output-live")).to_have_attribute("aria-busy", "false")
+        expect(page.locator("#latency-badge")).to_contain_text("缓存命中")
+        with page.expect_download() as download:
+            page.click("#export-md-btn")
+        assert download.value.path().read_text(encoding="utf-8") == expected
     print("Technical Markdown fence, identifiers, paths, units, history and cached export passed")
 
     glossary = {"terms": {"Cache": "缓存", "latency": "延迟"}, "do_not_translate": ["Cache"]}

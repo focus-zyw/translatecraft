@@ -327,6 +327,66 @@ class TranslationPerformanceTests(unittest.TestCase):
         self.assertEqual(result.translation, source)
         self.assertEqual(self.engine.history()[0]["translation"], source)
 
+    def test_batch_fences_shared_with_manual(self):
+        code = "~~~sh\necho hello\n~~~"
+        source = "Run this:\n" + code
+        items = [{"text": source}]
+        emitted = []
+        with patch.object(self.engine, "_run_turn") as turn:
+            turn.return_value = ("缺少代码", {}, "fixture")
+            with self.assertRaisesRegex(WorkerStreamError, "代码块"):
+                self.engine.translate_batch(items, record_history=True, on_item=emitted.append)
+            self.assertFalse(emitted)
+            self.assertFalse(self.engine.history())
+            self.assertNotIn(code, turn.call_args.kwargs["prompt"])
+
+            def provider(*, prompt, on_delta, **kwargs):
+                if "Run this:" in prompt:
+                    self.assertNotIn(code, prompt)
+                    raw = "执行：\n<<TC_CODE_BLOCK_0>>"
+                    on_delta(raw)
+                    return raw, {}, "fixture"
+                return "@@0@@ 前\n@@1@@ 后", {}, "fixture"
+
+            turn.side_effect = provider
+            previews = []
+            mixed = [{"text": "Before."}, *items, *items, {"text": "After."}]
+            results = self.engine.translate_batch(mixed, on_partial=previews.append, record_history=True)
+            good = "执行：\n" + code
+            self.assertEqual([r["translation"] for r in results], ["前", good, good, "后"])
+            self.assertEqual([p["text"] for p in previews], [good, good])
+            self.assertEqual(turn.call_count, 3)
+            turn.side_effect = None
+            before = self.engine.history()
+            with self.assertRaisesRegex(WorkerStreamError, "代码块"):
+                self.engine.translate_batch(items, bypass_cache=True, record_history=True)
+            self.assertEqual(self.engine.history(), before)
+            self.engine.cache.clear()
+            hit = self.engine.translate(source)
+            self.assertTrue(hit.cached and hit.is_markdown)
+            self.assertEqual(hit.translation, good)
+            self.assertTrue(self.engine.translate_batch(items)[0]["cached"])
+            self.assertEqual(turn.call_count, 4)
+
+    def test_damaged_fence_cache_is_a_miss(self):
+        source = "Run this:\n~~~sh\necho hello\n~~~"
+        for mode in ("batch", "manual", "refine"):
+            gear = 2 if mode == "refine" else 1
+            fp = self.engine._cache_snapshot(gear).fingerprint
+            old = TranslationResult(source, "en2zh", gear, "legacy", "bad", "bad")
+            if gear == 2:
+                old = TranslationResult(source, "en2zh", gear, "legacy", source, source,
+                                        variants=({"text": source}, {"text": "missing"}))
+            self.engine.store.put_cached(fp, old)
+            self.engine.cache.put(fp, old)
+            with patch.object(self.engine, "_run_turn", return_value=("执行：\n<<TC_CODE_BLOCK_0>>", {}, "new")) as turn:
+                if mode == "batch":
+                    result = self.engine.translate_batch([{"text": source}])[0]["translation"]
+                else:
+                    result = self.engine.translate(source, gear=gear).translation
+                self.assertEqual(result, "执行：\n~~~sh\necho hello\n~~~")
+                turn.assert_called_once()
+
     def test_code_blocks_required_in_order_in_every_translation(self):
         source = "Example:\n~~~yaml\nkey: value\n~~~\nThen:\n```sh\necho done\n```"
         first, second = ("<<TC_CODE_BLOCK_0>>", "<<TC_CODE_BLOCK_1>>")

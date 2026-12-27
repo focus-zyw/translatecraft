@@ -205,7 +205,9 @@ class TranslationStore:
                 # Older builds could cache an empty translation after unwrapping Markdown.
                 if gear == 1 and not row["translation"].strip():
                     continue
-                hits[(row["direction"], row["source_text"])] = self._cached_result(row)
+                hit = self._cached_result(row).checked_fences()
+                if hit is not None:
+                    hits[(row["direction"], row["source_text"])] = hit
         return hits
 
     @staticmethod

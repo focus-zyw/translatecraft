@@ -738,6 +738,7 @@ class TranslationEngine:
     def _translate_uncached(
         self, cleaned: str, gear: int, direction: str, glossary_snap: GlossarySnapshot,
         on_delta: DeltaCallback | None, is_cancelled: CancelCheck | None,
+        *, preferred_slot: int | None = None,
     ) -> TranslationResult:
         markdown_mode = is_markdown_text(cleaned)
         protected_text, code_blocks = protect_code_fences(cleaned) if markdown_mode else (cleaned, CodeBlocks(""))
@@ -771,6 +772,7 @@ class TranslationEngine:
             gear=gear,
             prompt=prompt,
             on_delta=delta_cb,
+            preferred_slot=preferred_slot,
             is_cancelled=is_cancelled,
         )
         duration_ms = int((time.perf_counter() - t0) * 1000)
@@ -834,6 +836,8 @@ class TranslationEngine:
             )
             self._reset_gear2_idle_timer()
 
+        if code_blocks and result.checked_fences() is None:
+            raise WorkerStreamError("译文中的代码块与原文不一致，请重试。")
         return result
 
     def translate_batch(
@@ -932,6 +936,7 @@ class TranslationEngine:
         # while streaming @@0@@, @@1@@, ... out immediately in reading order; fan out to Slot 1 only when > 1 batch!
         tasks: list[tuple[int, str, list[tuple[str, list[dict]]]]] = []
         slot_cursor = 0
+        protected_documents = set()
 
         for direction in ("en2zh", "zh2en"):
             unique_items = [
@@ -943,6 +948,12 @@ class TranslationEngine:
             cur_shard: list[tuple[str, list[dict]]] = []
             cur_chars = 0
             for txt, grp in unique_items:
+                # Keep document placeholders out of the numbered paragraph protocol.
+                if ("```" in txt or "~~~" in txt) and protect_code_fences(txt)[1]:
+                    protected_documents.add(txt)
+                    tasks.append((slot_cursor % concurrency, direction, [(txt, grp)]))
+                    slot_cursor += 1
+                    continue
                 if cur_shard and (
                     len(cur_shard) >= max_batch_items or cur_chars + len(txt) > max_batch_chars
                 ):
@@ -963,6 +974,7 @@ class TranslationEngine:
             if len(shard) == 1:
                 txt, grp = shard[0]
                 t0 = time.perf_counter()
+                fenced = txt in protected_documents
                 last_p = [0.0]
 
                 def _single_delta(partial_raw: str) -> None:
@@ -971,11 +983,18 @@ class TranslationEngine:
                     now = time.perf_counter()
                     if now - last_p[0] < 0.06:
                         return
-                    preview = partial_raw.split("NAMING:")[0].strip()
+                    preview = partial_raw.strip() if fenced else partial_raw.split("NAMING:")[0].strip()
                     if preview:
                         last_p[0] = now
                         for entry in grp:
                             on_partial({"id": entry["id"], "text": preview})
+
+                if fenced:
+                    tr = self._translate_uncached(txt, 1, direction, glossary_snap, _single_delta,
+                                                  is_cancelled, preferred_slot=slot_id)
+                    writers[(direction, txt)](tr, cache=True, history=record_history)
+                    _emit_group(grp, tr.translation, direction, tr.model, False, tr.duration_ms)
+                    return
 
                 hint = glossary_snap.format_hint_for_text(txt)
                 prompt = build_gear1_turn_prompt(txt, direction, False, hint, markdown_mode=False)

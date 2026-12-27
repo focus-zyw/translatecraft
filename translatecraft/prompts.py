@@ -69,7 +69,7 @@ def is_markdown_text(text: str) -> bool:
     return False
 
 
-def protect_code_fences(text: str) -> tuple[str, CodeBlocks]:
+def protect_code_fences(text: str, *, include_standalone: bool = False) -> tuple[str, CodeBlocks]:
     """Replace fenced code blocks with safe sentinels when prose exists outside them.
 
     Standalone code-only inputs are left unshielded so comments inside can still be
@@ -114,7 +114,7 @@ def protect_code_fences(text: str) -> tuple[str, CodeBlocks]:
     has_prose_outside = any(
         ln.strip() and not ln.startswith(blocks.prefix) for ln in out_lines
     )
-    if not has_prose_outside:
+    if not has_prose_outside and not include_standalone:
         return text, CodeBlocks("")
 
     return "\n".join(out_lines), blocks

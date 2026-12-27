@@ -6,6 +6,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 import threading
 
+from .prompts import protect_code_fences
+
 
 @dataclass(frozen=True, slots=True)
 class TranslationResult:
@@ -24,6 +26,19 @@ class TranslationResult:
     cached: bool = False
     is_markdown: bool = False
     usage: dict = field(default_factory=dict)
+
+    def checked_fences(self) -> TranslationResult | None:
+        """Treat older damaged translations as misses without evicting unrelated data."""
+        if self.gear not in (1, 2) or ("```" not in self.source_text and "~~~" not in self.source_text):
+            return self
+        _, expected = protect_code_fences(self.source_text)
+        if not expected:
+            return self
+        for text in [self.translation, *(v.get("text", "") for v in self.variants)]:
+            # Include standalone output fences even when the provider omitted all prose.
+            if protect_code_fences(text, include_standalone=True)[1] != expected:
+                return None
+        return self if self.is_markdown else replace(self, is_markdown=True)
 
 
 class TranslationCache:
@@ -58,7 +73,7 @@ class TranslationCache:
             if item is None:
                 return None
             self._entries.move_to_end(key)
-            return replace(item, cached=True, duration_ms=0)
+        return replace(item, cached=True, duration_ms=0).checked_fences()
 
     def put(self, glossary_fingerprint: str, result: TranslationResult) -> None:
         """Insert or update a translation result in the LRU cache."""
