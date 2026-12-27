@@ -67,6 +67,8 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
     });
   }
   function renderWords() {
+    // Notify dependent views after storage sync or rollback without triggering another save.
+    dialect.dispatchEvent(new Event("proof-dialect-sync"));
     wordList.replaceChildren();
     if (!words.size) wordList.textContent = "还没有词条，也可以在拼写建议中加入单词。";
     for (const [key, word] of words) {

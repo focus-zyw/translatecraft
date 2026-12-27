@@ -74,6 +74,7 @@ def check_storage_failure(browser, origin):
     a.evaluate("window.blockWrites = false")
     a.select_option("#proof-dialect", "uk")
     expect(b.locator("#proof-dialect")).to_have_value("uk")
+    expect(b.locator("#ipa-dialect")).to_have_value("uk", timeout=1000)
     assert b.evaluate("JSON.parse(localStorage.tc_proof_preferences).words") == ["LexOther"]
     a.click("#proof-add button")
     expect(a.locator("#proof-word")).to_have_value("")
@@ -85,6 +86,7 @@ def check_storage_failure(browser, origin):
     expect(a.locator("#toast")).to_contain_text("无法保存偏好")
     a.select_option("#proof-dialect", "us")
     expect(a.locator("#proof-dialect")).to_have_value("uk")
+    expect(a.locator("#ipa-dialect")).to_have_value("uk", timeout=1000)
     expect(a.locator("#toast")).to_contain_text("请稍后重试")
     expect(a.locator("#proof-words")).to_contain_text("LexOther")
     expect(a.locator("#proof-word")).to_have_value("LexFresh")

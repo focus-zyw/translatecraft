@@ -370,13 +370,17 @@ function setupPronunciation(speech, getEnglish, collect) {
     preference.value = dialect.value;
     preference.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  preference.addEventListener("change", () => {
+  function syncDialect() {
     dialect.value = preference.value;
     hide();
     if (activeTokens) renderSentence();
     if (selected?.data && !result.hidden) {
       render(result, selected.data, selected.token, selected.message, selected.contextual);
     }
+  }
+  preference.addEventListener("change", syncDialect);
+  preference.addEventListener("proof-dialect-sync", () => {
+    if (dialect.value !== preference.value) syncDialect();
   });
 
   function hide() {
