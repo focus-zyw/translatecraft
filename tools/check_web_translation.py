@@ -171,6 +171,47 @@ def check_refinement(page):
             page.click("#export-md-btn")
         assert download.value.path().read_text(encoding="utf-8") == "第一稿"
 
+    # A failed replacement must preserve the previous complete alternatives.
+    page.route(url, interrupt)
+    page.click("#regenerate-btn")
+    expect(page.locator("#error-banner")).to_be_visible()
+    expect(second).to_contain_text("第二稿", timeout=1000)
+    copy.click()
+    assert page.evaluate("window.copied") == "第二稿"
+    page.unroute(url, interrupt)
+
+    for edit in (False, True):
+        release, finished = Event(), Event()
+
+        def delayed(*, on_delta, **kwargs):
+            try:
+                on_delta(partial)
+                assert release.wait(10)
+                return complete, {}, "fixture"
+            finally:
+                finished.set()
+
+        with patch.object(TranslationEngine, "_run_turn", side_effect=delayed):
+            try:
+                page.click("#regenerate-btn")
+                expect(second).to_contain_text("未完成")
+                if edit:
+                    page.fill("#source-input", "Independent draft.")
+                else:
+                    page.click("#cancel-btn")
+                expect(page.locator("#output-live")).to_have_attribute("aria-busy", "false")
+            finally:
+                release.set()
+            assert finished.wait(5)
+            if edit:
+                expect(page.locator("#source-input")).to_have_value("Independent draft.")
+                expect(second).to_be_hidden()
+                expect(page.locator("#export-md-btn")).to_be_disabled()
+            else:
+                expect(second).to_contain_text("第二稿")
+                expect(page.locator("#export-md-btn")).to_be_enabled()
+    print("Refinement copy, primary export, interrupted replacement and source edit passed")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

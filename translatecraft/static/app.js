@@ -523,6 +523,7 @@
       state.abortController.abort();
     }
     const controller = new AbortController();
+    const previous = state.lastResult;
     state.abortController = controller;
     state.userAborted = false;
     state.lastResult = null;
@@ -579,9 +580,14 @@
       refreshHistory();
     } catch (err) {
       if (state.abortController !== controller) return;
+      // Only restore a completed result for the still-current source and mode.
+      const restore = previous && previous.source_text === text && previous.gear === state.gear &&
+        els.sourceInput.value.trim() === text &&
+        (state.direction === "auto" || previous.direction === state.direction);
+      if (restore) renderResult(previous);
       if (err.name === "AbortError") {
         if (state.userAborted) {
-          els.latencyBadge.textContent = "已中止";
+          els.latencyBadge.textContent = restore ? "已中止 · 保留上次译文" : "已中止";
           if (!state.lastResult && !state.lastStreamRaw) {
             els.gear1View.hidden = true;
             els.gear2View.hidden = true;
@@ -593,7 +599,7 @@
       } else {
         els.errorBanner.textContent = `翻译失败：${err.message}`;
         els.errorBanner.hidden = false;
-        els.latencyBadge.textContent = "异常";
+        els.latencyBadge.textContent = restore ? "异常 · 保留上次译文" : "异常";
       }
     } finally {
       if (state.abortController !== controller) return;
