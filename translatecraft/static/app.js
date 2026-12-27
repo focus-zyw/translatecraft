@@ -530,9 +530,9 @@
     throw new Error("未确认本机工作台，未发送内容。请重启工作台后手动重试。若端口已变，请复制草稿并打开新地址。");
   }
 
-  async function streamRequest(url, body, signal) {
+  async function verifiedPost(url, body, signal) {
     await workbenchStatus(signal);
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     return fetch(url, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body, signal, credentials: "omit", redirect: "error",
@@ -597,7 +597,7 @@
     }
 
     try {
-      const resp = await streamRequest("/api/translate/stream", body, controller.signal);
+      const resp = await verifiedPost("/api/translate/stream", body, controller.signal);
       const result = await readTranslationStream(resp, controller.signal, (ev) => {
         state.lastStreamRaw = ev.text;
         if (ev.gear === 1) {
@@ -1257,12 +1257,9 @@
     els.fallbackTest.textContent = "测试中…";
     els.fallbackResult.textContent = "";
     try {
-      const resp = await fetch("/api/settings/test-fallback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fallback_url, fallback_model, fallback_clear_key,
-          fallback_key: els.fallbackKey.value.trim() }),
-      });
+      const resp = await verifiedPost("/api/settings/test-fallback", JSON.stringify({
+        fallback_url, fallback_model, fallback_clear_key, fallback_key: els.fallbackKey.value.trim(),
+      }));
       const data = await resp.json();
       if (revision !== testRevision) return;
       els.fallbackResult.textContent = resp.ok && data.ok
@@ -1557,11 +1554,9 @@
       e.preventDefault();
       const payload = readSettingsFormSnapshot();
       try {
-        const resp = await fetch("/api/settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...payload, fallback_key: els.fallbackKey.value.trim() }),
-        });
+        const resp = await verifiedPost("/api/settings", JSON.stringify({
+          ...payload, fallback_key: els.fallbackKey.value.trim(),
+        }));
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           showToast(data.error || `保存失败 (HTTP ${resp.status})`, true);
@@ -1922,7 +1917,7 @@
   }
 
   async function streamTutor(url, payload, controller, onDelta) {
-    const resp = await streamRequest(url, JSON.stringify(payload), controller.signal);
+    const resp = await verifiedPost(url, JSON.stringify(payload), controller.signal);
     return readTranslationStream(resp, controller.signal, (ev) => onDelta(ev.text || ""));
   }
 
