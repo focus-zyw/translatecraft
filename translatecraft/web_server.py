@@ -213,8 +213,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/review":
             store = self.server.engine.store
-            revision, cards = store.review_snapshot() if store else (0, [])
-            self._send_json({"persistent": store is not None, "cards": cards, "revision": revision})
+            revision, cards, receipt = store.review_state() if store else (0, [], None)
+            self._send_json({"persistent": store is not None, "cards": cards, "revision": revision, "receipt": receipt})
             return
         if path == "/api/status":
             state, detail = self.server.engine.status_snapshot()
@@ -557,7 +557,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             try:
                 if "base" in body and type(body["base"]) is not int:
                     raise ValueError("无效的复习版本")
-                revision = store.save_review(body.get("cards"), body.get("base"))
+                revision = store.save_review(body.get("cards"), body.get("base"), body.get("request_id"))
             except materials.Conflict as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
                 return

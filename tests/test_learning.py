@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,33 @@ class LearningTests(unittest.TestCase):
         self.addCleanup(override.stop)
         self.store = TranslationStore(root / "history.db")
         self.addCleanup(self.store.close)
+
+    def test_review_receipt_upgrade_rollback_and_restart(self):
+        store = self.store
+        key = store.record(TranslationResult("sample", "en2zh", 1, "demo", "", "例"))
+        store.set_starred(key, True)
+        base = store.save_review([dict(id=key, grade="pending")])
+        store._conn.execute("DROP TABLE review_receipt")
+        other = TranslationStore(store.db_path)
+        self.addCleanup(other.close)
+        before = other.review_state()
+        self.assertEqual((before[0], before[1][0]["grade"], before[2]), (base, "pending", None))
+        cards = [dict(id=key, grade="known")]
+        with self.assertRaises(ValueError):
+            other.save_review(cards, base, "invalid")
+        other._conn.execute("""CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON review_receipt
+                               BEGIN SELECT RAISE(ABORT, 'receipt failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            other.save_review(cards, base, "a"*32)
+        self.assertEqual(store.review_state(), before)
+        self.assertEqual(store.learning_counts()[0], {})
+        revision = store.save_review(cards, base, "b"*32)
+        reopened = TranslationStore(store.db_path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.review_state(), (revision, [], "b"*32))
+        reopened.save_review([])
+        self.assertIsNone(store.review_state()[2])
+        self.assertEqual(list(store.learning_counts()[0].values()), [(1, 0)])
 
     def test_goal_and_training_dedup(self):
         self.assertEqual(learning.summary(None)["goal"], 10)

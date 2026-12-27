@@ -893,14 +893,30 @@
     // Serialize quick successive grades so an older write cannot overwrite a newer one.
     saveQueue = saveQueue.then(async () => {
       // Resolve the base after earlier queued writes have committed.
-      const body = JSON.stringify({ cards: grades, base: reviewRevision });
-      const resp = await fetch("/api/review", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true,
-      });
-      if (resp.status === 409) throw new Error("conflict");
-      if (!resp.ok) throw new Error();
-      reviewRevision = (await resp.json()).revision;
-      if (version === reviewVersion) reviewSave.textContent = "进度已保存到本机";
+      const requestId = crypto.randomUUID().replaceAll("-", "");
+      const body = JSON.stringify({ cards: grades, base: reviewRevision, request_id: requestId });
+      let response;
+      try {
+        response = await fetch("/api/review", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true,
+        });
+        if (response.status === 409) throw new Error("conflict");
+        if (!response.ok) throw new Error();
+        const result = await response.json();
+        if (!result.ok || !Number.isSafeInteger(result.revision)) throw new Error();
+        reviewRevision = result.revision;
+        if (version === reviewVersion) reviewSave.textContent = "进度已保存到本机";
+      } catch (error) {
+        if (response && !response.ok) throw error;
+        // Only a matching receipt can identify our commit, even for an empty round.
+        const check = await fetch("/api/review", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+        if (!check.ok) throw error;
+        const saved = await check.json();
+        if (saved.receipt !== requestId || !Number.isSafeInteger(saved.revision) ||
+            saved.revision <= reviewRevision) throw error;
+        reviewRevision = saved.revision;
+        if (version === reviewVersion) reviewSave.textContent = "已核对本机保存进度";
+      }
     }).catch(error => {
       if (version !== reviewVersion) return;
       reviewSave.textContent = error.message === "conflict"

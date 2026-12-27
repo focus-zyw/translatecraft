@@ -103,6 +103,9 @@ class TranslationStore:
                     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
                 );
                 INSERT OR IGNORE INTO review_revision VALUES(1,0);
+                CREATE TABLE IF NOT EXISTS review_receipt (
+                    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, request_id TEXT NOT NULL
+                );
                 CREATE TRIGGER IF NOT EXISTS invalidate_removed_review
                 AFTER DELETE ON review_round BEGIN
                     UPDATE review_revision SET revision=revision+1 WHERE id=1;
@@ -415,15 +418,22 @@ class TranslationStore:
         return self._conn.execute("SELECT revision FROM review_revision WHERE id=1").fetchone()[0]
 
     def review_snapshot(self) -> tuple[int, list[dict]]:
+        revision, cards, _ = self.review_state()
+        return revision, cards
+
+    def review_state(self) -> tuple[int, list[dict], str | None]:
         with self._lock, self._conn:
             self._conn.execute("BEGIN")
             revision = self._review_revision()
+            receipt = self._conn.execute(
+                "SELECT request_id FROM review_receipt WHERE id=1 AND revision=?", (revision,)
+            ).fetchone()
             rows = self._conn.execute("""
                 SELECT r.id, r.source_text, r.translation, r.direction, r.gear, q.grade
                 FROM review_round q JOIN translation_records r ON r.id = q.record_id
                 WHERE r.starred = 1 ORDER BY q.position
             """).fetchall()
-        return revision, [dict(row) for row in rows]
+        return revision, [dict(row) for row in rows], receipt[0] if receipt else None
 
     def _finish_review(self) -> None:
         self._conn.execute("""
@@ -431,7 +441,10 @@ class TranslationStore:
             WHERE NOT EXISTS (SELECT 1 FROM review_round WHERE grade != 'known')
         """)
 
-    def save_review(self, cards: list[dict], base: int | None = None) -> int:
+    def save_review(self, cards: list[dict], base: int | None = None, request_id: str | None = None) -> int:
+        if request_id is not None and (not isinstance(request_id, str) or len(request_id) != 32
+                                       or any(c not in "0123456789abcdef" for c in request_id)):
+            raise ValueError("Invalid review request ID")
         if not isinstance(cards, list) or len(cards) > 50:
             raise ValueError("Invalid review size")
         seen = set()
@@ -469,7 +482,13 @@ class TranslationStore:
                 """, (graded.count("known"), graded.count("retry")))
             self._finish_review()
             self._conn.execute("UPDATE review_revision SET revision=revision+1 WHERE id=1")
-            return self._review_revision()
+            revision = self._review_revision()
+            # A completed round has no cards left. Keep only the latest commit marker.
+            if request_id is not None:
+                self._conn.execute("INSERT OR REPLACE INTO review_receipt VALUES(1,?,?)", (revision, request_id))
+            else:
+                self._conn.execute("DELETE FROM review_receipt")
+            return revision
 
     def learning_counts(self):
         with self._lock:
