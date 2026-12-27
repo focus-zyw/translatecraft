@@ -138,6 +138,7 @@ def _today(db, lessons, lang, today):
                       ("later" if due and due > today else "due"))
             task = dict(row, task=key, status=status, due=due.isoformat() if due else day)
             task.pop("enrollment", None)
+            task.pop("revision_token", None)
             if (key, mode) in opened:
                 task.update(status="started", attempt_id=opened[key, mode])
             tasks.append(task)

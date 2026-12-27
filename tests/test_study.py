@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import hashlib
 import sqlite3
 from threading import Barrier, Event
 from datetime import date, timedelta
@@ -11,6 +12,7 @@ import json
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tools.backup_database import snapshot
 from translatecraft import learning, materials, speech_config, study
 from translatecraft.config import AppConfig
 from translatecraft.engine import TranslationEngine
@@ -274,6 +276,41 @@ class StudyTests(TestCase):
         self.assertEqual(self.today()["tasks"][0]["status"], "done")
         self.assertEqual(learning.summary(self.store)["days"][-1]["attempts"], 1)
 
+    def test_restored_branch_does_not_inherit_other_revision_attempts(self):
+        first = self.lesson_key()
+        mid = self.today()["tasks"][0]["id"]
+        self.store.material_request(dict(action="enroll", id=mid, base=1, mode="dictation"))
+        self.send(task=first, outcome="started", attempt_id="f"*32)
+        backup = self.root / "backup.db"
+        snapshot(self.store.db_path, backup)
+        edit = dict(action="save", kind="sentence", id=mid, base=1)
+        self.store.material_request(dict(edit, content="另一条分支"))
+        tasks = {t["mode"]: t["task"] for t in self.today()["tasks"]}
+        self.send(task=tasks["recall"])
+        pending = dict(task=tasks["dictation"], mode="dictation", attempt_id="d"*32)
+        self.send(**pending, outcome="started")
+
+        restored = self.root / "restored.db"
+        snapshot(backup, restored)
+        with closing(TranslationStore(restored)) as branch:
+            self.store = branch
+            resumed = self.today()["tasks"][0]
+            self.assertEqual((resumed["task"], resumed["attempt_id"]), (first, "f"*32))
+            branch.material_request(dict(edit, content="恢复后新版本"))
+        with closing(TranslationStore(restored)) as branch:
+            self.store = branch
+            fresh = self.today()["tasks"]
+            self.assertEqual([t["status"] for t in fresh], ["due", "due"])
+            self.assertTrue(all(t["current_version"] == 2 and t["task"] != tasks[t["mode"]] for t in fresh))
+            with self.assertRaises(materials.Conflict):
+                self.send(**pending)
+            self.assertTrue(self.send(task=tasks["recall"])["duplicate"])
+            self.assertEqual(learning.summary(branch)["lifetime"], 1)
+            self.send(task=next(t["task"] for t in fresh if t["mode"] == "recall"), attempt_id="a"*32)
+            self.assertEqual(learning.summary(branch)["lifetime"], 2)
+        self.store = self.engine.store
+        self.assertEqual(self.today()["tasks"][0]["attempt_id"], pending["attempt_id"])
+
     def test_revised_card_rejects_stale_writes_without_touching_current_attempt(self):
         old = self.lesson_key()
         mid = self.today()["tasks"][0]["id"]
@@ -419,6 +456,8 @@ class StudyTests(TestCase):
         mid = self.today()["tasks"][0]["id"]
         # Simulate the old two-column lesson table with a pending attempt.
         with closing(sqlite3.connect(self.store.db_path)) as db, db:
+            db.execute("DROP TRIGGER identify_study_revision")
+            db.execute("DROP TABLE study_revisions")
             db.execute("DROP TRIGGER identify_study_enrollment")
             db.execute("DROP TABLE study_enrollments")
         self.engine.close()
@@ -426,7 +465,7 @@ class StudyTests(TestCase):
         self.addCleanup(self.engine.close)
         self.store = self.engine.store
         row = self.store.material_request({"action": "lessons"})["items"][0]
-        old = materials.lesson_history_key(row)
+        old = hashlib.sha256(f"{mid}/{row['created_at']}/1/recall".encode()).hexdigest()
         self.assertEqual(self.today()["tasks"][0]["task"], old)
         self.send(task=old, outcome="started")
         fields = dict(id=mid, base=1, mode="recall")

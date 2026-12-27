@@ -89,6 +89,19 @@ CREATE TABLE IF NOT EXISTS material_versions (
     created_at INTEGER NOT NULL,
     PRIMARY KEY(material_id, version)
 );
+-- A restored database can issue the same version number for different content.
+-- Leave existing revisions untagged so their ledger keys remain valid.
+CREATE TABLE IF NOT EXISTS study_revisions (
+    material_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    token TEXT NOT NULL,
+    PRIMARY KEY(material_id,version),
+    FOREIGN KEY(material_id,version) REFERENCES material_versions(material_id,version) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS identify_study_revision AFTER INSERT ON material_versions
+BEGIN
+    INSERT INTO study_revisions VALUES (NEW.material_id,NEW.version,lower(hex(randomblob(16))));
+END;
 CREATE TABLE IF NOT EXISTS material_details (
     material_id INTEGER NOT NULL,
     version INTEGER NOT NULL,
@@ -319,13 +332,17 @@ def _library(db, data):
 
 
 _LESSONS = """SELECT m.id,m.current_version,m.kind,l.mode,m.direction,m.created_at,
-                   e.token AS enrollment
+                   e.token AS enrollment,r.token AS revision_token
             FROM study_lessons l JOIN personal_materials m ON m.id=l.material_id
+            LEFT JOIN study_revisions r ON r.material_id=m.id AND r.version=m.current_version
             LEFT JOIN study_enrollments e ON e.material_id=l.material_id AND e.mode=l.mode"""
 
 
 def lesson_history_key(row):
-    return hashlib.sha256(f"{row['id']}/{row['created_at']}/{row['current_version']}/{row['mode']}".encode()).hexdigest()
+    identity = f"{row['id']}/{row['created_at']}/{row['current_version']}/{row['mode']}"
+    if row.get("revision_token"):
+        identity += "/" + row["revision_token"]
+    return hashlib.sha256(identity.encode()).hexdigest()
 
 
 def lesson_task_key(row):
