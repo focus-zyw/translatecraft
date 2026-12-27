@@ -54,20 +54,34 @@ internal sealed class LabHistory
 
     internal LabHistory(string path)
     {
-        this.path = path;
+        this.path = Path.GetFullPath(path);
         try
         {
-            if (!File.Exists(path)) return;
-            var raw = File.ReadAllText(path);
-            using var doc = JsonDocument.Parse(raw);
+            using var input = new FileStream(this.path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(input);
+            using var doc = JsonDocument.Parse(reader.ReadToEnd());
             if (doc.RootElement.ValueKind != JsonValueKind.Array)
                 throw new JsonException("不支持的记录文件格式或更高版本。");
-            var rows = JsonSerializer.Deserialize<PairAttempt[]>(raw);
-            if (rows == null || rows.Any(r => r == null || string.IsNullOrWhiteSpace(r.Left) || string.IsNullOrWhiteSpace(r.Right)
-                || r.Answer is not (0 or 1) || r.Choice is not (0 or 1)))
-                throw new JsonException();
-            Items.AddRange(rows.Take(500));
+            foreach (var row in doc.RootElement.EnumerateArray())
+            {
+                try
+                {
+                    var r = row.Deserialize<PairAttempt>();
+                    // Absent integer fields deserialize as zero, a legitimate answer.
+                    if (r == null || string.IsNullOrWhiteSpace(r.Left) || string.IsNullOrWhiteSpace(r.Right)
+                        || !row.TryGetProperty("Answer", out _) || !row.TryGetProperty("Choice", out _)
+                        || r.Answer is not (0 or 1) || r.Choice is not (0 or 1))
+                        throw new JsonException();
+                    if (Items.Count < 500) Items.Add(r);
+                }
+                catch (JsonException)
+                {
+                    Error = "部分记录异常，仅显示有效记录。新成绩仅本次可见，请备份并修复 listening.json 后重启。";
+                }
+            }
         }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             Error = "无法读取原练习记录，已保留原文件，本次成绩仅在内存中显示。";
@@ -113,20 +127,34 @@ internal sealed class LabHistory
         return result;
     }
 
-    internal void Append(PairAttempt attempt)
+    void Prepend(PairAttempt attempt)
     {
         Items.Insert(0, attempt);
         if (Items.Count > 500) Items.RemoveRange(500, Items.Count - 500);
-        if (Error != null) return;
+    }
+
+    internal void Append(PairAttempt attempt)
+    {
+        if (Error != null) { Prepend(attempt); return; }
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(Items));
-            File.Move(path + ".tmp", path, true);
+            using var writer = LabArchive.AcquireWriter(path);
+            var latest = new LabHistory(path);
+            if (latest.Error != null)
+            {
+                Error = latest.Error;
+                Prepend(attempt);
+                return;
+            }
+            latest.Prepend(attempt);
+            LabArchive.Write(path, latest.Items);
+            Items.Clear();
+            Items.AddRange(latest.Items);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Error = "无法保存练习记录，本次成绩仅在内存中显示。";
+            Prepend(attempt);
+            Error = "无法保存练习记录，本次成绩仅在内存中显示。请检查磁盘空间、权限及其他窗口。";
         }
     }
 }

@@ -13,6 +13,7 @@ void Check(bool ok, string name)
 try
 {
     PronunciationLab.CheckDaily(root.FullName, Check);
+    await ListeningChecks.Run(root.FullName, Check);
     var path = Path.Combine(root.FullName, "training.json");
     var take = new Take(DateTimeOffset.UtcNow, "ship", "en-US", 70, 80, null, null, [new("ship", "ɪ", 60)]);
     var first = new TrainingLog(path);

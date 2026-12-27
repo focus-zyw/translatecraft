@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../desktop/TrainingLog.cs" Link="TrainingLog.cs" />
+    <Compile Include="../../desktop/LabArchive.cs" Link="LabArchive.cs" />
     <Compile Include="../../desktop/LabDaily.cs;../../desktop/LabPairQuiz.cs;../../desktop/LabCoach.cs;../../desktop/LabHistory.cs;../../desktop/ContrastBank.cs;../../desktop/PhonemeCatalog.cs" />
     <EmbeddedResource Include="../../desktop/Data/*.json" Link="Data/%(Filename)%(Extension)" />
   </ItemGroup>

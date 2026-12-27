@@ -75,17 +75,6 @@ internal sealed class TrainingLog
         .GroupBy(p => p.Sound).Select(g => g.Take(5).ToArray())
         .Select(a => new SoundGrade(a.MinBy(p => p.Score)!.Word, a[0].Sound, a.Average(p => p.Score)))
         .Where(p => p.Score < threshold).OrderBy(p => p.Score);
-    // Lock a stable sibling because replacing the log changes its file identity.
-    FileStream AcquireWriter()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        for (int attempt = 0; ; attempt++)
-        {
-            try { return new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None); }
-            catch (IOException) when (attempt < 20) { System.Threading.Thread.Sleep(10); }
-        }
-    }
-
     void Prepend(Take take)
     {
         Items.Insert(0, take);
@@ -97,7 +86,7 @@ internal sealed class TrainingLog
         if (Error != null) { Prepend(take); return; }
         try
         {
-            using var writer = AcquireWriter();
+            using var writer = LabArchive.AcquireWriter(path);
             var latest = new TrainingLog(path);
             if (latest.Error != null)
             {
@@ -106,13 +95,7 @@ internal sealed class TrainingLog
                 return;
             }
             latest.Prepend(take);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(latest.Items);
-            using (var output = new FileStream(path + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                output.Write(bytes);
-                output.Flush(true);
-            }
-            File.Move(path + ".tmp", path, true);
+            LabArchive.Write(path, latest.Items);
             Items.Clear();
             Items.AddRange(latest.Items);
         }
@@ -124,7 +107,7 @@ internal sealed class TrainingLog
     }
     public void Clear()
     {
-        using var writer = AcquireWriter();
+        using var writer = LabArchive.AcquireWriter(path);
         File.Delete(path + ".tmp"); File.Delete(path);
         Items.Clear(); Error = null;
     }
