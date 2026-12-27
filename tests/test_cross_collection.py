@@ -70,6 +70,25 @@ class CollectionTests(unittest.TestCase):
         self.assertCountEqual(item["origins"], ["web", "extension", "hud"])
         self.assertFalse(self.store.list_records())
 
+    def test_desktop_capture_preserves_existing_versions_and_adds_origin(self):
+        def desktop(**data):
+            return self.post(data, origin=self.url, path="/api/materials")
+
+        key = dict(kind="word", source_text="focus")
+        data = dict(key, action="capture", origin="hud", content="集中", us="fixture")
+        self.assertEqual(desktop(**data), {"created": True})
+        first = desktop(action="get", **key)["material"]
+        self.assertEqual(first["versions"][0]["us"], "fixture")
+        self.assertEqual(first["origins"], ["hud"])
+        duplicate = dict(data, origin="extension", content="duplicate", us="")
+        for _ in range(2):
+            self.assertEqual(desktop(**duplicate), {"created": False})
+        current = desktop(action="get", **key)["material"]
+        self.assertEqual(current, dict(first, origins=["extension", "hud"]))
+        for invalid in (dict(data, id=first["id"]), dict(data, kind="final")):
+            self.post(invalid, origin=self.url, path="/api/materials", status=400)
+        self.assertEqual(desktop(action="get", **key)["material"], current)
+
     def test_concurrent_insert(self):
         other = TranslationStore(self.config.db_path)
         self.addCleanup(other.close)

@@ -18,7 +18,7 @@ public partial class Shell
         var dir = final ? result!["direction"]!.ToString() : "en2zh";
         var payload = new
         {
-            action = "save",
+            action = final ? "save" : "capture",
             origin = hud ? "hud" : importedOrigin,
             kind,
             source_text,
@@ -30,14 +30,19 @@ public partial class Shell
             us = action == "add" ? phonetic : "",
             variant = Variants is { Count: > 0 } v ? v[variant]!["label"]!.ToString() : "即译"
         };
+        if (!final)
+        {
+            var capture = await Api.Request("/api/materials", payload);
+            Report(capture["created"]!.GetValue<bool>() ? "已收录至个人材料库" : "已收录，保留原有笔记");
+            return;
+        }
         var response = await Api.Request("/api/materials", new { action = "get", kind, source_text, direction = dir });
         var version = response["material"]?["current_version"]?.GetValue<int>() ?? 0;
-        if (version > 0 && !final) { Report("已收录，保留原有笔记"); return; }
         if (version > 0 && MessageBox.Show(this, "已有定稿，是否追加新版本？", "保存定稿", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         var body = System.Text.Json.JsonSerializer.SerializeToNode(payload)!;
         body["base"] = version;
         await Api.Request("/api/materials", body);
-        Report(final ? "已保存至个人定稿" : "已收录至个人材料库");
+        Report("已保存至个人定稿");
     }
 
     async Task Browse(string mode)
