@@ -173,6 +173,24 @@ timeout: 250 ms
         assert rows and all(r["translation"] == expected for r in rows)
     print("Technical Markdown fence, identifiers, paths, units, history and cached export passed")
 
+    glossary = {"terms": {"Cache": "缓存", "latency": "延迟"}, "do_not_translate": ["Cache"]}
+    saved = page.request.post(origin + "/api/glossary", headers={"Origin": origin}, data=glossary)
+    assert saved.ok
+    source = "Cache latency is 250 ms at 1.5 GiB/s."
+    expected = "Cache 延迟为 250 ms，速率为 1.5 GiB/s。"
+    with patch.object(TranslationEngine, "_run_turn", return_value=(expected, {}, "fixture")) as turn:
+        page.fill("#source-input", source)
+        page.click("#submit-btn")
+        expect(page.locator("#gear1-prose")).to_contain_text("1.5 GiB/s")
+        prompt = turn.call_args.kwargs["prompt"]
+        assert source in prompt and "Do not translate: Cache" in prompt
+        assert "Cache -> 缓存" not in prompt and "latency -> 延迟" in prompt
+        with page.expect_download() as download:
+            page.click("#export-md-btn")
+        assert download.value.path().read_text(encoding="utf-8") == expected
+        assert store.list_records()[0]["translation"] == expected
+    print("Protected glossary term and numeric units in prompt, export and history passed")
+
 
 def check_refinement(page):
     page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")

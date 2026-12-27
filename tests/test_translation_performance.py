@@ -281,6 +281,32 @@ class TranslationPerformanceTests(unittest.TestCase):
             self.assertEqual(self.engine.translate(text).translation, "# 新标题")
             self.assertEqual(turn.call_count, 3)
 
+    def test_protected_term_wins_in_provider_prompts(self):
+        terms = {"Cache": "缓存", "latency": "延迟"}
+        snap = self.engine.glossary.update(terms, ["CACHE"])
+        source = "Cache latency is 250 ms at 1.5 GiB/s."
+        expected = "Cache 延迟为 250 ms，速率为 1.5 GiB/s。"
+        self.assertEqual(self.engine.translate("Cache", direction_override="en2zh").translation, "Cache")
+        with patch.object(self.engine, "_run_turn") as turn:
+            for gear in (1, 2):
+                raw = expected if gear == 1 else "[1|A]\n" + expected
+                turn.return_value = (raw, {}, "fixture")
+                result = self.engine.translate(source, gear=gear)
+                prompt = turn.call_args.kwargs["prompt"]
+                self.assertIn(source, prompt)
+                self.assertIn("Do not translate: CACHE", prompt)
+                self.assertIn("latency -> 延迟", prompt)
+                self.assertNotIn("Cache -> 缓存", prompt)
+                self.assertEqual(result.translation, expected)
+            self.assertNotIn("Cache -> 缓存", snap.format_summary())
+            self.assertNotIn("Cache -> 缓存", snap.format_hint_for_text("Other text"))
+            self.assertEqual(snap.terms, terms)
+            self.engine.glossary.update(terms, [])
+            turn.return_value = ("缓存延迟为 250 ms，速率为 1.5 GiB/s。", {}, "fixture")
+            self.engine.translate(source)
+            self.assertEqual(turn.call_count, 3)
+            self.assertIn("Cache -> 缓存", turn.call_args.kwargs["prompt"])
+
     def test_literal_block_tokens_survive_stream_and_final(self):
         source = ("Literal `<<TC_CODE_BLOCK_0>>` and <<TC_CODE_BLOCK_0_0>>\n"
                   "~~~text\n<<TC_CODE_BLOCK_1>>\n~~~\n~~~text\nsecond\n~~~")

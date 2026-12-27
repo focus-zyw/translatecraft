@@ -388,6 +388,9 @@ class TranslationEngine:
             cfg.antigravity_enabled,
             (backup.url, backup.model) if backup.enabled else None,
         )
+        # Only conflicting glossaries need to retire results from the old prompts.
+        if snap.do_not_translate and len(snap.prompt_terms()) != len(snap.terms):
+            identity += ("keep-untranslated-first",)
         fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         return replace(snap, fingerprint=fingerprint)
 

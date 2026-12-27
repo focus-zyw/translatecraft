@@ -228,11 +228,17 @@ class GlossarySnapshot:
     do_not_translate: tuple[str, ...]
     fingerprint: str
 
+    def prompt_terms(self) -> dict[str, str]:
+        """Match local lookup precedence without discarding editable mappings."""
+        keep = {term.lower() for term in self.do_not_translate}
+        return {src: tgt for src, tgt in self.terms.items() if src.lower() not in keep}
+
     def format_summary(self) -> str:
         """Format full glossary instructions for session warmup or prompt injection."""
         lines: list[str] = []
-        if self.terms:
-            pairs = "; ".join(f"{src} -> {tgt}" for src, tgt in self.terms.items())
+        terms = self.prompt_terms()
+        if terms:
+            pairs = "; ".join(f"{src} -> {tgt}" for src, tgt in terms.items())
             lines.append(f"Glossary terms: {pairs}")
         if self.do_not_translate:
             lines.append(f"Keep untranslated: {', '.join(self.do_not_translate)}")
@@ -241,9 +247,10 @@ class GlossarySnapshot:
     def format_hint_for_text(self, text: str) -> str:
         """Return matching glossary terms for the input text (or concise summary if small)."""
         lowered = text.lower()
+        terms = self.prompt_terms()
         matched_terms = [
             f"{src} -> {tgt}"
-            for src, tgt in self.terms.items()
+            for src, tgt in terms.items()
             if src.lower() in lowered or tgt.lower() in lowered
         ]
         matched_keep = [term for term in self.do_not_translate if term.lower() in lowered]
@@ -251,9 +258,9 @@ class GlossarySnapshot:
         parts: list[str] = []
         if matched_terms:
             parts.append("Mandatory glossary: " + "; ".join(matched_terms))
-        elif len(self.terms) <= 20 and self.terms:
+        elif len(self.terms) <= 20 and terms:
             parts.append(
-                "Glossary: " + "; ".join(f"{src} -> {tgt}" for src, tgt in self.terms.items())
+                "Glossary: " + "; ".join(f"{src} -> {tgt}" for src, tgt in terms.items())
             )
         if matched_keep:
             parts.append("Do not translate: " + ", ".join(matched_keep))
