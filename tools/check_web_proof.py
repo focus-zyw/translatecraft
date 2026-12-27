@@ -12,6 +12,61 @@ from tools.check_web_versions import download
 from translatecraft.engine import TranslationEngine
 
 
+def check_storage_failure(browser, origin):
+    context = browser.new_context()
+    a, b = context.new_page(), context.new_page()
+    for tab in (a, b):
+        tab.goto(origin)
+        tab.click("#tab-settings")
+    a.evaluate("""() => {
+      const write = Storage.prototype.setItem;
+      window.blockWrites = true;
+      Storage.prototype.setItem = function(key, value) {
+        if (window.blockWrites && key === "tc_proof_preferences")
+          throw new DOMException("fixture", "QuotaExceededError");
+        return write.call(this, key, value);
+      };
+    }""")
+    a.fill("#proof-word", "LexDraft")
+    a.click("#proof-add button")
+    expect(a.locator("#toast")).to_contain_text("无法保存")
+    expect(a.locator("#proof-word")).to_have_value("LexDraft", timeout=1000)
+    assert a.evaluate("localStorage.getItem('tc_proof_preferences')") is None
+    b.fill("#proof-word", "LexOther")
+    b.click("#proof-add button")
+    expect(a.locator("#proof-words")).to_contain_text("LexOther")
+    expect(a.locator("#proof-word")).to_have_value("LexDraft")
+    a.evaluate("window.blockWrites = false")
+    a.select_option("#proof-dialect", "uk")
+    expect(b.locator("#proof-dialect")).to_have_value("uk")
+    assert b.evaluate("JSON.parse(localStorage.tc_proof_preferences).words") == ["LexOther"]
+    a.click("#proof-add button")
+    expect(a.locator("#proof-word")).to_have_value("")
+    expect(b.locator("#proof-words")).to_contain_text("LexDraft")
+    a.reload()
+    assert a.evaluate("JSON.parse(localStorage.tc_proof_preferences)") == {
+        "dialect": "uk", "words": ["LexOther", "LexDraft"]}
+    # An unreadable dictionary must not be replaced with a new tab's empty snapshot.
+    c = context.new_page()
+    c.add_init_script("""
+        const read = Storage.prototype.getItem;
+        Storage.prototype.getItem = function(key) {
+          if (key === "tc_proof_preferences") throw new DOMException("fixture", "SecurityError");
+          return read.call(this, key);
+        };
+    """)
+    c.goto(origin)
+    c.click("#tab-settings")
+    c.fill("#proof-word", "LexBlocked")
+    c.click("#proof-add button")
+    expect(c.locator("#toast")).to_contain_text("无法保存")
+    expect(c.locator("#proof-word")).to_have_value("LexBlocked")
+    assert a.evaluate("JSON.parse(localStorage.tc_proof_preferences)") == {
+        "dialect": "uk", "words": ["LexOther", "LexDraft"]}
+    context.close()
+    print("Failed dictionary write, draft retention and explicit retry passed")
+
+
 def check_dictionary(browser, origin):
     context = browser.new_context()
     # Hold notifications only. Both tabs still read and write the same real localStorage.
@@ -133,6 +188,7 @@ def check_delayed(browser, origin):
 
 
 def check(browser, origin, store):
+    check_storage_failure(browser, origin)
     check_dictionary(browser, origin)
     page = browser.new_page()
     page.set_default_timeout(8000)

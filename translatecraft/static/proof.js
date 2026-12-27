@@ -27,23 +27,34 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
     enabled.checked = localStorage.getItem("tc_proof") !== "off";
     loadPreferences(localStorage.getItem("tc_proof_preferences"));
   } catch { /* Allow checking without persistent browser storage. */ }
-  function savePreferences(change) {
+  function savePreferences(change, draft) {
     // A storage event may still be queued when another tab starts editing.
     function commit() {
+      let readable = false;
       try {
         const latest = localStorage.getItem("tc_proof_preferences");
         if (latest !== lastPreferences) loadPreferences(latest);
+        readable = true;
       } catch { /* Continue with the current session when storage is unavailable. */ }
       if (change() === false) {
         renderWords();
         return;
       }
       try {
+        // Never replace a dictionary we couldn't read with a stale snapshot.
+        if (!readable) throw new Error("Preferences unavailable");
         const value = JSON.stringify({ dialect: dialect.value, words: Array.from(words.values()) });
         localStorage.setItem("tc_proof_preferences", value);
         lastPreferences = value;
+        if (draft && wordInput.value.trim() === draft) wordInput.value = "";
       } catch {
-        showToast("无法保存偏好，本次修改仅在当前页面有效");
+        if (draft) {
+          // Do not silently persist a failed submission on the next unrelated edit.
+          words.delete(draft.toLowerCase());
+          showToast("无法保存单词，请稍后重试");
+        } else {
+          showToast("无法保存偏好，本次修改仅在当前页面有效");
+        }
       }
       renderWords();
       refresh();
@@ -78,8 +89,7 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
         return false;
       }
       words.set(key, word);
-      if (submitted && wordInput.value.trim() === word) wordInput.value = "";
-    });
+    }, submitted ? word : null);
   }
   dialect.onchange = () => {
     const selected = dialect.value;
