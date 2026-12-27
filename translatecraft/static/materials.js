@@ -442,7 +442,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     el("back").textContent = "返回" + books[kind][0];
     editor.hidden = library.hidden = true;
     el("back").hidden = false;
-    request({ action: "get", ...identity, editor_view: !query }, data => {
+    request({ action: "get", ...identity, editor_view: true, query }, data => {
       if (!data.material && !proposal) throw new Error("材料已被删除，请返回列表。");
       if (!isFinal() && data.material && proposal) {
         if (study() && proposal.generated && proposal.generated !== data.material.versions[0].generated) {
@@ -472,6 +472,11 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
       if (query) {
         const matches = text => text.toLowerCase().includes(query.toLowerCase());
         if (matches(current.source_text) || matches(current.topic || "") || matches(describe(draftValues()))) return;
+        // Keep the current edit base. The extra match belongs to this same snapshot.
+        if (data.match && data.match.material_id === current.id &&
+            current.version_index?.some(v => v.version === data.match.version)) {
+          current.versions.push(data.match);
+        }
         const match = current.versions.find(v => matches(describe(v)) || matches(v.generated));
         if (match) {
           const generated = isFinal() && !matches(match.content);

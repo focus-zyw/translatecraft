@@ -43,6 +43,22 @@ def check(browser, origin, store):
     expect(page.locator("#final-title")).to_contain_text("V32")
     opened = report("Open", response, start)
     assert page.input_value("#final-text") == expected["versions"][0]["content"]
+    for _ in range(3):
+        page.click("#final-back")
+        with page.expect_response(lambda r: r.url.endswith("/api/materials") and
+                                  r.request.post_data_json.get("query") == "v17"):
+            page.fill("#final-query", "v17")
+        expect(page.locator("#final-list button")).to_be_visible()
+        start = monotonic()
+        with page.expect_response("**/api/materials") as response:
+            page.click("#final-list button")
+        expect(page.locator("#final-right")).to_have_value("17")
+        expect(page.locator("#final-restore")).to_be_visible()
+        matched = report("Search open", response, start)
+        assert matched <= 2 * opened
+        assert page.text_content("#final-after") == expected["versions"][-17]["content"]
+        assert page.text_content("#final-before") == expected["versions"][0]["content"]
+        assert page.input_value("#final-text") == expected["versions"][0]["content"]
     page.fill("#final-text", "Unsaved draft")
     start = monotonic()
     with page.expect_response("**/api/materials") as response, page.expect_download() as event:

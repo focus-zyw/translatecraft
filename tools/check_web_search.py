@@ -73,7 +73,19 @@ def check(browser, origin, store):
     expect(a.locator("#final-status")).to_contain_text("材料已被更新")
     expect(a.locator("#final-text")).to_have_value("Local draft")
     assert api("library", kind="final", id=ids[0])["items"][0]["content"] == "Newer revision"
-    print("Filtered pages, query reset, historical match and conflicting draft passed")
+    # A generated-only hit must show the old generated text against its own final.
+    api("save", id=ids[0], base=3, generated="Only in draft", content="Fourth", gear=1, variant="A")
+    api("save", id=ids[0], base=4, generated="Fresh", content="Fifth", gear=1, variant="A")
+    b.click("#final-back")
+    b.fill("#final-query", "only in draft")
+    expect(b.locator("#final-list button")).to_have_count(1)
+    b.click("#final-list button")
+    expect(b.locator("#final-left")).to_have_value("generated")
+    expect(b.locator("#final-right")).to_have_value("4")
+    expect(b.locator("#final-before")).to_have_text("Only in draft")
+    expect(b.locator("#final-after")).to_have_text("Fourth")
+    expect(b.locator("#final-text")).to_have_value("Fifth")
+    print("Filtered pages, query reset, historical content and generated matches, conflicting draft passed")
 
 
 if __name__ == "__main__":

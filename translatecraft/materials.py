@@ -195,6 +195,22 @@ def _detail(db, row, editor=False):
     return result
 
 
+def _editor_match(db, material, query):
+    """Return at most one extra revision, newest first, in the editor's read transaction."""
+    needle = query.lower()
+    if not needle or needle in material["source_text"].lower() or needle in material["topic"].lower():
+        return None
+
+    def matches(row):
+        return any(needle in (row[key] or "").lower() for key in ("content", "generated", *_FIELDS))
+
+    if matches(material["versions"][0]):
+        return None
+    rows = db.execute(_VERSIONS + " WHERE v.material_id=? AND v.version<? ORDER BY v.version DESC",
+                      (material["id"], material["current_version"]))
+    return next((dict(row) for row in rows if matches(row)), None)
+
+
 def _search(db, data, kind):
     q = _text(data, "query", 500, optional=True).strip()
     exam = data.get("exam", "")
@@ -369,6 +385,8 @@ def exchange(db, data, channel="web"):
     row = _find(db, data, kind)
     if action == "get":
         result = {"material": _detail(db, row, editor)}
+        if editor and row is not None and data.get("query"):
+            result["match"] = _editor_match(db, result["material"], _text(data, "query", 500, optional=True).strip())
         if kind == "word" and row is None and "id" not in data:
             result["vocabulary"] = ecdict.study_word(data["source_text"])
         return result

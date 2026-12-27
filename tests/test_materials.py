@@ -48,6 +48,25 @@ class MaterialTests(unittest.TestCase):
                 self.send(request | invalid)
         self.assertEqual(self.send(dict(action="get", id=mid))["material"], full)
 
+    def test_editor_search_returns_only_newest_owned_match(self):
+        mid = self.send(NEW)["material"]["id"]
+        self.send(dict(NEW, source_text="Other", content="old needle"))
+        for base, content in enumerate(("old needle", "newer NEEDLE", "latest"), 1):
+            self.send(dict(action="save", id=mid, base=base, content=content))
+        get = dict(action="get", editor_view=True, id=mid)
+        result = self.send(dict(get, query=" Needle "))
+        self.assertEqual([r["version"] for r in result["material"]["versions"]], [4])
+        self.assertEqual(result["match"], self.send(dict(action="revision", id=mid, version=3))["revision"])
+        for query in ("latest", NEW["source_text"], NEW["generated"], "absent"):
+            self.assertIsNone(self.send(dict(get, query=query))["match"])
+        word = self.send(dict(action="save", kind="sentence", source_text="A sentence.", base=0,
+                              notes="Écho 例子", context="Before"))["material"]
+        key = dict(kind="sentence", id=word["id"])
+        self.send(dict(key, action="save", base=1, notes="", context="After"))
+        for query in ("écho 例子", "before"):
+            self.assertEqual(self.send(dict(key, action="get", editor_view=True, query=query))["match"],
+                             word["versions"][0])
+
     def test_revision_history_is_independent(self):
         result = TranslationResult("重复请求", "zh2en", 2, "local", "raw", "Repeat requests")
         self.store.record(result)
