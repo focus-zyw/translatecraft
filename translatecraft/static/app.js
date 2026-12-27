@@ -827,7 +827,7 @@
   let persistent = false;
   let saveQueue = Promise.resolve();
   let reviewVersion = 0, reviewRevision;
-  let reviewNeedsReload = false;
+  let reviewSaveFailure = null;
   const listenOnly = document.getElementById("listen-only");
   const cardSource = document.getElementById("review-source");
   const speech = createSpeechPlayer(translated => {
@@ -862,12 +862,12 @@
     const version = ++reviewVersion;
     await saveQueue;
     try {
-      const resp = await fetch("/api/review", { cache: "no-store" });
+      const resp = await fetch("/api/review", { cache: "no-store", signal: AbortSignal.timeout(10000) });
       if (!resp.ok) throw new Error();
       const data = await resp.json();
       if (version !== reviewVersion) return;
       persistent = data.persistent;
-      reviewNeedsReload = false;
+      reviewSaveFailure = null;
       reviewRevision = data.revision;
       updateResume(data.cards);
       return true;
@@ -892,13 +892,15 @@
     reviewSave.textContent = "正在保存…";
     // Serialize quick successive grades so an older write cannot overwrite a newer one.
     saveQueue = saveQueue.then(async () => {
-      // Resolve the base after earlier queued writes have committed.
+      // Each snapshot includes earlier grades. Never replay a failed one through a later snapshot.
+      if (reviewSaveFailure) throw reviewSaveFailure;
       const requestId = crypto.randomUUID().replaceAll("-", "");
       const body = JSON.stringify({ cards: grades, base: reviewRevision, request_id: requestId });
       let response;
       try {
         response = await fetch("/api/review", {
           method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true,
+          signal: AbortSignal.timeout(10000),
         });
         if (response.status === 409) throw new Error("conflict");
         if (!response.ok) throw new Error();
@@ -918,12 +920,13 @@
         if (version === reviewVersion) reviewSave.textContent = "已核对本机保存进度";
       }
     }).catch(error => {
+      reviewSaveFailure = error;
       if (version !== reviewVersion) return;
+      reviewAction.disabled = reviewAgain.disabled = true;
       reviewSave.textContent = error.message === "conflict"
-        ? "其他窗口已更新收藏或进度，请关闭后重新打开复习。" : "保存失败，刷新后可能丢失进度";
+        ? "其他窗口已更新收藏或进度，请关闭后重新打开复习。" : "进度未确认，已暂停保存。请关闭后重新打开复习。";
       // Keep the current round's base frozen while it is visible. The optimistic
       // Resume button must reflect the persisted round once this dialog closes.
-      reviewNeedsReload = true;
       if (!review.open) {
         showToast(reviewSave.textContent);
         reloadReviewState();
@@ -937,6 +940,7 @@
   }
 
   function showCard() {
+    reviewAction.disabled = reviewAgain.disabled = Boolean(reviewSaveFailure);
     const item = round[cardIndex];
     reviewProgress.max = round.length;
     reviewProgress.value = cardIndex;
@@ -988,7 +992,7 @@
   document.getElementById("review-close").addEventListener("click", () => review.close());
   review.addEventListener("close", () => {
     speech.move(false);
-    if (reviewNeedsReload) reloadReviewState();
+    if (reviewSaveFailure) reloadReviewState();
     round = [];
     retry = [];
     reviewAnswer.textContent = "";

@@ -37,7 +37,68 @@ def check(browser, origin, store):
     assert store.load_review() == []
     a.unroute("**/api/review", drop)
     a.click("#review-close")
-    print("Lost intermediate and final replies verified without replay")
+    a.click("#review-start")
+    expect(a.locator("#review-save")).to_contain_text("已保存")
+    before = store.review_state()
+    held = []
+    methods.clear()
+
+    def hold_first(route):
+        methods.append(route.request.method)
+        if len(methods) == 1:
+            held.append(route)
+        else:
+            route.continue_()
+
+    a.route("**/api/review", hold_first)
+    a.click("#review-action")
+    with a.expect_request("**/api/review"):
+        a.click("#review-action")
+    # Grade the next card before the first write has a response.
+    a.click("#review-action")
+    a.click("#review-action")
+    held.pop().abort("failed")
+    expect(a.locator("#review-save")).to_contain_text("未确认")
+    assert methods == ["POST", "GET"], methods
+    assert store.review_state() == before
+    assert list(store.learning_counts()[0].values()) == [(2, 0)]
+    a.unroute("**/api/review", hold_first)
+    a.click("#review-close")
+    expect(a.locator("#review-resume")).to_have_text("继续复习 · 剩 2 条")
+
+    # Withhold the reply after commit. A separate client replaces that round
+    # before the timeout, so the old client must not adopt its revision.
+    a.click("#review-resume")
+    a.click("#review-action")
+    methods.clear()
+    a.route("**/api/review", hold_first)
+    with a.expect_request("**/api/review"):
+        a.click("#review-action")
+    stalled = held.pop()
+    response = stalled.fetch()
+    assert response.status == 200
+    b = history(browser, origin, 2)
+    b.once("dialog", lambda dialog: dialog.accept())
+    b.click("#review-start")
+    expect(b.locator("#review-save")).to_contain_text("已保存")
+    b.click("#review-action")
+    b.click("#review-again")
+    expect(b.locator("#review-save")).to_contain_text("已保存")
+    replacement = store.review_state()
+    assert [card["grade"] for card in replacement[1]] == ["retry", "pending"]
+    expect(a.locator("#review-save")).to_contain_text("未确认", timeout=15000)
+    expect(a.locator("#review-action")).to_be_disabled()
+    assert methods == ["POST", "GET"], methods
+    stalled.fulfill(response=response)
+    a.unroute("**/api/review", hold_first)
+    a.click("#review-close")
+    expect(a.locator("#review-resume")).to_have_text("继续复习 · 剩 1 条")
+    a.click("#review-resume")
+    expect(a.locator("#review-action")).to_be_enabled()
+    expect(a.locator("#review-source")).to_have_text(replacement[1][1]["source_text"])
+    assert store.review_state() == replacement
+    assert list(store.learning_counts()[0].values()) == [(3, 1)]
+    print("Dropped, stalled and superseded favorite saves verified without replay")
 
 
 if __name__ == "__main__":

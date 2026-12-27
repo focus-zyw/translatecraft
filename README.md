@@ -234,6 +234,8 @@ python -m tools.check_practice_clients --client extension --mock-runtime --chrom
 
 ### 工作台跨窗口收藏与清理验收
 
+`python -m tools.check_review_recovery --chromium /usr/bin/chromium` 验证收藏评分在提交前断连、提交后丢失响应和跨窗口替换时的恢复。保存结果不明时只读取本机回执，不自动补交评分。若仍无法确认，请关闭复习窗口后重新打开。
+
 `python -m tools.check_web_history --chromium /usr/bin/chromium` 使用临时互译记录，验证清空确认超时、保留收藏和个人材料、跨窗口评分冲突与复习进度恢复。
 
 ### 工作台跨窗口版本验收
