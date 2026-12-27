@@ -11,15 +11,19 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
   const histories = new WeakMap();
   // A sibling edit redraws every panel, but an unchanged alternative is still the same check.
   let dismissed = new WeakMap();
-  try {
-    enabled.checked = localStorage.getItem("tc_proof") !== "off";
-    const prefs = JSON.parse(localStorage.getItem("tc_proof_preferences") || "{}");
+  function loadPreferences(value) {
+    const prefs = JSON.parse(value || "{}") || {};
+    words.clear();
     dialect.value = prefs.dialect === "uk" ? "uk" : "us";
     if (Array.isArray(prefs.words)) {
       for (const word of prefs.words) {
         if (typeof word === "string" && validWord.test(word)) words.set(word.toLowerCase(), word);
       }
     }
+  }
+  try {
+    enabled.checked = localStorage.getItem("tc_proof") !== "off";
+    loadPreferences(localStorage.getItem("tc_proof_preferences"));
   } catch { /* Allow checking without persistent browser storage. */ }
   function savePreferences() {
     try {
@@ -62,12 +66,29 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
     try {
       localStorage.setItem("tc_proof", enabled.checked ? "on" : "off");
     } catch { /* This session only. */ }
+    applyEnabled();
+  };
+  function applyEnabled() {
     if (!enabled.checked) {
       worker?.terminate();
       worker = null;
     }
     refresh();
-  };
+  }
+  window.addEventListener("storage", event => {
+    if (event.storageArea !== localStorage) return;
+    if (event.key === "tc_proof_preferences" || event.key === null) {
+      try {
+        loadPreferences(localStorage.getItem("tc_proof_preferences"));
+      } catch { return; }
+      renderWords();
+      if (event.key !== null) return refresh();
+    }
+    if (event.key === "tc_proof" || event.key === null) {
+      enabled.checked = localStorage.getItem("tc_proof") !== "off";
+      applyEnabled();
+    }
+  });
   const pending = new Map();
   const labels = {
     Spelling: "拼写", Agreement: "主谓一致", Repetition: "重复用词", Grammar: "语法",
