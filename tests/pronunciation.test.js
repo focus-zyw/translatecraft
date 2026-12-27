@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const source = fs.readFileSync(require.resolve("../translatecraft/static/pronunciation.js"), "utf8");
 const flush = () => new Promise(setImmediate);
 
-function fixture() {
+function fixture(phonetics) {
   const elements = {}, handlers = {};
   const element = () => ({
     hidden: true, insertBefore() {}, style: {}, dataset: {}, children: [], classList: { add() {} },
@@ -30,6 +30,7 @@ function fixture() {
     clearTimeout() {}, setTimeout(fn) { timer = fn; },
     createIpaDictionary: () => ({ has: () => false, resolve: () => ({ source: "fixture" }) }),
     async fetch(url) {
+      if (url === "/api/phonetics" && phonetics) return phonetics(english);
       if (url === "/api/phonetics") return { ok: true, json: async () => ({ tokens: [{ text: english }] }) };
       return new Promise((resolve, reject) => { finishLookup = resolve; rejectLookup = reject; });
     },
@@ -73,4 +74,37 @@ test("hover does not reopen on a connected region whose text was replaced", asyn
   const app = fixture();
   await app.replaceHoveredText();
   assert.equal(app.get("ipa-card").hidden, true);
+});
+
+test("evicted phonetics requests cannot replace a reopened sentence or evict its fresh cache", async () => {
+  for (const fail of [true, false]) {
+    let finish, calls = 0;
+    const response = text => ({ ok: true, json: async () => ({ tokens: [{ text }] }) });
+    const app = fixture(text => {
+      if (text === "first" && ++calls === 1) {
+        return new Promise((resolve, reject) => {
+          finish = () => fail ? reject(new Error("stale")) : resolve(response("obsolete"));
+        });
+      }
+      return response(text);
+    });
+    const toggle = app.get("ipa-sentence-btn");
+    const sentence = app.get("ipa-sentence");
+    const pending = toggle.onclick();
+    // Other contexts (including hover lookups) can evict the initial in-flight request.
+    for (let i = 0; i < 30; i++) {
+      app.change("context " + i);
+      await toggle.onclick();
+    }
+    app.change("first");
+    await toggle.onclick();
+    const current = sentence.children[1];
+    finish();
+    await pending;
+    assert.notEqual(sentence.textContent, "stale");
+    assert.equal(sentence.children[1], current);
+    await toggle.onclick();
+    await toggle.onclick();
+    assert.equal(calls, 2);
+  }
 });

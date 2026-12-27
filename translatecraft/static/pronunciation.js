@@ -44,7 +44,7 @@ function setupPronunciation(speech, getEnglish, collect) {
   const order = () => dialect.value === "uk" ? ["uk", "us"] : ["us", "uk"];
   const normalize = text => text.trim().replace(/\s+/g, " ");
   const contexts = new Map();
-  let activeText = "", activeTokens = null, selected = null;
+  let activeText = "", activeTokens = null, selected = null, sentenceId = 0;
   const dictionary = createIpaDictionary(() => {
     hide();
     if (activeTokens) renderSentence();
@@ -82,7 +82,10 @@ function setupPronunciation(speech, getEnglish, collect) {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "无法生成整句音标");
         return data.tokens;
-      }).catch(error => { contexts.delete(text); throw error; });
+      }).catch(error => {
+        if (contexts.get(text) === request) contexts.delete(text);
+        throw error;
+      });
       if (contexts.size >= 30) contexts.delete(contexts.keys().next().value);
       contexts.set(text, request);
     }
@@ -340,6 +343,7 @@ function setupPronunciation(speech, getEnglish, collect) {
   }
 
   function closeSentence() {
+    sentenceId++;
     activeText = "";
     activeTokens = null;
     sentence.hidden = true;
@@ -348,6 +352,7 @@ function setupPronunciation(speech, getEnglish, collect) {
   }
   toggle.onclick = async () => {
     if (!sentence.hidden) return closeSentence();
+    const id = ++sentenceId;
     const text = normalize(getEnglish());
     toggle.setAttribute("aria-expanded", "true");
     sentence.hidden = false;
@@ -359,11 +364,11 @@ function setupPronunciation(speech, getEnglish, collect) {
     sentence.textContent = "正在本地分析语境，首次加载可能需要几秒…";
     try {
       const tokens = await analyze(text);
-      if (activeText !== text) return;
+      if (id !== sentenceId) return;
       activeTokens = tokens;
       renderSentence();
     } catch (error) {
-      if (activeText === text) sentence.textContent = error.message;
+      if (id === sentenceId) sentence.textContent = error.message;
     }
   };
   dialect.onchange = () => {
