@@ -110,17 +110,20 @@ def initialize(db):
     """Upgrade the former sentence-only unique constraint without renumbering revisions."""
     db.create_function("word_matches", 2, lambda text, tag: int(tag in ecdict.profile(text).get("tags", [])))
     db.create_function("word_lemma", 1, lambda text: ecdict.profile(text).get("lemma", ""))
-    db.executescript(SCHEMA)
-    db.execute("""INSERT OR IGNORE INTO material_origins(material_id,channel)
-                  SELECT id,'web' FROM personal_materials m WHERE NOT EXISTS
-                  (SELECT 1 FROM material_origins WHERE material_id=m.id)""")
+    # executescript commits pending work before running its first statement.
+    # Start the transaction inside it so DDL and origin backfill roll back together.
     db.commit()
-    if any(r[1] == "topic" for r in db.execute("PRAGMA table_info(personal_materials)")):
-        return
-    db.execute("PRAGMA foreign_keys=OFF")
+    columns = {r[1] for r in db.execute("PRAGMA table_info(personal_materials)")}
+    rebuild = bool(columns) and "topic" not in columns
+    if rebuild:
+        db.execute("PRAGMA foreign_keys=OFF")
     try:
         with db:
-            db.execute("BEGIN IMMEDIATE")
+            db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+            db.execute("""INSERT OR IGNORE INTO material_origins(material_id,channel)
+                          SELECT id,'web' FROM personal_materials m WHERE NOT EXISTS
+                          (SELECT 1 FROM material_origins WHERE material_id=m.id)""")
+            # A concurrent opener may have completed the rebuild while we waited.
             if any(r[1] == "topic" for r in db.execute("PRAGMA table_info(personal_materials)")):
                 return
             db.execute(_MATERIALS.replace("personal_materials", "materials_upgrade"))
