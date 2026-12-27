@@ -16,9 +16,9 @@ internal static class LabArchive
         }
     }
 
-    internal static void Write<T>(string path, List<T> rows)
+    internal static void Write<T>(string path, T data, JsonSerializerOptions? options = null)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(rows);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(data, options);
         using (var output = new FileStream(path + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
         {
             output.Write(bytes);

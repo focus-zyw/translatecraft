@@ -104,7 +104,7 @@ internal sealed class LabCoach
 
     internal LabCoach(string path, CoachConfig? initial = null)
     {
-        configPath = path;
+        configPath = string.IsNullOrEmpty(path) ? path : Path.GetFullPath(path);
         if (initial != null)
         {
             Config = initial.Normalized();
@@ -113,56 +113,67 @@ internal sealed class LabCoach
         Config = new CoachConfig().Normalized();
         try
         {
-            if (!File.Exists(path)) return;
+            if (string.IsNullOrEmpty(path)) return;
             var loaded = JsonSerializer.Deserialize<CoachConfig>(File.ReadAllText(path));
             if (loaded == null) throw new JsonException();
             Config = loaded.Normalized();
         }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            Error = "推荐配置无法读取，已保留原文件并使用默认规则。";
+            Error = "推荐配置无法读取，已保留原文件。更改仅本次生效，请检查 lab-coach.json 后重启。";
         }
     }
 
-    internal void UpdateConfig(CoachConfig updated)
+    internal void UpdateConfig(CoachConfig updated, CoachConfig? original = null)
     {
-        Config = updated.Normalized();
-        Save();
-    }
-
-    internal void Defer(string recommendationKey, DateTimeOffset now, int hours = 24)
-    {
-        var map = new Dictionary<string, DateTimeOffset>(Config.DeferredUntil ?? [], StringComparer.Ordinal)
+        // The dialog submits all six fields. Only apply edits relative to what it displayed.
+        var old = original ?? Config;
+        Save(current => current with
         {
-            [recommendationKey] = now.AddHours(hours)
-        };
-        Config = Config with { DeferredUntil = map };
-        Save();
+            WindowDays = updated.WindowDays == old.WindowDays ? current.WindowDays : updated.WindowDays,
+            MinListeningItems = updated.MinListeningItems == old.MinListeningItems ? current.MinListeningItems : updated.MinListeningItems,
+            MinListeningErrors = updated.MinListeningErrors == old.MinListeningErrors ? current.MinListeningErrors : updated.MinListeningErrors,
+            MinSpeakingTakes = updated.MinSpeakingTakes == old.MinSpeakingTakes ? current.MinSpeakingTakes : updated.MinSpeakingTakes,
+            MinSpeakingWords = updated.MinSpeakingWords == old.MinSpeakingWords ? current.MinSpeakingWords : updated.MinSpeakingWords,
+            LowScoreThreshold = updated.LowScoreThreshold == old.LowScoreThreshold ? current.LowScoreThreshold : updated.LowScoreThreshold
+        });
     }
 
-    internal void ClearDeferred()
-    {
-        Config = Config with { DeferredUntil = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) };
-        Save();
-    }
+    internal void Defer(string recommendationKey, DateTimeOffset now, int hours = 24) =>
+        Save(current => current with
+        {
+            DeferredUntil = new Dictionary<string, DateTimeOffset>(current.DeferredUntil ?? [], StringComparer.Ordinal)
+            {
+                [recommendationKey] = now.AddHours(hours)
+            }
+        });
+
+    internal void ClearDeferred() => Save(current => current with { DeferredUntil = null });
+
+    internal void Reset() => Save(_ => new CoachConfig());
 
     internal bool IsDeferred(string recommendationKey, DateTimeOffset now) =>
         Config.DeferredUntil != null
         && Config.DeferredUntil.TryGetValue(recommendationKey, out var until)
         && until > now;
 
-    void Save()
+    void Save(Func<CoachConfig, CoachConfig> edit)
     {
+        Config = edit(Config).Normalized();
         if (Error != null || string.IsNullOrEmpty(configPath)) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
-            File.WriteAllText(configPath + ".tmp", JsonSerializer.Serialize(Config, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(configPath + ".tmp", configPath, true);
+            using var writer = LabArchive.AcquireWriter(configPath);
+            var latest = new LabCoach(configPath);
+            if (latest.Error != null) { Error = latest.Error; return; }
+            Config = edit(latest.Config).Normalized();
+            LabArchive.Write(configPath, Config, new JsonSerializerOptions { WriteIndented = true });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Error = "无法写入推荐配置，当前更改仅在本次会话生效。";
+            Error = "无法写入推荐配置，当前更改仅在本次会话生效。请检查磁盘空间和权限后重启。";
         }
     }
 

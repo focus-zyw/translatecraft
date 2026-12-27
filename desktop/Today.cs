@@ -97,13 +97,13 @@ public partial class Shell
                     MinSpeakingWords = int.Parse(fSWords.Text.Trim()),
                     LowScoreThreshold = double.Parse(fScore.Text.Trim())
                 };
-                lab.Coach.UpdateConfig(updated);
+                lab.Coach.UpdateConfig(updated, cfg);
                 dlg.Close();
                 await reload();
             }, true));
             actions.Children.Add(ActionButton("恢复默认并清除稍后再练", async () =>
             {
-                lab.Coach.UpdateConfig(new CoachConfig());
+                lab.Coach.Reset();
                 dlg.Close();
                 await reload();
             }));
@@ -177,6 +177,7 @@ public partial class Shell
             var listenDiag = lab.DiagnoseListening();
             var speakDiag = lab.DiagnoseSpeaking();
             Heading($"个性化纠音与辨音推荐（{lab.Accent} · 近 {lab.Coach.Config.WindowDays} 天）");
+            if (lab.Coach.Error is string warning) body.Children.Add(Caption(warning, 14));
 
             // 1. Listening performance (100% offline capable)
             if (listenDiag.Recommendations.Count == 0)
