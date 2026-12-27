@@ -404,6 +404,11 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   el("next").onclick = () => search(page + 1);
   el("back").onclick = () => { if (canLeave()) browse(kind); };
   el("query").oninput = () => {
+    // Old rows and page controls must not act on the new query during debounce.
+    page = 0;
+    el("list").replaceChildren();
+    el("prev").disabled = el("next").disabled = true;
+    el("page").textContent = "";
     generation++;
     clearTimeout(queryTimer);
     queryTimer = setTimeout(() => search(), 180);
