@@ -184,3 +184,39 @@ test("late dictionary lookup respects an explicitly cleared meaning", async () =
   assert.equal(app.get("final-us").value, "US");
   assert.equal(app.get("final-uk").value, "UK");
 });
+
+test("a stalled grade unlocks refresh without replaying the mutation", async () => {
+  const actions = [];
+  const app = fixture((call, now, options) => {
+    const { action } = JSON.parse(options.body);
+    actions.push(action);
+    if (action === "rate") return new Promise((resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(options.signal.reason));
+    });
+    return { ok: true, json: async () => ({
+      now: now / 1000, reviewed: 0, due: 0, new: 1, limit: 10,
+      card: { id: 1, current_version: 1, kind: "sentence", source_text: "Example",
+        attempts: 0, content: "例句", intervals: { good: 2 } },
+    }) };
+  });
+  const { get } = app;
+  await flush();
+  get("daily-refresh").onclick();
+  await flush();
+  let rate;
+  get("daily-ratings").replaceChildren = button => { rate = button; };
+  get("daily-reveal").onclick();
+  rate.onclick();
+  assert.equal(get("daily-panel").inert, true);
+  assert.equal(app.timer.delay, 15000);
+  app.timer.fn();
+  await flush();
+  assert.equal(get("daily-panel").inert, false);
+  assert.equal(get("daily-ratings").hidden, true);
+  assert.match(get("final-status").textContent, /评分结果未确认/);
+  assert.equal(app.timer, null);
+  get("daily-refresh").onclick();
+  await flush();
+  assert.deepEqual(actions, ["daily", "rate", "daily"]);
+  assert.equal(get("daily-reveal").hidden, false);
+});

@@ -62,6 +62,7 @@ def check(browser, origin, store):
         held.pop().continue_()
     assert response.value.status == 409
     expect(b.locator("#final-status")).to_contain_text("请刷新复习队列")
+    expect(b.locator("#daily-ratings")).to_be_hidden()
     b.click("#daily-refresh")
     expect(b.locator("#daily-source")).to_have_text("Example 1.")
     assert request()["reviewed"] == 1
@@ -79,7 +80,31 @@ def check(browser, origin, store):
     assert request("get", id=mid)["material"] is None
     b.click("#material-daily")
     expect(b.locator("#daily-count")).to_have_text("今日已练 1 条 · 到期 0 · 新材料 9")
-    for total in range(2, 11):
+    # Drop the response only after the real server has committed the grade.
+    actions = []
+
+    def lose_grade(route):
+        action = route.request.post_data_json["action"]
+        actions.append(action)
+        if action == "rate":
+            response = route.fetch()
+            assert response.status == 200
+            route.abort("failed")
+        else:
+            route.continue_()
+
+    a.route("**/api/materials", lose_grade)
+    a.click("#daily-reveal")
+    a.click('[data-rating="good"]')
+    expect(a.locator("#final-status")).to_contain_text("评分结果未确认")
+    expect(a.locator("#daily-ratings")).to_be_hidden()
+    expect(a.locator("#daily-refresh")).to_be_focused()
+    assert request()["reviewed"] == 2
+    a.click("#daily-refresh")
+    expect(a.locator("#daily-source")).to_have_text("Example 2.")
+    assert actions == ["rate", "daily"], actions
+    a.unroute("**/api/materials", lose_grade)
+    for total in range(3, 11):
         grade(a, total)
     b.click("#daily-refresh")
     for page in (a, b):

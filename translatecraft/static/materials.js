@@ -85,7 +85,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     clearTimeout(queryTimer);
     const token = ++generation;
     pendingRead?.abort();
-    const controller = ["daily", "save", "restore", "get"].includes(payload.action) ? new AbortController() : null;
+    const controller = ["daily", "rate", "save", "restore", "get"].includes(payload.action) ? new AbortController() : null;
     pendingRead = write ? null : controller;
     const timeout = controller && setTimeout(() => controller.abort(), 15000);
     if (!dialog.open) dialog.showModal();
@@ -248,7 +248,13 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
         }));
       };
       queueMicrotask(() => daily("reveal").focus());
-    }, !!score, automatic ? retryReview : undefined);
+    }, !!score, automatic ? retryReview : score ? gradeFailed : undefined);
+  }
+  function gradeFailed(uncertain) {
+    // A timeout can follow a committed grade. Require a fresh queue before rating again.
+    daily("ratings").hidden = true;
+    if (uncertain) status("评分结果未确认，请刷新队列核对进度。", true);
+    queueMicrotask(() => daily("refresh").focus());
   }
   book("daily").onclick = document.getElementById("learn-daily").onclick = daily("refresh").onclick = () => reviewDaily();
   const bookNames = { all: "全部词汇", ...examNames };
