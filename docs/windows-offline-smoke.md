@@ -66,6 +66,6 @@ Invoke-OfflineSmoke 'study-reader'
 
 ## 训练档案持久化（独立运行）
 
-使用 .NET 10 SDK，在仓库根目录运行 `dotnet run --project tests/TrainingLogChecks --artifacts-path <临时构建目录>`。测试直接编译桌面端的 TrainingLog.cs，在自动清理的临时目录使用模拟评分，覆盖并发保存、清空后再写、残留临时文件、写入失败、异常记录和最近 500 条上限。无需 WPF、录音或网络服务。
+使用 .NET 10 SDK，在仓库根目录运行 `dotnet run --project tests/TrainingLogChecks --artifacts-path <临时构建目录>`。测试直接编译桌面端的 TrainingLog.cs、LabCoach.cs 和 LabDaily.cs 等文件，使用模拟宿主字段和实际内嵌题库检查换日、重启、口音隔离及诊断时间范围，在自动清理的临时目录使用模拟评分，覆盖并发保存、清空后再写、残留临时文件、写入失败、异常记录和最近 500 条上限。无需 WPF、录音或网络服务。
 
 保存和清空共用同目录的 .lock 文件。文件可在退出后保留，锁由系统在句柄关闭时释放。旧版程序不参与加锁，请先关闭旧版再使用新版。遇到只读提示时，先关闭各窗口，备份 training.json，再检查格式、磁盘空间和权限。可解析的数组会显示其中的有效记录，截断文件不会自动重建。请用已知完整的备份恢复并重启。只在本次运行显示的新评分不会自动补写。不要用“清空全部档案”修复损坏。

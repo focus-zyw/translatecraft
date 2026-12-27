@@ -179,7 +179,7 @@ internal sealed class LabCoach
 
         foreach (var item in attempts)
         {
-            if (item.Time < cutoff) continue;
+            if (item.Time < cutoff || item.Time > now) continue;
             if (item.EffectiveLang == "unknown") { legacyUnknown++; continue; }
             if (!string.Equals(item.EffectiveLang, accent, StringComparison.Ordinal)) continue;
             var resolved = LabHistory.Resolve(item, bank);
@@ -259,7 +259,7 @@ internal sealed class LabCoach
         ISet<string>? skippedTaskKeys = null)
     {
         var cutoff = now.AddDays(-Config.WindowDays);
-        var accentAll = takes.Where(t => string.Equals(t.Lang, accent, StringComparison.Ordinal)).ToList();
+        var accentAll = takes.Where(t => string.Equals(t.Lang, accent, StringComparison.Ordinal) && t.At <= now).ToList();
         bool hasAnyScores = accentAll.Any(t => t.Phones.Length > 0 || t.Total.HasValue || t.Accuracy.HasValue);
 
         var recent = accentAll.Where(t => t.At >= cutoff && t.Phones.Length > 0).ToList();

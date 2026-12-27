@@ -1,9 +1,11 @@
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+#if WINDOWS
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+#endif
 
 namespace TranslateCraft;
 
@@ -129,6 +131,7 @@ internal sealed class LabHistory
     }
 }
 
+#if WINDOWS
 internal sealed partial class PronunciationLab
 {
     static string HistoryPath
@@ -240,3 +243,4 @@ internal sealed partial class PronunciationLab
         return false;
     }
 }
+#endif
