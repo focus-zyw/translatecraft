@@ -375,3 +375,29 @@ test("reopening practice preserves a failed local choice until readback confirms
   assert.equal(gap.value, "4");
   assert.deepEqual(patches, [{ gap: 0 }]);
 });
+
+for (const [session, conflict, confirmed] of [["run", false, true], ["other", false, false], ["run", true, false]]) {
+  test(`web completion readback checks session=${session} and conflict=${conflict}`, async () => {
+    const prefs = { order: "both", rounds: 1, gap: 0 };
+    let writes = 0;
+    const { el, requests, played } = fixture("Hello", undefined, async body => {
+      if (body.progress) {
+        writes++;
+        if (conflict) return { ok: false, status: 409 };
+        throw new Error("response lost");
+      }
+      return { ok: true, json: () => ({
+        prefs, session: writes ? session : "run", progress: { ...prefs, done: writes ? 2 : 1 },
+      }) };
+    });
+    el("practice").open = true;
+    await el("practice").toggle();
+    await el("practice-resume").click();
+    requests[0].finish();
+    await tick();
+    played[0].onended();
+    await tick();
+    assert.equal(writes, 1);
+    assert.match(el("speech-info").textContent, confirmed ? /训练完成/ : /未确认/);
+  });
+}

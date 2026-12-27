@@ -84,7 +84,10 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       if (plan) plan.session = saved.session;
       else for (const name of Object.keys(payload.prefs)) unsavedPrefs.delete(name);
     }).catch(error => {
-      if (plan) plan.blocked = true;
+      if (plan) {
+        plan.blocked = true;
+        plan.conflict = error.status === 409;
+      }
       else for (const [name, value] of Object.entries(body.prefs)) unsavedPrefs.set(name, value);
       if (plan ? (!current?.plan || current.plan === plan) : version === latestPracticeWrite) {
         progress.textContent = error.status === 409 ? "其他窗口已更新进度，本次训练不再保存" :
@@ -125,7 +128,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       resume.hidden = !resumeAt;
       progress.textContent = done ? (done === total ? "上次训练已完成" : `已练 ${done}/${total} 项，继续时从下一项开始`) : "";
       if (unsavedPrefs.size) progress.textContent += " 训练设置未保存";
-      return revision;
+      return { revision, key, data };
     } catch {
       if (revision === practiceRevision) progress.textContent = "本机训练记录暂不可用";
     }
@@ -166,13 +169,15 @@ function createSpeechPlayer(getText, nextCard = () => null) {
     order.disabled = running || target.disabled;
     rounds.disabled = gap.disabled = running;
     practice.disabled = source.disabled || running;
+    let refresh;
     if (running) resume.hidden = true;
     else if (panel.open) {
       resume.hidden = true;
-      refreshPractice();
+      refresh = refreshPractice();
     }
     hint.textContent = target.disabled ? "当前只能练习原文。译文显示后可双语跟读。" :
       "每段播完后留出时间跟读，不录音。可用暂停和停止控制训练。";
+    return refresh;
   }
 
   function release(track) {
@@ -195,9 +200,10 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       old.abort.abort();
       release(old);
     }
-    sync();
+    const refresh = sync();
     offline.hidden = true;
     status(message || (provider.value === "azure" ? "云端朗读会发送文本并使用 Azure 额度" : "中英自动选音"), error);
+    return refresh;
   }
 
   function clearWait(track) {
@@ -345,12 +351,21 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       if (track.round === rounds) {
         const completed = `训练完成 · 共 ${rounds} 轮`;
         if (!track.plan.key) return stop(completed);
-        stop("播放结束 · 正在确认训练进度");
+        const refresh = stop("播放结束 · 正在确认训练进度");
         const revision = statusRevision;
-        return practiceWrites.then(() => {
+        return practiceWrites.then(async () => {
+          const plan = track.plan;
           if (statusRevision !== revision) return;
-          if (track.plan.blocked) status("播放结束 · 训练进度未确认，请核对续练位置", true);
-          else status(completed);
+          if (!plan.blocked) return status(completed);
+          // A lost reply can follow a commit. Reuse the panel read without replaying a write.
+          const snapshot = await refresh;
+          const saved = snapshot?.data;
+          const confirmed = !plan.conflict && plan.session != null && saved?.session === plan.session &&
+            saved.progress?.order === plan.order && saved.progress.rounds === rounds &&
+            saved.progress.done === sides.length * rounds && snapshot.key === await plan.key;
+          if (statusRevision !== revision) return;
+          if (confirmed) status(completed);
+          else status("播放结束 · 训练进度未确认，请核对续练位置", true);
         });
       }
       track.round++;
@@ -443,8 +458,8 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   resume.addEventListener("click", async () => {
     const key = resumeKey, offset = resumeAt, session = resumeSession;
     const previousOrder = order.value, previousRounds = rounds.value;
-    const revision = await refreshPractice();
-    if (revision !== practiceRevision || !panel.open || current?.plan || !resumeAt) return;
+    const snapshot = await refreshPractice();
+    if (snapshot?.revision !== practiceRevision || !panel.open || current?.plan || !resumeAt) return;
     if (session !== resumeSession || key !== resumeKey || offset !== resumeAt ||
         previousOrder !== order.value || previousRounds !== rounds.value) {
       progress.textContent += " · 进度已更新，请确认后继续";

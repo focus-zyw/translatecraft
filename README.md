@@ -230,7 +230,11 @@ translatecraft-gui
 python -m tools.check_practice_clients --client extension --mock-runtime --chromium /usr/bin/chromium
 ```
 
-此检查不覆盖扩展后台、浏览器权限或系统语音。要验证这些环节，请在支持加载解压扩展并已安装中英文语音的 Chromium 上去掉 `--mock-runtime`。
+以上检查不覆盖扩展后台、浏览器权限或系统语音。要验证这些环节，请在支持加载解压扩展并已安装中英文语音的 Chromium 上去掉 `--mock-runtime`。
+
+### 工作台跨窗口跟读验收
+
+`python -m tools.check_web_practice --chromium /usr/bin/chromium` 使用两个独立浏览器上下文、临时收藏和本机 HTTP 服务，验证续练、旧窗口冲突以及保存成功但响应丢失后的状态。测试模拟音频播放和 Windows 集成，不调用模型或语音服务。
 
 ---
 
