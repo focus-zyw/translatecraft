@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect
 
-from tools.check_web_practice import run
+from tools.check_web_practice import run, web_server
 from tools.check_web_versions import download
 from translatecraft.engine import TranslationEngine
 
@@ -71,10 +71,27 @@ def check_storage_failure(browser, origin):
     b.click("#proof-add button")
     expect(a.locator("#proof-words")).to_contain_text("LexOther")
     expect(a.locator("#proof-word")).to_have_value("LexDraft")
+    # Exercise the real word lookup and rendered rows, stubbing only optional G2P.
+    def expect_order(tab, key):
+        row = tab.locator("#ipa-result .ipa-pair > span").first
+        expect(row).to_have_attribute("data-dialect", key)
+        expect(row).to_contain_text("/kɑr/" if key == "us" else "/kɑː/")
+        expect(tab.locator("#ipa-result button").first).to_have_text(
+            "美式朗读" if key == "us" else "英式朗读")
+
+    token = {"text": "car", "us": "kɑr", "uk": "kɑː", "sources": {"us": "fixture", "uk": "fixture"}}
+    with patch.object(web_server.phonetics, "transcribe", return_value=[token]) as transcribe:
+        for tab in (a, b):
+            tab.fill("#ipa-word", "car")
+            tab.click("#ipa-form button[type=submit]")
+            expect_order(tab, "us")
+        assert transcribe.call_count == 2
     a.evaluate("window.blockWrites = false")
     a.select_option("#proof-dialect", "uk")
     expect(b.locator("#proof-dialect")).to_have_value("uk")
     expect(b.locator("#ipa-dialect")).to_have_value("uk", timeout=1000)
+    expect_order(a, "uk")
+    expect_order(b, "uk")
     assert b.evaluate("JSON.parse(localStorage.tc_proof_preferences).words") == ["LexOther"]
     a.click("#proof-add button")
     expect(a.locator("#proof-word")).to_have_value("")
@@ -88,6 +105,7 @@ def check_storage_failure(browser, origin):
     expect(a.locator("#proof-dialect")).to_have_value("uk")
     expect(a.locator("#ipa-dialect")).to_have_value("uk", timeout=1000)
     expect(a.locator("#toast")).to_contain_text("请稍后重试")
+    expect_order(a, "uk")
     expect(a.locator("#proof-words")).to_contain_text("LexOther")
     expect(a.locator("#proof-word")).to_have_value("LexFresh")
     a.evaluate("window.blockWrites = false")
@@ -118,6 +136,7 @@ def check_storage_failure(browser, origin):
     expect(b.locator("#proof-words")).not_to_contain_text("LexOther")
     a.select_option("#proof-dialect", "us")
     expect(b.locator("#proof-dialect")).to_have_value("us")
+    expect_order(b, "us")
     assert b.evaluate("JSON.parse(localStorage.tc_proof_preferences)") == {
         "dialect": "us", "words": ["LexDraft", "LexFresh"]}
     context.close()
