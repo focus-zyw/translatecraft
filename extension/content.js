@@ -1379,6 +1379,7 @@
     try {
       port.postMessage({
         items: requestItems,
+        requestedPort: state.settings.port,
         direction: state.resolvedDirection,
         bypassCache: false,
       });
@@ -1748,10 +1749,13 @@
     }
     if (msg.type === "TC_SETTINGS_UPDATED" && msg.settings) {
       const prevDir = state.settings.direction;
+      const prevPort = state.settings.port;
       state.settings = { ...state.settings, ...msg.settings };
-      if (prevDir !== state.settings.direction && (state.active || state.elementsById.size)) {
+      const moved = prevPort !== state.settings.port;
+      if (moved || (prevDir !== state.settings.direction && (state.active || state.elementsById.size))) {
         // A pinned paragraph can be streaming even when page translation is off.
-        const restartPage = state.active;
+        // A different backend needs a fresh user action before receiving page text.
+        const restartPage = state.active && !moved;
         stopPageTranslation();
         state.elementsById.forEach(retireRecord);
         state.pageMemCache.clear();

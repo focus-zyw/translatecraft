@@ -7,7 +7,7 @@ const background = fs.readFileSync(require.resolve("../extension/background.js")
 const event = () => ({ addListener(fn) { this.fire = fn; } });
 const request = { items: [{ id: "one", text: "Synthetic example" }] };
 
-function broker({ settings = async () => ({}), chunks = [] } = {}) {
+function broker({ settings = async () => ({}), chunks = [], onProbe, onRead } = {}) {
   const messages = [], calls = [];
   const port = { name: "tc-batch-stream", onMessage: event(), onDisconnect: event(),
     postMessage(message) { messages.push(message); } };
@@ -20,16 +20,37 @@ function broker({ settings = async () => ({}), chunks = [] } = {}) {
   vm.runInNewContext(background, { chrome, AbortController, AbortSignal, TextDecoder,
     async fetch(url, opts) {
       assert.equal(opts.redirect, "error");
-      if (url.endsWith("/api/status")) return { ok: true,
-        json: async () => ({ protocol: "translatecraft-workbench/1", port: 18765 }) };
+      const changePort = (newValue = 19188, oldValue = 18765) =>
+        chrome.storage.onChanged.fire({ port: { oldValue, newValue } }, "local");
+      if (url.endsWith("/api/status")) {
+        onProbe?.(changePort);
+        return { ok: true,
+          json: async () => ({ protocol: "translatecraft-workbench/1", port: 18765 }) };
+      }
       calls.push({ url, opts });
       return { ok: true, body: { getReader: () => ({
-        read: async () => chunks.length ? { value: Buffer.from(chunks.shift()) } : { done: true },
+        read: async () => {
+          onRead?.(changePort);
+          return chunks.length ? { value: Buffer.from(chunks.shift()) } : { done: true };
+        },
       }) } };
     },
   });
   chrome.runtime.onConnect.fire(port);
   return { port, messages, calls };
+}
+
+for (const phase of ["onProbe", "onRead"]) {
+  test("port change stops old batch without replay during " + phase, async () => {
+    const { port, messages, calls } = broker({
+      [phase]: change => change(),
+      chunks: ['{"type":"item","item":{"id":"one","translation":"old"}}\n{"type":"done"}\n'],
+    });
+    await port.onMessage.fire(request);
+    assert.equal(calls.length, phase === "onProbe" ? 0 : 1);
+    assert.deepEqual(messages.map(m => m.type), ["error"]);
+    assert.match(messages[0].error, /端口/);
+  });
 }
 
 test("disconnect while loading settings never posts translation text", async () => {
@@ -426,4 +447,34 @@ test("retry excludes hidden single-mode copies and other directions", () => {
     assert.equal(sent[1].items.length, 1);
     assert.deepEqual(records.map(r => r.status), ["loading", "error", "error"]);
   }
+});
+
+test("changing workbench port retires old page work until an explicit restart", () => {
+  const { state, ports, ctx, sent } = page();
+  ports[0].onMessage.fire({ type: "item", item: { id: "0", translation: "prior" } });
+  ctx.chrome.runtime.onMessage.fire({ type: "TC_SETTINGS_UPDATED", settings: { port: 19188 } },
+    null, () => {});
+  ports[0].onMessage.fire({ type: "item", item: { id: "1", translation: "late" } });
+  assert.equal(state.active, false);
+  assert.equal(state.activePorts.size, 0);
+  assert.equal(state.pageMemCache.size, 0);
+  assert.equal(sent.length, 1);
+});
+
+test("queued work cannot silently follow a different configured port", async () => {
+  const { port, messages, calls } = broker();
+  await port.onMessage.fire({ ...request, requestedPort: 19188 });
+  assert.equal(calls.length, 0);
+  assert.match(messages[0].error, /端口/);
+});
+
+
+test("first settings save using the same default port leaves the batch active", async () => {
+  const { port, messages, calls } = broker({
+    onProbe: change => change(18765, null),
+    chunks: ['{"type":"done"}\n'],
+  });
+  await port.onMessage.fire(request);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(messages.map(m => m.type), ["done"]);
 });

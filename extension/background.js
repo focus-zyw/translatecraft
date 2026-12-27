@@ -9,6 +9,9 @@ const DEFAULT_SETTINGS = {
 };
 
 let cachedSettings = null;
+let portRevision = 0;
+const activeBatches = new Set();
+const portChanged = "工作台端口已更改，请手动重试未完成的段落";
 
 function normalizeSettings(stored) {
   const raw = stored || {};
@@ -34,14 +37,21 @@ function normalizeSettings(stored) {
 
 async function getSettings() {
   if (cachedSettings) return cachedSettings;
+  const revision = portRevision;
   const stored = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
+  if (revision !== portRevision) return getSettings();
   cachedSettings = normalizeSettings(stored);
   return cachedSettings;
 }
 
-chrome.storage.onChanged.addListener((_changes, area) => {
+chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local") {
     cachedSettings = null;
+    if (changes.port && normalizeSettings({port: changes.port.oldValue}).port !==
+        normalizeSettings({port: changes.port.newValue}).port) {
+      portRevision++;
+      for (const stop of activeBatches) stop();
+    }
   }
 });
 
@@ -90,7 +100,9 @@ async function fetchDaemonStatus(portOverride) {
 }
 
 async function daemonFetch(requested, path, options) {
+  const revision = portRevision;
   const result = await fetchDaemonStatus(requested);
+  if (revision !== portRevision) throw new Error(portChanged);
   if (!result.ok) throw new Error(result.error);
   if (options.signal?.aborted) throw new Error("请求已取消");
   return fetch(`http://127.0.0.1:${result.port}${path}`, {
@@ -332,7 +344,9 @@ chrome.runtime.onConnect.addListener((port) => {
   let started = false;
   let closed = false;
 
+  const stop = () => forward({ type: "error", error: portChanged });
   function close() {
+    activeBatches.delete(stop);
     closed = true;
     controller.abort();
   }
@@ -357,11 +371,13 @@ chrome.runtime.onConnect.addListener((port) => {
       return;
     }
 
+    activeBatches.add(stop);
     let apiPort;
     try {
       const settings = cachedSettings || (await getSettings());
       if (closed) return;
       apiPort = settings.port;
+      if (req.requestedPort !== undefined && req.requestedPort !== apiPort) throw new Error(portChanged);
       const resp = await daemonFetch(apiPort, "/api/translate/batch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
