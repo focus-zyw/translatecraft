@@ -60,7 +60,45 @@ def check(browser, origin, store):
     expect(b.locator("#final-status")).to_contain_text("材料已被更新")
     expect(b.locator("#final-text")).to_have_value("Unpublished draft")
     assert saved() == latest
-    print("Saved export, restore confirmation and stale draft protection passed")
+
+    # A stale delete must not remove the newer revision.
+    b.once("dialog", lambda d: d.accept())
+    with b.expect_response("**/api/materials") as response:
+        b.click("#final-delete")
+    assert response.value.status == 409
+    assert saved() == latest
+    expect(b.locator("#final-text")).to_have_value("Unpublished draft")
+
+    a.once("dialog", lambda d: d.dismiss())
+    a.click("#final-delete")
+    assert saved() == latest
+    actions = []
+
+    def lose_delete(route):
+        action = route.request.post_data_json["action"]
+        actions.append(action)
+        if action == "delete":
+            if committed:
+                assert route.fetch().status == 200
+            route.abort("failed")
+        else:
+            route.continue_()
+
+    a.route("**/api/materials", lose_delete)
+    for committed in (False, True):
+        a.once("dialog", lambda d: d.accept())
+        a.click("#final-delete")
+        expect(a.locator("#final-verify")).to_have_text("核对删除结果")
+        a.fill("#final-text", f"Draft after disconnect {committed}")
+        a.click("#final-verify")
+        expect(a.locator("#final-status")).to_contain_text("已不存在" if committed else "仍在本机")
+        expect(a.locator("#final-text")).to_have_value(f"Draft after disconnect {committed}")
+        assert saved() == (None if committed else latest)
+    assert actions == ["delete", "get", "delete", "get"], actions
+    b.click("#final-export")
+    expect(b.locator("#final-status")).to_contain_text("材料已被删除")
+    expect(b.locator("#final-text")).to_have_value("Unpublished draft")
+    print("Saved history, stale revisions, cancellation and lost deletion responses passed")
 
 
 if __name__ == "__main__":

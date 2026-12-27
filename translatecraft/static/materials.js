@@ -85,7 +85,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     clearTimeout(queryTimer);
     const token = ++generation;
     pendingRead?.abort();
-    const controller = ["daily", "rate", "save", "restore", "get"].includes(payload.action) ? new AbortController() : null;
+    const controller = ["daily", "rate", "save", "restore", "delete", "get"].includes(payload.action) ? new AbortController() : null;
     pendingRead = write ? null : controller;
     const timeout = controller && setTimeout(() => controller.abort(), 15000);
     if (!dialog.open) dialog.showModal();
@@ -457,6 +457,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
   function show(material, proposal, message) {
     el("verify").hidden = true;
     el("verify").onclick = null;
+    el("save").disabled = el("restore").disabled = false;
     editedFields.clear();
     current = material;
     candidate = proposal;
@@ -559,10 +560,22 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
         (action === "restore" ? "已恢复为 " : "已保存 ") + "V" + data.material.current_version;
       show(data.material, null, message);
     }, true, uncertain => {
-      if (!uncertain || action === "delete") return;
+      if (!uncertain) return;
+      el("verify").textContent = action === "delete" ? "核对删除结果" : "核对保存结果";
+      if (action === "delete") status("删除结果未确认，请先核对本机记录。", true);
       el("verify").hidden = false;
       el("verify").onclick = () => {
         request({ action: "get", ...identity }, ({ material }) => {
+          if (action === "delete") {
+            if (material) {
+              status("该材料仍在本机，最新为 V" + material.current_version + "。已保留编辑内容。");
+            } else {
+              el("verify").hidden = el("delete").hidden = el("export").hidden = true;
+              el("save").disabled = el("restore").disabled = true;
+              status("该材料已不存在。已保留编辑内容，请按需复制后返回材料库。");
+            }
+            return;
+          }
           const latest = material?.versions[0];
           const keys = [...fields, "generated", "model", "gear", "variant"];
           const matches = latest && latest.version === payload.base + 1 &&
