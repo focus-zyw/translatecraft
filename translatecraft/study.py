@@ -1,7 +1,6 @@
 """Local learning ledger. No transcripts, user answers or audio in this database."""
 from contextlib import closing, nullcontext
 from datetime import date, timedelta
-import hashlib
 import re
 import sqlite3
 
@@ -41,17 +40,6 @@ def _identity(body):
     return key, mode, lang
 
 
-def _history_key(row):
-    return hashlib.sha256(f"{row['id']}/{row['created_at']}/{row['current_version']}/{row['mode']}".encode()).hexdigest()
-
-
-def _task_key(row):
-    history = _history_key(row)
-    if not row.get("enrollment"):
-        return history
-    return hashlib.sha256(f"{history}/{row['enrollment']}".encode()).hexdigest()
-
-
 def _write(db, body, today, lessons):
     key, mode, lang = _identity(body)
     outcome = body.get("outcome")
@@ -79,10 +67,10 @@ def _write(db, body, today, lessons):
     # Already committed grades above remain verifiable even after material deletion.
     history = key
     if card:
-        lesson = next((row for row in lessons if row["mode"] == mode and _task_key(row) == key), None)
+        lesson = next((row for row in lessons if row["mode"] == mode and materials.lesson_task_key(row) == key), None)
         if lesson is None:
             raise materials.Conflict("材料已变化或已移出练习，请刷新今日学习")
-        history = _history_key(lesson)
+        history = materials.lesson_history_key(lesson)
     if card and uid:
         if outcome == "started":
             if not opened:
@@ -129,8 +117,8 @@ def _today(db, lessons, lang, today):
     if lessons:
         for row in lessons:
             mode = row["mode"]
-            key = _task_key(row)
-            history = _history_key(row)
+            key = materials.lesson_task_key(row)
+            history = materials.lesson_history_key(row)
             state = pending.get((key, mode))
             last = db.execute("""SELECT day,outcome FROM study_attempts
                 WHERE task=? AND mode=? AND lang=? ORDER BY day DESC,rowid DESC LIMIT 1""",

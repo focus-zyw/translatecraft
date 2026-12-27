@@ -1,4 +1,5 @@
 """Personal materials and immutable revisions, independent of cache and history."""
+import hashlib
 import sqlite3
 import time
 
@@ -294,17 +295,30 @@ def _library(db, data):
     return {"items": [dict(r) for r in rows[:20]], "more": len(rows)>20}
 
 
+_LESSONS = """SELECT m.id,m.current_version,m.kind,l.mode,m.direction,m.created_at,
+                   e.token AS enrollment
+            FROM study_lessons l JOIN personal_materials m ON m.id=l.material_id
+            LEFT JOIN study_enrollments e ON e.material_id=l.material_id AND e.mode=l.mode"""
+
+
+def lesson_history_key(row):
+    return hashlib.sha256(f"{row['id']}/{row['created_at']}/{row['current_version']}/{row['mode']}".encode()).hexdigest()
+
+
+def lesson_task_key(row):
+    history = lesson_history_key(row)
+    if not row.get("enrollment"):
+        return history
+    return hashlib.sha256(f"{history}/{row['enrollment']}".encode()).hexdigest()
+
+
 def exchange(db, data, channel="web"):
     """Caller owns the connection lock and transaction."""
     action = data.get("action")
     if action == "library":
         return _library(db, data)
     if action == "lessons":
-        rows = db.execute("""SELECT m.id,m.current_version,m.kind,l.mode,m.direction,m.created_at,
-                   e.token AS enrollment
-            FROM study_lessons l JOIN personal_materials m ON m.id=l.material_id
-            LEFT JOIN study_enrollments e ON e.material_id=l.material_id AND e.mode=l.mode
-            ORDER BY m.updated_at DESC,m.id DESC""")
+        rows = db.execute(_LESSONS + " ORDER BY m.updated_at DESC,m.id DESC")
         return {"items": [dict(r) for r in rows]}
     if action in ("enroll", "unenroll"):
         mid, mode = _number(data, "id"), data.get("mode")
@@ -325,7 +339,13 @@ def exchange(db, data, channel="web"):
                 raise ValueError("复述练习需要中文提示，请先补充译文")
             db.execute("INSERT OR IGNORE INTO study_lessons VALUES (?,?)", (mid,mode))
         else:
-            db.execute("DELETE FROM study_lessons WHERE material_id=? AND mode=?", (mid,mode))
+            # Older clients only send the material version. Today also sends
+            # the exact enrollment it displayed, checked under BEGIN IMMEDIATE.
+            if "task" in data:
+                lesson = db.execute(_LESSONS + " WHERE l.material_id=? AND l.mode=?", (mid, mode)).fetchone()
+                if not lesson or data["task"] != lesson_task_key(dict(lesson)):
+                    raise Conflict("练习已变化，请刷新今日学习后重试")
+            db.execute("DELETE FROM study_lessons WHERE material_id=? AND mode=?", (mid, mode))
         return {"ok": True}
     kind = data.get("kind", "final")
     if not isinstance(kind, str) or kind not in KINDS:

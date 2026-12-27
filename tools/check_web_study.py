@@ -75,7 +75,7 @@ def check_stale(a, b):
         original = tasks(mid)[0]["task"]
         old = dict(task=original, mode=mode, attempt_id=str(i+7)*32)
         post(a, "attempts", **old, outcome="started")
-        material(action="unenroll", **enrollment)
+        material(action="unenroll", task=original, **enrollment)
         material(action="enroll", **enrollment)
         a.reload()
         fresh = tasks(mid)[0]
@@ -83,8 +83,15 @@ def check_stale(a, b):
         results.append((mode, fresh["status"], fresh["task"] != original, status))
         new = dict(task=fresh["task"], mode=mode, attempt_id=str(i+9).zfill(32))
         post(a, "attempts", **new, outcome="started")
+        status = a.evaluate("""async body => (await fetch("/api/materials", {
+            method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
+        })).status""", dict(action="unenroll", task=original, **enrollment))
+        assert status == 409, (mode, status)
+        assert tasks(mid)[0]["attempt_id"] == new["attempt_id"]
         assert not post(a, "attempts", **new, outcome="known")["duplicate"]
         assert tasks(mid)[0]["status"] == "done"
+        material(action="unenroll", task=fresh["task"], **enrollment)
+        assert not tasks(mid)
     print("Re-enrollment (mode, status, changed key, stale grade):", results)
     assert results == [(mode, "due", True, 409) for mode in ("recall", "dictation")]
     a.reload()

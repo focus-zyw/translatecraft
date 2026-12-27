@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 from translatecraft import learning, materials, speech_config, study
 from translatecraft.config import AppConfig
 from translatecraft.engine import TranslationEngine
+from translatecraft.storage import TranslationStore
 from translatecraft.web_server import WorkbenchServer
 
 
@@ -324,6 +325,30 @@ class StudyTests(TestCase):
         self.assertTrue(self.send(task=key)["duplicate"])
         self.assertEqual(learning.summary(self.store)["lifetime"], 1)
 
+    def test_only_one_client_can_remove_the_displayed_enrollment(self):
+        key = self.lesson_key()
+        fields = dict(id=self.today()["tasks"][0]["id"], base=1, mode="recall")
+        removal = dict(action="unenroll", task=key, **fields)
+        gate = Barrier(2)
+
+        def remove(store):
+            gate.wait(timeout=5)
+            try:
+                return store.material_request(removal)["ok"]
+            except materials.Conflict:
+                return False
+
+        with closing(TranslationStore(self.store.db_path)) as other, ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(pool.map(remove, [self.store, other]), [True, False])
+            other.material_request(dict(action="enroll", **fields))
+            fresh = self.today()["tasks"][0]["task"]
+            self.assertNotEqual(key, fresh)
+            for invalid in (key, None, ""):
+                with self.assertRaises(materials.Conflict):
+                    self.store.material_request(removal | {"task": invalid})
+            self.assertEqual(self.today()["tasks"][0]["task"], fresh)
+            self.assertTrue(other.material_request(removal | {"task": fresh})["ok"])
+
     def test_pre_upgrade_enrollment_and_atomic_reenrollment(self):
         self.lesson_key()
         mid = self.today()["tasks"][0]["id"]
@@ -336,7 +361,7 @@ class StudyTests(TestCase):
         self.addCleanup(self.engine.close)
         self.store = self.engine.store
         row = self.store.material_request({"action": "lessons"})["items"][0]
-        old = study._history_key(row)
+        old = materials.lesson_history_key(row)
         self.assertEqual(self.today()["tasks"][0]["task"], old)
         self.send(task=old, outcome="started")
         fields = dict(id=mid, base=1, mode="recall")
@@ -349,7 +374,7 @@ class StudyTests(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM study_enrollments").fetchone()[0], 1)
             db.rollback()
         self.assertEqual(self.today()["tasks"][0]["attempt_id"], self.data["attempt_id"])
-        self.store.material_request(dict(action="unenroll", **fields))
+        self.store.material_request(dict(action="unenroll", task=old, **fields))
         self.store.material_request(dict(action="enroll", **fields))
         key = self.today()["tasks"][0]["task"]
         self.engine.close()

@@ -167,7 +167,7 @@ public partial class Shell
                     skip.Visibility = state is "started" or "due" ? Visibility.Visible : Visibility.Collapsed;
                     var remove = ActionButton("移出", async () =>
                     {
-                        await Api.Request("/api/materials", new { action = "unenroll", id, @base = version, mode }); await Load();
+                        await Api.Request("/api/materials", new { action = "unenroll", id, @base = version, mode, task = task["task"] }); await Load();
                     });
                     Line((mode == "recall" ? "中译英复述" : "听写") + "   ·   " + status, $"材料 #{id}   ·   第 {version} 版", start, skip, remove);
                 }
