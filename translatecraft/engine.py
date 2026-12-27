@@ -20,6 +20,7 @@ from .config import AppConfig, GlossarySnapshot, HotReloadGlossary, resolve_code
 from .storage import TranslationStore
 from .prompts import (
     TUTOR_GEAR,
+    CodeBlocks,
     build_analyze_prompt,
     build_ask_prompt,
     build_worker_instructions,
@@ -42,17 +43,17 @@ from .prompts import (
 StatusCallback = Callable[[str, str], None]
 
 
-def _check_code_blocks(raw: str, gear: int, count: int) -> None:
+def _check_code_blocks(raw: str, gear: int, count: int, prefix: str) -> None:
     """Check complete provider output before restoring fences or publishing a result."""
     versions = [raw] if gear == 1 else [v["text"] for v in parse_gear2_output(raw)["variants"]]
-    expected = [f"<<TC_CODE_BLOCK_{i}>>" for i in range(count)]
+    expected = [f"{prefix}{i}>>" for i in range(count)]
     # A token in a note, header or inline span cannot replace a standalone block.
-    line = re.compile(r"(`?)(<<TC_CODE_BLOCK_[0-9]+>>)\1")
+    line = re.compile(rf"(`?)({re.escape(prefix)}[0-9]+>>)\1")
     for version in versions:
         actual = [m[2] for part in version.splitlines() if (m := line.fullmatch(part.strip()))]
         if actual != expected:
             raise WorkerStreamError("译文中的代码块缺失、重复或顺序错误，请重试。")
-    if raw.count("<<TC_CODE_BLOCK_") != count * len(versions):
+    if raw.count(prefix) != count * len(versions):
         raise WorkerStreamError("译文中的代码块标记异常，请重试。")
 
 
@@ -736,7 +737,7 @@ class TranslationEngine:
         on_delta: DeltaCallback | None, is_cancelled: CancelCheck | None,
     ) -> TranslationResult:
         markdown_mode = is_markdown_text(cleaned)
-        protected_text, code_blocks = protect_code_fences(cleaned) if markdown_mode else (cleaned, [])
+        protected_text, code_blocks = protect_code_fences(cleaned) if markdown_mode else (cleaned, CodeBlocks(""))
         short_concept = gear == 1 and not markdown_mode and is_short_concept(cleaned, direction)
         hint = glossary_snap.format_hint_for_text(cleaned)
         if gear == 1:
@@ -775,7 +776,7 @@ class TranslationEngine:
         # Stop before either the shared or forced path can publish its result.
         check_cancelled(is_cancelled)
         if code_blocks:
-            _check_code_blocks(raw_output, gear, len(code_blocks))
+            _check_code_blocks(raw_output, gear, len(code_blocks), code_blocks.prefix)
         restored_raw = restore_code_fences(raw_output, code_blocks) if code_blocks else raw_output
         if gear == 1:
             translation, naming = parse_gear1_output(restored_raw)

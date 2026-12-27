@@ -281,6 +281,26 @@ class TranslationPerformanceTests(unittest.TestCase):
             self.assertEqual(self.engine.translate(text).translation, "# 新标题")
             self.assertEqual(turn.call_count, 3)
 
+    def test_literal_block_tokens_survive_stream_and_final(self):
+        source = ("Literal `<<TC_CODE_BLOCK_0>>` and <<TC_CODE_BLOCK_0_0>>\n"
+                  "~~~text\n<<TC_CODE_BLOCK_1>>\n~~~\n~~~text\nsecond\n~~~")
+        from translatecraft.prompts import protect_code_fences, restore_code_fences
+        protected, blocks = protect_code_fences(source)
+        self.assertEqual(restore_code_fences(protected, blocks), source)
+        self.assertNotIn("second", protected)
+
+        def echo(*, prompt, on_delta, **kwargs):
+            self.assertIn(protected, prompt)
+            on_delta(protected)
+            return protected, {}, "fixture"
+
+        stream = []
+        with patch.object(self.engine, "_run_turn", side_effect=echo):
+            result = self.engine.translate(source, on_delta=stream.append)
+        self.assertEqual(stream[-1], source)
+        self.assertEqual(result.translation, source)
+        self.assertEqual(self.engine.history()[0]["translation"], source)
+
     def test_code_blocks_required_in_order_in_every_translation(self):
         source = "Example:\n~~~yaml\nkey: value\n~~~\nThen:\n```sh\necho done\n```"
         first, second = ("<<TC_CODE_BLOCK_0>>", "<<TC_CODE_BLOCK_1>>")

@@ -30,7 +30,19 @@ _MD_TABLE_SEP_RE = re.compile(r"^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,
 _MD_INLINE_RE = re.compile(
     r"(\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|!?\[[^\]\n]+\]\([^)\n]+\)|`[^`\n]+`)"
 )
-_PLACEHOLDER_TOKEN_RE = re.compile(r"^<<TC_CODE_BLOCK_\d+>>$")
+_BLOCK_PREFIX = "<<TC_CODE_BLOCK_"
+
+
+class CodeBlocks(list[str]):
+    """Carry the document's collision-free token prefix alongside its fenced text."""
+
+    def __init__(self, source: str):
+        super().__init__()
+        self.prefix = _BLOCK_PREFIX
+        if self.prefix in source:
+            used = set(re.findall(r"<<TC_CODE_BLOCK_([0-9]+)_", source))
+            index = next(i for i in range(len(used) + 1) if str(i) not in used)
+            self.prefix = f"{_BLOCK_PREFIX}{index}_"
 
 
 def is_markdown_text(text: str) -> bool:
@@ -57,7 +69,7 @@ def is_markdown_text(text: str) -> bool:
     return False
 
 
-def protect_code_fences(text: str) -> tuple[str, list[str]]:
+def protect_code_fences(text: str) -> tuple[str, CodeBlocks]:
     """Replace fenced code blocks with safe sentinels when prose exists outside them.
 
     Standalone code-only inputs are left unshielded so comments inside can still be
@@ -66,7 +78,7 @@ def protect_code_fences(text: str) -> tuple[str, list[str]]:
     normalized = text.replace("\r\n", "\n")
     lines = normalized.split("\n")
     out_lines: list[str] = []
-    blocks: list[str] = []
+    blocks = CodeBlocks(text)
 
     in_fence = False
     fence_char = ""
@@ -87,7 +99,7 @@ def protect_code_fences(text: str) -> tuple[str, list[str]]:
             buf.append(line)
             close_re = rf"^[ \t]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$"
             if re.match(close_re, line):
-                token = f"<<TC_CODE_BLOCK_{len(blocks)}>>"
+                token = f"{blocks.prefix}{len(blocks)}>>"
                 blocks.append("\n".join(buf))
                 out_lines.append(token)
                 in_fence = False
@@ -97,13 +109,13 @@ def protect_code_fences(text: str) -> tuple[str, list[str]]:
         out_lines.extend(buf)
 
     if not blocks:
-        return text, []
+        return text, blocks
 
     has_prose_outside = any(
-        ln.strip() and not _PLACEHOLDER_TOKEN_RE.match(ln.strip()) for ln in out_lines
+        ln.strip() and not ln.startswith(blocks.prefix) for ln in out_lines
     )
     if not has_prose_outside:
-        return text, []
+        return text, CodeBlocks("")
 
     return "\n".join(out_lines), blocks
 
@@ -112,9 +124,10 @@ def restore_code_fences(text: str, blocks: list[str]) -> str:
     """Restore ``<<TC_CODE_BLOCK_N>>`` sentinels back into exact verbatim code blocks."""
     if not blocks or not text:
         return text
+    prefix = getattr(blocks, "prefix", _BLOCK_PREFIX)
     restored = text
     for idx, block in enumerate(blocks):
-        pattern = re.compile(rf"`?<<TC_CODE_BLOCK_{idx}>>`?")
+        pattern = re.compile(rf"`?{re.escape(prefix)}{idx}>>`?")
         restored = pattern.sub(lambda _m, b=block: b, restored)
     return restored
 
