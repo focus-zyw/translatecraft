@@ -293,10 +293,17 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     row.append(main, actions);
     return row;
   }
+  function resetBookResults() {
+    shelf("list").replaceChildren();
+    shelf("page").textContent = "";
+    shelf("prev").disabled = shelf("next").disabled = true;
+    shelf("jump").inert = true;
+  }
   function loadBooks(next = 1, change = null) {
     if (busy || shelf("panel").hidden) return;
     const list = shelf("list");
     const scroll = change ? list.scrollTop : 0;
+    if (!change) resetBookResults();
     list.inert = true;
     const payload = { action: "wordbooks", exam: selectedBook, query: shelf("query").value,
       state: shelf("state").value, order: shelf("order").value, page: next, ...change };
@@ -316,6 +323,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
       if (!data.count) list.textContent = "没有匹配的词条，试试其他关键词或掌握状态。";
       list.scrollTop = scroll;
       shelf("page").textContent = data.count + " 条 · 第 " + data.page + " / " + data.pages + " 页";
+      shelf("jump").inert = false;
       shelf("number").max = data.pages;
       shelf("number").value = bookPage;
       shelf("prev").disabled = bookPage <= 1;
@@ -338,7 +346,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown) {
     shelf("stats").append(button);
   }
   shelf("query").oninput = () => {
-    shelf("list").inert = true;
+    resetBookResults();
     generation++;
     clearTimeout(queryTimer);
     queryTimer = setTimeout(() => loadBooks(), 180);
