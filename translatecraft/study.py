@@ -1,11 +1,11 @@
 """Local learning ledger. No transcripts, user answers or audio in this database."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date, timedelta
 import hashlib
 import re
 import sqlite3
 
-from . import speech_config
+from . import materials, speech_config
 
 MODES = ("shadow", "listening", "dictation", "recall")
 LANGS = ("en-US", "en-GB")
@@ -36,7 +36,11 @@ def _identity(body):
     return key, mode, lang
 
 
-def _write(db, body, today):
+def _task_key(row):
+    return hashlib.sha256(f"{row['id']}/{row['created_at']}/{row['current_version']}/{row['mode']}".encode()).hexdigest()
+
+
+def _write(db, body, today, lessons):
     key, mode, lang = _identity(body)
     outcome = body.get("outcome")
     uid = body.get("attempt_id")
@@ -58,6 +62,9 @@ def _write(db, body, today):
         if opened and opened != (key, mode, lang):
             raise ValueError("提交编号与练习内容不一致")
     card = mode in ("dictation", "recall")
+    # Already committed grades above remain verifiable even after material deletion.
+    if card and not any(row["mode"] == mode and _task_key(row) == key for row in lessons):
+        raise materials.Conflict("材料已变化或已移出练习，请刷新今日学习")
     if card and uid:
         if outcome == "started":
             if not opened:
@@ -86,7 +93,7 @@ def _write(db, body, today):
     return {"saved": True, "duplicate": False, "day": today.isoformat()}
 
 
-def _today(db, store, lang, today):
+def _today(db, lessons, lang, today):
     if lang not in LANGS:
         raise ValueError("无效的练习口音")
     day = today.isoformat()
@@ -99,10 +106,10 @@ def _today(db, store, lang, today):
     opened = {(key, mode): uid for key, mode, uid in db.execute(
         "SELECT task,mode,uid FROM study_open_attempts WHERE lang=? ORDER BY rowid", (lang,))}
     tasks = []
-    if store and store.db_path is not None:
-        for row in store.material_request({"action": "lessons"})["items"]:
+    if lessons:
+        for row in lessons:
             mode = row["mode"]
-            key = hashlib.sha256(f"{row['id']}/{row['created_at']}/{row['current_version']}/{mode}".encode()).hexdigest()
+            key = _task_key(row)
             state = pending.get((key, mode))
             last = db.execute("""SELECT day,outcome FROM study_attempts
                 WHERE task=? AND mode=? AND lang=? ORDER BY day DESC,rowid DESC LIMIT 1""",
@@ -133,13 +140,17 @@ def exchange(store, body, *, write, today=None):
     today = today or date.today()
     path = speech_config.RATE_FILE.with_name("practice.sqlite3")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=2)) as db, db:
+    # Always acquire the materials lock first, then the ledger. A concurrent
+    # revision, deletion or unenrollment cannot slip between validation and commit.
+    needs_plan = not write or body.get("mode") in ("dictation", "recall")
+    plan = store.study_lessons(writing=write) if needs_plan and store and store.db_path is not None else nullcontext(())
+    with plan as lessons, closing(sqlite3.connect(path, timeout=2)) as db, db:
         init(db)
         if write:
             db.execute("BEGIN IMMEDIATE")
-            return _write(db, body, today)
+            return _write(db, body, today, lessons)
         db.execute("BEGIN")  # Keep open cards and completed results on one snapshot.
-        return _today(db, store, body.get("lang"), today)
+        return _today(db, lessons, body.get("lang"), today)
 
 
 def counts(db):

@@ -24,6 +24,49 @@ def post(page, action, **fields):
     }""", [action, fields])
 
 
+def check_stale(a, b):
+    def material(**payload):
+        return b.evaluate("""async data => {
+            const r = await fetch("/api/materials", {method:"POST",
+              headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
+            if (!r.ok) throw Error("HTTP " + r.status);
+            return r.json();
+        }""", {"kind": "sentence", **payload})
+
+    statuses = []
+    for i, change in enumerate(("save", "unenroll", "delete"), 1):
+        mode = "dictation" if i == 2 else "recall"
+        item = material(action="save", base=0, source_text=f"Example {i}.", content="示例")["material"]
+        mid = item["id"]
+        material(action="enroll", id=mid, base=1, mode=mode)
+
+        def tasks():
+            return [t for t in post(a, "today")["tasks"] if t["id"] == mid]
+
+        key = tasks()[0]["task"]
+        data = dict(task=key, mode=mode, attempt_id=str(i+3)*32)
+        post(a, "attempts", **data, outcome="started")
+        material(action=change, id=mid, base=1, mode=mode, content="新版本")
+        statuses.append(a.evaluate("""async body => {
+            const r = await fetch("/api/learning/attempts", {method:"POST",
+              headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+            return r.status;
+        }""", dict(data, outcome="known", lang="en-US")))
+        if change == "save":
+            assert tasks()[0]["status"] == "due" and tasks()[0]["task"] != key
+        else:
+            assert not tasks()
+    a.reload()
+    a.click("#tab-learning")
+    expect(a.locator("#learn-stats")).to_contain_text("累计")
+    print("Stale grades after revision, unenrollment, deletion:", statuses,
+          a.locator("#learn-stats").inner_text())
+    assert statuses == [409, 409, 409]
+    expect(a.locator("#learn-stats")).to_contain_text("累计 2 项")
+    expect(a.locator("#learn-detail")).to_contain_text("复述 1")
+    expect(a.locator("#learn-detail")).to_contain_text("听写 0")
+
+
 def check(browser, origin, store):
     item = store.material_request(dict(action="save", kind="sentence", source_text="A new day.",
                                        direction="en2zh", content="新的一天。", base=0))["material"]
@@ -62,6 +105,7 @@ def check(browser, origin, store):
     expect(a.locator("#learn-detail")).to_contain_text("复述 1")
     expect(a.locator("#learn-stats")).to_contain_text("累计 2 项")
     print("Overlapping recall, next-day resume, stale submission and Learning Center totals passed")
+    check_stale(a, b)
 
 
 if __name__ == "__main__":

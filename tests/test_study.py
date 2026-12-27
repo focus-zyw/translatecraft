@@ -39,6 +39,7 @@ class StudyTests(TestCase):
         return study.exchange(self.store, {"lang": lang}, write=False, today=self.day+timedelta(days=day))
 
     def test_retry_across_midnight_and_first_recall(self):
+        self.data["task"] = self.lesson_key()
         self.send(-1)
         self.assertTrue(self.send()["duplicate"])
         self.send(attempt_id="c"*32, outcome="retry")
@@ -104,14 +105,14 @@ class StudyTests(TestCase):
         self.assertEqual(self.today(1)["tasks"][0]["status"], "started")
         self.assertEqual(learning.summary(self.store)["lifetime"], 1)
 
-    def recall_key(self):
+    def lesson_key(self, mode="recall"):
         item = self.store.material_request(dict(action="save", kind="sentence", source_text="Example",
                                                 content="示例", direction="en2zh", base=0))["material"]
-        self.store.material_request(dict(action="enroll", id=item["id"], base=1, mode="recall"))
+        self.store.material_request(dict(action="enroll", id=item["id"], base=1, mode=mode))
         return self.today()["tasks"][0]["task"]
 
     def test_older_completion_preserves_newer_attempt_across_restart_and_midnight(self):
-        key = self.recall_key()
+        key = self.lesson_key()
         old = dict(task=key, attempt_id="1"*32)
         new = dict(task=key, attempt_id="2"*32)
         self.send(-1, **old, outcome="started")
@@ -136,7 +137,7 @@ class StudyTests(TestCase):
         self.assertEqual(stats["days"][-1]["passed"], 0)
 
     def test_newer_completion_leaves_older_attempt_and_preserves_daily_totals(self):
-        key = self.recall_key()
+        key = self.lesson_key()
         old = dict(task=key, attempt_id="1"*32)
         new = dict(task=key, attempt_id="2"*32)
         self.send(**old, outcome="started")
@@ -154,7 +155,7 @@ class StudyTests(TestCase):
         self.assertEqual([day[k] for k in ("total", "attempts", "recall")], [1, 2, 1])
 
     def test_legacy_pending_table_survives_upgrade_and_resume(self):
-        key = self.recall_key()
+        key = self.lesson_key()
         path = self.root / "practice.sqlite3"
         # Recreate the exact pre-upgrade database in the temporary store.
         with closing(sqlite3.connect(path)) as db, db:
@@ -174,7 +175,7 @@ class StudyTests(TestCase):
             self.assertEqual(len(db.execute("PRAGMA table_info(study_pending)").fetchall()), 5)
 
     def test_legacy_skip_of_one_identified_dictation(self):
-        key = "d"*64
+        key = self.lesson_key("dictation")
         self.send(task=key, mode="dictation", outcome="started")
         study.exchange(self.store, dict(task=key, mode="dictation", lang="en-US", outcome="skip"),
                        write=True)
@@ -183,7 +184,7 @@ class StudyTests(TestCase):
             self.assertEqual(db.execute("SELECT status FROM study_pending").fetchone()[0], "skip")
 
     def test_overlapping_skip_and_concurrent_completion(self):
-        key = self.recall_key()
+        key = self.lesson_key()
         old = dict(task=key, attempt_id="1"*32)
         new = dict(task=key, attempt_id="2"*32)
         for fields in (old, new):
@@ -206,6 +207,65 @@ class StudyTests(TestCase):
             self.assertEqual(sorted(f.result() for f in results), [False, True])
         self.assertEqual(self.today()["tasks"][0]["status"], "done")
         self.assertEqual(learning.summary(self.store)["days"][-1]["attempts"], 1)
+
+    def test_revised_card_rejects_stale_writes_without_touching_current_attempt(self):
+        old = self.lesson_key()
+        mid = self.today()["tasks"][0]["id"]
+        self.send(task=old, outcome="started")
+        self.store.material_request(dict(action="save", kind="sentence", id=mid, base=1, content="新版"))
+        fresh = self.today()["tasks"][0]["task"]
+        self.assertNotEqual(old, fresh)
+        current = dict(task=fresh, attempt_id="c"*32)
+        self.send(**current, outcome="started")
+        for outcome in ("known", "retry", "skip", "started"):
+            with self.assertRaises(materials.Conflict):
+                self.send(task=old, outcome=outcome)
+        self.assertEqual(self.today()["tasks"][0]["attempt_id"], current["attempt_id"])
+        self.assertEqual(learning.summary(self.store)["lifetime"], 0)
+        self.send(**current)
+        self.assertEqual(learning.summary(self.store)["lifetime"], 1)
+
+    def test_material_change_cannot_interleave_with_grading(self):
+        key = self.lesson_key()
+        mid = self.today()["tasks"][0]["id"]
+        write = study._write
+
+        def before_commit(*args):
+            result = write(*args)
+            with closing(sqlite3.connect(self.store.db_path, timeout=0)) as other:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    other.execute("DELETE FROM study_lessons WHERE material_id=?", (mid,))
+            return result
+
+        with patch.object(study, "_write", side_effect=before_commit):
+            self.send(task=key)
+        self.store.material_request(dict(action="unenroll", id=mid, mode="recall", base=1))
+        self.assertTrue(self.send(task=key)["duplicate"])
+        self.assertEqual(learning.summary(self.store)["lifetime"], 1)
+
+    def test_removed_lesson_preserves_only_committed_grades_after_restart(self):
+        key = self.lesson_key("dictation")
+        mid = self.today()["tasks"][0]["id"]
+        grade = dict(task=key, mode="dictation")
+        self.send(**grade)
+        stale = dict(**grade, attempt_id="c"*32)
+        self.send(**stale, outcome="started")
+        self.store.material_request(dict(action="unenroll", id=mid, mode="dictation", base=1))
+        with self.assertRaises(materials.Conflict):
+            self.send(**stale)
+        self.assertTrue(self.send(**grade)["duplicate"])
+        self.store.material_request(dict(action="delete", kind="sentence", id=mid, base=1))
+        self.engine.close()
+        self.engine = TranslationEngine(self.cfg)
+        self.addCleanup(self.engine.close)
+        self.store = self.engine.store
+        self.assertTrue(self.send(**grade)["duplicate"])
+        with self.assertRaises(materials.Conflict):
+            self.send(**stale)
+        self.assertFalse(self.today()["tasks"])
+        stats = learning.summary(self.store)
+        self.assertEqual(stats["lifetime"], 1)
+        self.assertEqual(stats["days"][-1]["attempts"], 1)
 
     def test_material_lifecycle(self):
         save = dict(action="save",kind="sentence",source_text="I can swim.",content="我会游泳",direction="en2zh",base=0)
@@ -266,6 +326,7 @@ class StudyTests(TestCase):
         self.assertEqual(request(dict(action="library", query="Hey"))["items"], [])
 
     def test_workbench_only(self):
+        self.data["task"] = self.lesson_key()
         server=WorkbenchServer(self.cfg,self.engine,port=0,icon_path=self.root/"icon.ico")
         url=server.start()
         self.addCleanup(server.stop)

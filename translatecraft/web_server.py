@@ -384,6 +384,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             try:
                 self._send_json(study.exchange(self.server.engine.store, body, write=path.endswith("/attempts")))
+            except materials.Conflict as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except (OSError, sqlite3.Error):

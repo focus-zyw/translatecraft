@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -135,6 +136,13 @@ class TranslationStore:
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             return materials.capture(self._conn, data, channel)
+
+    @contextmanager
+    def study_lessons(self, *, writing):
+        """Keep enrollment and versions stable until the separate ledger commits."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE" if writing else "BEGIN")
+            yield materials.exchange(self._conn, {"action": "lessons"})["items"]
 
     def material_request(self, data: dict) -> dict:
         with self._lock, self._conn:
