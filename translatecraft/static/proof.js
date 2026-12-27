@@ -100,7 +100,11 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
   enabled.onchange = () => {
     try {
       localStorage.setItem("tc_proof", enabled.checked ? "on" : "off");
-    } catch { /* This session only. */ }
+    } catch {
+      enabled.checked = !enabled.checked;
+      showToast("无法保存英文检查开关，已恢复原设置，请稍后重试");
+      return;
+    }
     applyEnabled();
   };
   function applyEnabled() {

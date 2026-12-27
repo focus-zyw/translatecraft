@@ -12,6 +12,41 @@ from tools.check_web_versions import download
 from translatecraft.engine import TranslationEngine
 
 
+def check_toggle_failure(browser, origin):
+    context = browser.new_context()
+    a, b = context.new_page(), context.new_page()
+    for tab in (a, b):
+        tab.goto(origin)
+        tab.click("#tab-settings")
+    for saved, dialect in ((True, "uk"), (False, "us")):
+        a.evaluate("""() => {
+          const write = Storage.prototype.setItem;
+          window.attempts = 0;
+          Storage.prototype.setItem = function(key, value) {
+            if (key === "tc_proof") {
+              window.attempts++;
+              throw new DOMException("fixture", "QuotaExceededError");
+            }
+            return write.call(this, key, value);
+          };
+        }""")
+        toggle = a.locator("#set-proof")
+        toggle.click()
+        expect(a.locator("#toast")).to_contain_text("无法保存英文检查", timeout=1500)
+        assert toggle.is_checked() == saved
+        a.select_option("#proof-dialect", dialect)
+        expect(b.locator("#proof-dialect")).to_have_value(dialect)
+        assert b.is_checked("#set-proof") == saved
+        assert a.evaluate("window.attempts") == 1
+        a.reload()
+        a.click("#tab-settings")
+        assert toggle.is_checked() == saved
+        toggle.click()
+        expect(b.locator("#set-proof")).to_be_checked(checked=not saved)
+    context.close()
+    print("Failed enable and disable, reload and explicit retry passed")
+
+
 def check_storage_failure(browser, origin):
     context = browser.new_context()
     a, b = context.new_page(), context.new_page()
@@ -208,6 +243,7 @@ def check_delayed(browser, origin):
 
 
 def check(browser, origin, store):
+    check_toggle_failure(browser, origin)
     check_storage_failure(browser, origin)
     check_dictionary(browser, origin)
     page = browser.new_page()
