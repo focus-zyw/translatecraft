@@ -1161,15 +1161,14 @@
     state.paused = false;
   }
 
-  function enqueueRecord(rec, immediate = false) {
+  function queueRecord(rec) {
     if (!currentRecord(rec) || rec.status === "done" || rec.status === "loading" || rec.status === "queued") {
       return;
     }
     const memKey = `${rec.direction || state.resolvedDirection}::${rec.text}`;
     if (state.pageMemCache.has(memKey)) {
       completeRecord(rec, state.pageMemCache.get(memKey));
-      updateFloatingPill();
-      return;
+      return true;
     }
     if (state.paused && !rec.singlePinned) return;
     rec.status = "queued";
@@ -1179,12 +1178,13 @@
     rec.wrap.classList.add("tc-is-loading");
     rec.wrap.textContent = "翻译中…";
     state.queuedIds.add(rec.id);
+    return true;
+  }
+
+  function enqueueRecord(rec, immediate = false) {
+    if (!queueRecord(rec)) return;
     updateFloatingPill();
-    if (immediate) {
-      scheduleFlush(0);
-    } else {
-      scheduleFlush(35);
-    }
+    if (rec.status === "queued") scheduleFlush(immediate ? 0 : 35);
   }
 
   function scheduleFlush(delayMs = 35) {
@@ -1398,12 +1398,21 @@
       rec.wrap.textContent = "翻译失败（点击重试）";
       rec.wrap.title = message;
       rec.wrap.onclick = (e) => {
-        if (!e.isTrusted || rec.status !== "error") return;
+        if (!e.isTrusted || rec.status !== "error" || !currentRecord(rec)) return;
         e.stopPropagation();
-        rec.wrap.onclick = null;
         state.lastError = "";
-        rec.singlePinned = true;
-        enqueueRecord(rec, true);
+        // Queue the failed copies together before the immediate flush deduplicates them.
+        // Single-paragraph mode must never reveal another hidden paragraph.
+        for (const copy of state.elementsById.values()) {
+          if (copy !== rec && (!state.active || copy.status !== "error" ||
+              copy.direction !== rec.direction || copy.text !== rec.text)) continue;
+          copy.singlePinned = true;
+          copy.wrap.onclick = null;
+          copy.wrap.title = "";
+          queueRecord(copy);
+        }
+        updateFloatingPill();
+        if (state.queuedIds.size) scheduleFlush(0);
       };
     });
     updateFloatingPill();

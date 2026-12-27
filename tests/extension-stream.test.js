@@ -388,3 +388,39 @@ test("repeated source edits bound the page cache and keep recently reused transl
   assert.equal(visible.wrap.textContent, "visible");
   assert.equal(sent.length, 1);
 });
+
+test("one trusted retry restores identical failed paragraphs without replaying other errors", () => {
+  const { records, ports, sent } = page();
+  ports[0].onMessage.fire({ type: "error" });
+  records[2].wrap.onclick({ isTrusted: true, stopPropagation() {} });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].items.length, 1);
+  assert.equal(sent[1].items[0].text, "Alpha");
+  assert.deepEqual(records.map(r => r.status), ["loading", "error", "loading"]);
+  ports[1].onMessage.fire({ type: "item", item: { id: sent[1].items[0].id, translation: "ready" } });
+  ports[1].onMessage.fire({ type: "done" });
+  assert.deepEqual(records.map(r => r.status), ["done", "error", "done"]);
+  assert.equal(sent.length, 2);
+});
+
+test("an edited retry target cannot authorize a request for another matching paragraph", () => {
+  const { records, ports, sent } = page();
+  ports[0].onMessage.fire({ type: "error" });
+  records[0].el.childNodes[0].nodeValue = "Edited";
+  records[0].wrap.onclick({ isTrusted: true, stopPropagation() {} });
+  assert.equal(sent.length, 1);
+  assert.equal(records[2].status, "error");
+});
+
+test("retry excludes hidden single-mode copies and other directions", () => {
+  for (const active of [false, true]) {
+    const { records, ports, sent, state } = page();
+    ports[0].onMessage.fire({ type: "error" });
+    state.active = active;
+    records[0].singlePinned = true;
+    if (active) records[2].direction = "zh2en";
+    records[0].wrap.onclick({ isTrusted: true, stopPropagation() {} });
+    assert.equal(sent[1].items.length, 1);
+    assert.deepEqual(records.map(r => r.status), ["loading", "error", "error"]);
+  }
+});
