@@ -68,7 +68,43 @@ def check(browser, origin, store):
         expect(b.locator("#latency-badge")).to_contain_text("缓存命中")
         expect(b.locator("#gear1-prose")).to_contain_text("更新已就绪")
         assert len(calls) == 3
-    print("Concurrent retranslation, cache hit and rejected empty Markdown passed")
+    # Model finishes just after the browser cancels. Observe the real socket
+    # disconnect, then return the late output from a non-cooperative provider.
+    edited, finished, disconnected = Event(), Event(), Event()
+    translate = TranslationEngine.translate
+
+    def tracked(engine, *args, **kwargs):
+        try:
+            return translate(engine, *args, **kwargs)
+        finally:
+            finished.set()
+
+    def interrupted(*, prompt, on_delta, is_cancelled, **kwargs):
+        calls.append(prompt)
+        on_delta("尚未完成")
+        assert edited.wait(10)
+        for _ in range(30):
+            on_delta("迟到的片段")
+            if is_cancelled():
+                disconnected.set()
+                break
+            disconnected.wait(0.05)
+        return "迟到的答案", {}, "fixture"
+
+    with patch.object(TranslationEngine, "translate", tracked), patch.object(
+            TranslationEngine, "_run_turn", side_effect=interrupted):
+        try:
+            a.click("#regenerate-btn")
+            expect(a.locator("#gear1-prose")).to_contain_text("尚未完成")
+            a.fill("#source-input", "Local unsent edit.")
+        finally:
+            edited.set()
+        assert finished.wait(5) and disconnected.is_set()
+        expect(a.locator("#gear1-view")).to_be_hidden()
+        expect(a.locator("#source-input")).to_have_value("Local unsent edit.")
+        verify_saved()
+        assert len(calls) == 4 and all("Local unsent edit." not in prompt for prompt in calls)
+    print("Concurrent retranslation, cache hit, empty Markdown and source edit cancellation passed")
 
 
 if __name__ == "__main__":

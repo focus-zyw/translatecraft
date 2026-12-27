@@ -84,6 +84,24 @@ class TranslationPerformanceTests(unittest.TestCase):
         self.engine.translate("blocked", bypass_cache=True)
         self.assertEqual(self.workers[0].user_turns, 2)
 
+    def test_cancellation_during_final_delta_prevents_cache_and_history_writes(self):
+        for forced in (False, True):
+            text = f"Cancel during final response {forced}."
+            cancelled = Event()
+
+            def late(**kwargs):
+                kwargs["on_delta"]("partial")
+                return "late", {}, "fixture"
+
+            with patch.object(self.engine, "_run_turn", side_effect=late):
+                with self.assertRaises(TurnCancelled):
+                    self.engine.translate(text, bypass_cache=forced, on_delta=lambda _: cancelled.set(),
+                                          is_cancelled=cancelled.is_set)
+            self.assertEqual(self.engine.history(query=text), [])
+            with patch.object(self.engine, "_run_turn", return_value=("fresh", {}, "fixture")) as turn:
+                self.assertEqual(self.engine.translate(text).translation, "fresh")
+                turn.assert_called_once()
+
     def test_cancel_one_listener_keeps_producer_alive(self):
         first = self.start_blocked()
         cancel = Event()

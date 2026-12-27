@@ -756,6 +756,9 @@ class TranslationEngine:
         )
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
+        # A final delta can discover a disconnected client just as the worker returns.
+        # Stop before either the shared or forced path can publish its result.
+        check_cancelled(is_cancelled)
         restored_raw = restore_code_fences(raw_output, code_blocks) if code_blocks else raw_output
         if gear == 1:
             translation, naming = parse_gear1_output(restored_raw)
