@@ -10,6 +10,7 @@ import json
 import mimetypes
 from pathlib import Path
 import re
+import select
 import shutil
 import sqlite3
 import subprocess
@@ -719,8 +720,19 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     client_disconnected.set()
 
         def disconnected() -> bool:
-            # A silent model produces no writes to detect an aborted fetch.
-            if time.monotonic() - last_write >= 1.0:
+            if client_disconnected.is_set():
+                return True
+            idle = time.monotonic() - last_write
+            probe = idle >= 1.0
+            if not probe and idle >= 0.05:
+                # After the request body, readability can signal an aborted fetch.
+                # Probe with a write since half-closed clients may still be listening.
+                try:
+                    probe = bool(select.select([self.connection], [], [], 0)[0])
+                except (ValueError, OSError):
+                    # Descriptors outside select's range retain the idle heartbeat.
+                    pass
+            if probe:
                 _write_event({"type": "ping"})
             return client_disconnected.is_set()
 

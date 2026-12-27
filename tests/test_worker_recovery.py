@@ -53,6 +53,9 @@ class WorkerRecoveryTests(unittest.TestCase):
                 self.assertEqual(worker.user_turns, 0)
 
     def test_idle_stream_detects_disconnected_browser(self):
+        idle = patch("translatecraft.web_server.select.select", return_value=([], [], []))
+        idle.start()
+        self.addCleanup(idle.stop)
         handler = Mock()
         with patch("translatecraft.web_server.time.monotonic", side_effect=[0, 0.2, 1, 1, 1.5, 2]):
             _, disconnected = _WorkbenchHandler._open_ndjson_stream(handler)

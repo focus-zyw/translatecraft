@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import socket
 import tempfile
 from threading import Event
 import unittest
@@ -14,6 +15,25 @@ from translatecraft.engine import TranslationEngine
 
 
 class TranslationPerformanceTests(unittest.TestCase):
+    def test_stream_detects_abort_before_idle_heartbeat(self):
+        from translatecraft.web_server import _WorkbenchHandler
+
+        server, client = socket.socketpair()
+        with server, client, server.makefile("wb", buffering=0) as output:
+            handler = Mock(connection=server, wfile=output)
+            with patch("translatecraft.web_server.time.monotonic", return_value=1) as clock:
+                _, disconnected = _WorkbenchHandler._open_ndjson_stream(handler)
+                # A client can finish sending and still be reading the response.
+                client.shutdown(socket.SHUT_WR)
+                clock.return_value = 1.1
+                self.assertFalse(disconnected())
+                client.close()
+                for tick in (1.2, 1.3, 1.4):
+                    clock.return_value = tick
+                    if disconnected():
+                        break
+                self.assertTrue(disconnected())
+
     def setUp(self):
         # These tests exercise Codex contention with single-word fixtures.
         dictionary = patch("translatecraft.ecdict.lookup", return_value="")
