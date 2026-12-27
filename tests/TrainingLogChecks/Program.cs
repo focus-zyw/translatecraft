@@ -14,6 +14,7 @@ try
 {
     PronunciationLab.CheckDaily(root.FullName, Check);
     await ListeningChecks.Run(root.FullName, Check);
+    ListeningChecks.CheckFirstAttempts(root.FullName, Check);
     await CoachChecks.Run(root.FullName, Check);
     var path = Path.Combine(root.FullName, "training.json");
     var take = new Take(DateTimeOffset.UtcNow, "ship", "en-US", 70, 80, null, null, [new("ship", "ɪ", 60)]);

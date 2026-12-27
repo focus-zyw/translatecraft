@@ -206,6 +206,8 @@ internal sealed class LabCoach
         foreach (var bucket in buckets)
         {
             var firstByItem = bucket
+                // LabHistory stores newest first. Stable time sorting must prefer the earlier append on ties.
+                .Reverse()
                 .OrderBy(r => r.Raw.Time)
                 .GroupBy(r => (PairId: r.Pair!.Id, FrameId: r.Raw.FrameId ?? ""))
                 .Select(g => g.First())

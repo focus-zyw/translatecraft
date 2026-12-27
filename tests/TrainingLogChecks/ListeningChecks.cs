@@ -3,6 +3,36 @@ using TranslateCraft;
 
 internal static class ListeningChecks
 {
+    internal static void CheckFirstAttempts(string root, Action<bool, string> check)
+    {
+        var file = Path.Combine(root, "first-attempts.json");
+        var bank = ContrastBank.Default;
+        var coach = new LabCoach("", new CoachConfig(MinListeningItems: 2, MinListeningErrors: 2));
+        var now = DateTimeOffset.UnixEpoch;
+        var history = new LabHistory(file);
+        // Same recorded instant, with the original word order reversed and no pair id.
+        var reversed = new PairAttempt(now, "sheep", "ship", 0, 1, Lang: "en-US");
+        history.Append(reversed);
+        history.Append(new PairAttempt(now, "ship", "sheep", 1, 1, "pair-ship-sheep", Lang: "en-US"));
+        history.Append(new PairAttempt(now, "sit", "seat", 0, 1, Lang: "en-US"));
+        history.Append(reversed with { Mode = "abx" });
+        history.Append(reversed with { Lang = null, Left = "bit", Right = "beat" });
+        var reopened = new LabHistory(file);
+        var mistakes = reopened.Mistakes(bank, "en-US").Where(m => m.PairId == "pair-ship-sheep").ToList();
+        check(mistakes.Count == 1 && mistakes[0].Mode == "abx", "latest correction clears only reversed blind mistake");
+        var diag = coach.AnalyzeListening(reopened.Items, bank, "en-US", now);
+        check(diag.LegacyUnknownAccentCount == 1 && diag.TotalAttemptsInWindow == 4 &&
+              diag.MaxGroupDistinctItems == 2, "keep unknown accents and ABX out of blind sample");
+        check(diag.Recommendations is [{ Mode: "blind", FirstAttemptErrors: 2, Side0As1Errors: 1,
+              Side1As0Errors: 1, RecommendedPairId: "pair-sit-seat" }],
+              "equal timestamps keep first answers and canonical error directions");
+
+        history.Append(new PairAttempt(now, "sit", "seat", 0, 0, Mode: "abx", Lang: "en-US"));
+        history.Append(new PairAttempt(now, "sit", "seat", 0, 1, Mode: "abx", Lang: "en-US"));
+        diag = coach.AnalyzeListening(new LabHistory(file).Items, bank, "en-US", now);
+        check(!diag.Recommendations.Any(r => r.Mode == "abx"), "late retry error does not count as first ABX answer");
+    }
+
     internal static async Task Run(string root, Action<bool, string> check)
     {
         var file = Path.Combine(root, "listening.json");
