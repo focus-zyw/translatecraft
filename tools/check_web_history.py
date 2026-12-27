@@ -71,6 +71,14 @@ def check(browser, origin, store):
     expect(a.locator("#review-save")).to_contain_text("已保存")
     b.reload()
     expect(b.locator("#review-resume")).to_be_visible()
+    b.click("#tab-history")
+    before = store.review_snapshot()
+    b.once("dialog", lambda dialog: dialog.dismiss())
+    with b.expect_event("dialog") as warning:
+        b.click("#review-start")
+    assert "替换未完成" in warning.value.message
+    expect(b.locator("#review")).not_to_be_visible()
+    assert store.review_snapshot() == before
     b.click("#review-resume")
     for page in (a, b):
         expect(page.locator("#review-source")).to_have_text("Favorite example")
@@ -92,6 +100,21 @@ def check(browser, origin, store):
     b.click("#review-action")
     b.click("#review-action")
     expect(b.locator("#review-save")).to_contain_text("已保存")
+    assert store.load_review() == []
+    assert list(store.learning_counts()[0].values()) == [(2, 1)]
+    # A's history still lists the favorite. B removes it before A starts another round.
+    a.click("#review-close")
+    b.click("#review-close")
+    b.click("#tab-history")
+    row(b, "Favorite example").get_by_label("取消收藏此记录").click()
+    expect(b.locator("#toast")).to_contain_text("已取消收藏")
+    with a.expect_response(lambda r: r.url.endswith("/api/review") and r.request.method == "POST") as stale:
+        a.click("#review-start")
+    assert stale.value.status == 409, stale.value.status
+    expect(a.locator("#review-save")).to_contain_text("其他窗口")
+    a.click("#review-close")
+    expect(a.locator("#review-start")).to_be_disabled()
+    expect(row(a, "Favorite example").get_by_label("收藏此记录", exact=True)).to_be_visible()
     assert store.load_review() == []
     assert list(store.learning_counts()[0].values()) == [(2, 1)]
     print("History cleanup, retained materials, conflicting favorite grades and resume passed")

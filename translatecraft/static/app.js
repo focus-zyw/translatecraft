@@ -904,15 +904,20 @@
     }).catch(error => {
       if (version !== reviewVersion) return;
       reviewSave.textContent = error.message === "conflict"
-        ? "其他窗口已更新进度，请关闭后重新打开复习。" : "保存失败，刷新后可能丢失进度";
+        ? "其他窗口已更新收藏或进度，请关闭后重新打开复习。" : "保存失败，刷新后可能丢失进度";
       // Keep the current round's base frozen while it is visible. The optimistic
       // Resume button must reflect the persisted round once this dialog closes.
       reviewNeedsReload = true;
       if (!review.open) {
         showToast(reviewSave.textContent);
-        loadReview();
+        reloadReviewState();
       }
     });
+  }
+
+  function reloadReviewState() {
+    loadReview();
+    refreshHistory(historyPage);
   }
 
   function showCard() {
@@ -967,7 +972,7 @@
   document.getElementById("review-close").addEventListener("click", () => review.close());
   review.addEventListener("close", () => {
     speech.move(false);
-    if (reviewNeedsReload) loadReview();
+    if (reviewNeedsReload) reloadReviewState();
     round = [];
     retry = [];
     reviewAnswer.textContent = "";

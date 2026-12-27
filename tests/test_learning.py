@@ -7,6 +7,7 @@ from unittest.mock import patch
 from translatecraft import learning, practice, speech_config
 from translatecraft.cache import TranslationResult
 from translatecraft.storage import TranslationStore
+from translatecraft.materials import Conflict
 
 
 class LearningTests(unittest.TestCase):
@@ -79,6 +80,21 @@ class LearningTests(unittest.TestCase):
                 self.store.save_review(cards)  # A stale window submits the removed card.
                 self.assertEqual(self.store.load_review(), [])
                 self.assertEqual(self.store.list_records(starred_only=True)[0]["id"], ids[0])
+
+    def test_stale_favorites_cannot_replace_an_existing_round_with_a_partial_one(self):
+        ids = []
+        for text in ("first", "second"):
+            key = self.store.record(TranslationResult(text, "en2zh", 1, "demo", "", "例"))
+            self.store.set_starred(key, True)
+            ids.append(key)
+        cards = [dict(id=key, grade="pending") for key in ids]
+        self.store.save_review(cards[:1])
+        self.store.set_starred(ids[1], False)
+        before = self.store.review_snapshot()
+        with self.assertRaises(Conflict):
+            self.store.save_review([dict(cards[0], grade="known"), cards[1]], base=before[0])
+        self.assertEqual(self.store.review_snapshot(), before)
+        self.assertEqual(self.store.learning_counts()[0], {})
 
     def test_concurrent_grades_count_once_across_connections(self):
         from concurrent.futures import ThreadPoolExecutor

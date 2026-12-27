@@ -452,10 +452,14 @@ class TranslationStore:
                 raise materials.Conflict("复习进度已变化，请重新打开收藏复习。")
             previous = dict(self._conn.execute("SELECT record_id,grade FROM review_round"))
             self._conn.execute("DELETE FROM review_round")
-            self._conn.executemany("""
+            inserted = self._conn.executemany("""
                 INSERT INTO review_round(position, record_id, grade)
                 SELECT ?, id, ? FROM translation_records WHERE id = ? AND starred = 1
             """, [(i, c["grade"], c["id"]) for i, c in enumerate(cards)])
+            # A stale history page can start a new round with a fresh revision
+            # but removed favorites. Roll back instead of saving a partial round.
+            if base is not None and inserted.rowcount != len(cards):
+                raise materials.Conflict("收藏已变化，请刷新历史记录后重新复习。")
             graded = [grade for key, grade in self._conn.execute("SELECT record_id,grade FROM review_round")
                       if previous.get(key) == "pending" and grade != "pending"]
             if graded:
