@@ -519,6 +519,16 @@
       return;
     }
 
+    // File bytes can grow during UTF-8 conversion and JSON escaping. Bound serialization too.
+    const request = { text, gear: state.gear, direction: state.direction, bypass_cache: Boolean(bypassCache) };
+    const limit = 512000;
+    const body = text.length <= limit ? JSON.stringify(request) : null;
+    if (body === null || new Blob([body]).size > limit) {
+      els.errorBanner.textContent = `翻译请求超过 ${limit} 字节（含 UTF-8 编码和 JSON 转义），请分段翻译。原文已保留。`;
+      els.errorBanner.hidden = false;
+      return;
+    }
+
     if (state.abortController) {
       state.abortController.abort();
     }
@@ -558,11 +568,10 @@
     }
 
     try {
-      const request = { text, gear: state.gear, direction: state.direction, bypass_cache: Boolean(bypassCache) };
       const resp = await fetch("/api/translate/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
+        body,
         signal: controller.signal,
       });
       const result = await readTranslationStream(resp, controller.signal, (ev) => {

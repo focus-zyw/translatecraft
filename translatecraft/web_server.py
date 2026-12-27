@@ -33,6 +33,7 @@ from .win32_integration import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_JSON_BYTES = 512_000
 MAX_TUTOR_CHARS = 6000
 _EXT_ORIGIN_RE = re.compile(r"^(?:chrome-extension|moz-extension|extension)://[a-zA-Z0-9._-]+$")
 
@@ -169,11 +170,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_json_body(self, limit=512_000) -> dict:
+    def _content_length(self) -> int:
         try:
-            length = int(self.headers.get("Content-Length", "0"))
+            return int(self.headers.get("Content-Length", "0"))
         except ValueError:
-            return {}
+            return 0
+
+    def _read_json_body(self, limit=MAX_JSON_BYTES) -> dict:
+        length = self._content_length()
         if length <= 0 or length > limit:
             return {}
         raw = self.rfile.read(length)
@@ -837,6 +841,11 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             write_event({"type": "error", "error": str(exc)})
 
     def _handle_translate_stream(self) -> None:
+        if self._content_length() > MAX_JSON_BYTES:
+            self.close_connection = True
+            self._send_json({"error": f"翻译请求超过 {MAX_JSON_BYTES} 字节（含 UTF-8 编码和 JSON 转义），请分段翻译。"},
+                            status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return
         body = self._read_json_body()
         text = str(body.get("text", "")).strip()
         gear = 2 if int(body.get("gear", 1)) == 2 else 1

@@ -30,6 +30,23 @@ class WorkerRecoveryTests(unittest.TestCase):
         worker.warmed = True
         return worker
 
+    def test_oversize_translation_rejected_before_reading(self):
+        handler = object.__new__(_WorkbenchHandler)
+        handler.rfile = Mock()
+        handler._send_json = Mock()
+        for size in (512001, 2**40):
+            handler.headers = {"Content-Length": str(size)}
+            handler._handle_translate_stream()
+            self.assertEqual(handler._send_json.call_args.kwargs["status"], 413)
+            self.assertIn("512000", handler._send_json.call_args.args[0]["error"])
+            self.assertTrue(handler.close_connection)
+        handler.rfile.read.assert_not_called()
+        handler.headers = {"Content-Length": "2"}
+        handler.rfile.read.return_value = b"{}"
+        handler._handle_translate_stream()
+        self.assertEqual(handler._send_json.call_args.kwargs["status"], 400)
+        self.assertIn("不能为空", handler._send_json.call_args.args[0]["error"])
+
     def test_cancel_waiting_for_busy_session(self):
         worker = self.worker()
         with ThreadPoolExecutor(1) as pool, worker.lock:
