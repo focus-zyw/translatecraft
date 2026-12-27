@@ -504,11 +504,50 @@ def parse_gear2_output(raw: str) -> dict:
     }
 
 
-_BATCH_PREFIX_RE = re.compile(r"(?:^|\n)[ \t]*@@(\d+)@@[ \t]*")
+_BATCH_PREFIX_RE = re.compile(r"(?:^|\n)[ \t]*@@([+-]?\d+)@@[ \t]*")
 _BATCH_COMPLETE_ITEM_RE = re.compile(
     r"<<<TC_ITEM_(\d+)>>>[ \t]*\r?\n?([\s\S]*?)\r?\n?[ \t]*<<<TC_END_\1>>>"
 )
 _BATCH_START_ITEM_RE = re.compile(r"<<<TC_ITEM_(\d+)>>>")
+
+
+def contains_batch_marker(text: str) -> bool:
+    """Keep literal protocol markers out of numbered multi-paragraph prompts."""
+    return bool(re.search(r"@@[+-]?\d+@@|<<<TC_(?:ITEM|END)_\d+>>>", text))
+
+
+def checked_batch_segments(
+    raw: str, size: int, *, final: bool,
+) -> tuple[dict[int, str], tuple[int, str] | None, bool]:
+    """Return unambiguous segments and whether the response has structural errors."""
+    prefixes = list(_BATCH_PREFIX_RE.finditer(raw))
+    legacy = list(_BATCH_START_ITEM_RE.finditer(raw))
+    if prefixes and legacy:
+        return {}, None, True
+    markers = prefixes or legacy
+    seen, invalid = set(), set()
+    for marker in markers:
+        index = int(marker[1])
+        if index in seen or not 0 <= index < size:
+            invalid.add(index)
+        seen.add(index)
+
+    complete, active = parse_batch_streaming(raw)
+    if active and prefixes and final:
+        complete[active[0]] = active[1]
+        active = None
+    if not prefixes and final:
+        # Legacy segments require a matching end marker.
+        invalid.update(seen - complete.keys())
+    invalid.update(i for i, text in complete.items() if contains_batch_marker(text))
+    if prefixes and len(complete) < size:
+        # A missing prefix can leave two paragraphs joined under the first ID.
+        invalid.update(i for i, text in complete.items() if "\n" in text)
+    if active and contains_batch_marker(active[1]):
+        invalid.add(active[0])
+    if active and (active[0] in invalid or (prefixes and "\n" in active[1] and len(seen) < size)):
+        active = None
+    return {i: text for i, text in complete.items() if i not in invalid}, active, bool(invalid)
 
 
 def build_batch_turn_prompt(

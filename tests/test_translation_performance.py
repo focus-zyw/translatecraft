@@ -327,6 +327,40 @@ class TranslationPerformanceTests(unittest.TestCase):
         self.assertEqual(result.translation, source)
         self.assertEqual(self.engine.history()[0]["translation"], source)
 
+    def test_batch_ambiguous_indices_do_not_publish_or_retry(self):
+        items = [{"text": "First."}, {"text": "Second."}]
+        for raw, valid in (("@@0@@ wrong\n@@0@@ duplicate\n@@1@@ second", ["second"]),
+                           ("@@0@@ first\n@@7@@ wrong", ["first"]),
+                           ("@@0@@ first\n@@-1@@ wrong", ["first"]),
+                           ("<<<TC_ITEM_0>>>first<<<TC_END_0>>>\n<<<TC_ITEM_0>>>other<<<TC_END_0>>>", []),
+                           ("<<<TC_ITEM_0>>>first<<<TC_ITEM_1>>>wrong<<<TC_END_0>>>", []),
+                           ("@@0@@ first @@1@@ second", []),
+                           ("@@0@@ first\nuntagged second", [])):
+            with self.subTest(raw=raw):
+                def provider(**kwargs):
+                    kwargs["on_delta"](raw)
+                    return raw, {}, "fixture"
+
+                emitted, previews = [], []
+                with patch.object(self.engine, "_run_turn", side_effect=provider) as turn:
+                    with self.assertRaises(WorkerStreamError):
+                        self.engine.translate_batch(items, bypass_cache=True, record_history=True,
+                                                    on_item=emitted.append, on_partial=previews.append)
+                    turn.assert_called_once()
+                self.assertEqual([r["translation"] for r in emitted], valid)
+                self.assertTrue(all(p["text"] in valid for p in previews))
+                self.assertTrue(all(r["translation"] in ("first", "second") for r in self.engine.history()))
+
+    def test_batch_clean_missing_index_recovers_only_missing_source(self):
+        items = [{"text": "First."}, {"text": "Second."}, {"text": "Third."}]
+        with patch.object(self.engine, "_run_turn", side_effect=[
+            ("@@2@@ third\n@@0@@ first", {}, "fixture"), ("second", {}, "fixture")
+        ]) as turn:
+            result = self.engine.translate_batch(items)
+            self.assertEqual([r["translation"] for r in result], ["first", "second", "third"])
+            self.assertEqual(turn.call_count, 2)
+            self.assertIn("Second.", turn.call_args.kwargs["prompt"])
+
     def test_batch_fences_shared_with_manual(self):
         code = "~~~sh\necho hello\n~~~"
         source = "Run this:\n" + code

@@ -30,8 +30,8 @@ from .prompts import (
     detect_direction,
     is_markdown_text,
     is_short_concept,
-    parse_batch_output,
-    parse_batch_streaming,
+    checked_batch_segments,
+    contains_batch_marker,
     parse_gear1_output,
     parse_gear2_output,
     pick_analysis_target,
@@ -936,7 +936,7 @@ class TranslationEngine:
         # while streaming @@0@@, @@1@@, ... out immediately in reading order; fan out to Slot 1 only when > 1 batch!
         tasks: list[tuple[int, str, list[tuple[str, list[dict]]]]] = []
         slot_cursor = 0
-        protected_documents = set()
+        isolated_documents = set()
 
         for direction in ("en2zh", "zh2en"):
             unique_items = [
@@ -949,8 +949,8 @@ class TranslationEngine:
             cur_chars = 0
             for txt, grp in unique_items:
                 # Keep document placeholders out of the numbered paragraph protocol.
-                if ("```" in txt or "~~~" in txt) and protect_code_fences(txt)[1]:
-                    protected_documents.add(txt)
+                if contains_batch_marker(txt) or (("```" in txt or "~~~" in txt) and protect_code_fences(txt)[1]):
+                    isolated_documents.add(txt)
                     tasks.append((slot_cursor % concurrency, direction, [(txt, grp)]))
                     slot_cursor += 1
                     continue
@@ -974,7 +974,7 @@ class TranslationEngine:
             if len(shard) == 1:
                 txt, grp = shard[0]
                 t0 = time.perf_counter()
-                fenced = txt in protected_documents
+                isolated = txt in isolated_documents
                 last_p = [0.0]
 
                 def _single_delta(partial_raw: str) -> None:
@@ -983,13 +983,13 @@ class TranslationEngine:
                     now = time.perf_counter()
                     if now - last_p[0] < 0.06:
                         return
-                    preview = partial_raw.strip() if fenced else partial_raw.split("NAMING:")[0].strip()
+                    preview = partial_raw.strip() if isolated else partial_raw.split("NAMING:")[0].strip()
                     if preview:
                         last_p[0] = now
                         for entry in grp:
                             on_partial({"id": entry["id"], "text": preview})
 
-                if fenced:
+                if isolated:
                     tr = self._translate_uncached(txt, 1, direction, glossary_snap, _single_delta,
                                                   is_cancelled, preferred_slot=slot_id)
                     writers[(direction, txt)](tr, cache=True, history=record_history)
@@ -1074,7 +1074,7 @@ class TranslationEngine:
                 # Keep even closed segments provisional until the turn succeeds.
                 if on_partial is None:
                     return
-                completed, active = parse_batch_streaming(partial)
+                completed, active, _ = checked_batch_segments(partial, len(shard), final=False)
                 now = time.perf_counter()
                 if active and now - last_partial_ts.get(active[0], -1) >= 0.06:
                     completed.setdefault(*active)
@@ -1093,9 +1093,12 @@ class TranslationEngine:
                 on_delta=_on_batch_delta,
                 is_cancelled=is_cancelled,
             )
-            final_map = parse_batch_output(raw_output, include_incomplete=True)
+            final_map, _, invalid = checked_batch_segments(raw_output, len(shard), final=True)
             for local_idx, out_txt in sorted(final_map.items()):
                 _store_and_emit(local_idx, out_txt)
+
+            if invalid:
+                raise WorkerStreamError("批量译文的段落编号异常，请重试未完成的段落。")
 
             # Safety net: recover any paragraph whose prefix was omitted by the model
             for local_idx, (src_txt, grp) in enumerate(shard):
