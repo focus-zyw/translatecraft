@@ -1,15 +1,16 @@
 """Exercise overlapping desktop study requests and the browser Learning Center."""
 
 import argparse
+import sqlite3
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from playwright.sync_api import expect
+from playwright.sync_api import Error, expect
 
 from tools.check_web_practice import run
-from translatecraft import learning, study
+from translatecraft import learning, speech_config, study
 from translatecraft.engine import TranslationEngine
 
 
@@ -119,7 +120,30 @@ def check(browser, origin, store):
         clock.today.return_value = yesterday
         send(a, old, "started")
         send(b, new, "started")
-        assert not send(a, old, "known")["duplicate"]
+        # Lose the acknowledgement after commit. The next client must be able to verify it.
+        def drop(route):
+            assert route.fetch().ok
+            route.abort()
+        a.route("**/api/learning/attempts", drop, times=1)
+        try:
+            send(a, old, "known")
+        except Error as exc:
+            assert "Failed to fetch" in str(exc)
+        else:
+            raise AssertionError("Expected lost response")
+        # Fail after deleting the open marker but before committing the second grade.
+        with sqlite3.connect(speech_config.RATE_FILE.with_name("practice.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER fail_grade BEFORE INSERT ON study_attempts
+                          BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+        try:
+            send(b, new, "retry")
+        except Error as exc:
+            assert "HTTP 503" in str(exc)
+        else:
+            raise AssertionError("Expected failed write")
+        with db:
+            db.execute("DROP TRIGGER fail_grade")
+        db.close()
         task = post(b, "today")["tasks"][0]
         assert (task["status"], task["attempt_id"]) == ("started", new)
         a.click("#tab-learning")
@@ -127,11 +151,14 @@ def check(browser, origin, store):
     b.reload()
     task = post(b, "today")["tasks"][0]
     assert (task["status"], task["attempt_id"]) == ("started", new)
-    assert send(a, old, "known")["day"] == yesterday.isoformat()
+    verified = send(a, old, "known")
+    assert verified["duplicate"] and verified["day"] == yesterday.isoformat()
     b.click("#tab-learning")
     expect(b.locator("#learn-detail")).to_contain_text("复述 0")
     send(b, task["attempt_id"], "started")
-    assert not send(b, new, "retry")["duplicate"]
+    result = post(b, "attempts", task=key, mode="recall", attempt_id=new,
+                  outcome="retry", day="1999-12-31")
+    assert not result["duplicate"] and result["day"] == date.today().isoformat(), result
     assert send(a, new, "retry")["duplicate"]
     assert post(a, "today")["tasks"][0]["status"] == "done"
     a.reload()

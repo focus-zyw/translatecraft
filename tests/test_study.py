@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import sqlite3
-from threading import Barrier
+from threading import Barrier, Event
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -111,6 +111,43 @@ class StudyTests(TestCase):
                                                 content="示例", direction="en2zh", base=0))["material"]
         self.store.material_request(dict(action="enroll", id=item["id"], base=1, mode=mode))
         return self.today()["tasks"][0]["task"]
+
+    def test_retry_waiting_for_ledger_lock_uses_acceptance_day(self):
+        self.data["task"] = self.lesson_key()
+        self.send(-1, outcome="started")
+        path = self.root / "practice.sqlite3"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("""CREATE TRIGGER fail_grade BEFORE INSERT ON study_attempts
+                          BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.send(-1)
+            db.execute("DROP TRIGGER fail_grade")
+        self.engine.close()
+        self.engine = TranslationEngine(self.cfg)
+        self.addCleanup(self.engine.close)
+        self.store = self.engine.store
+        self.assertEqual(self.today(-1)["tasks"][0]["attempt_id"], self.data["attempt_id"])
+
+        waiting = Event()
+        connect = sqlite3.connect
+
+        def traced(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(lambda sql: waiting.set() if sql == "BEGIN IMMEDIATE" else None)
+            return db
+
+        with closing(connect(path)) as blocker, ThreadPoolExecutor(1) as pool, \
+                patch.object(study, "date", wraps=date) as clock, patch.object(sqlite3, "connect", traced):
+            clock.today.return_value = self.day - timedelta(days=1)
+            with blocker:
+                blocker.execute("BEGIN IMMEDIATE")
+                retry = pool.submit(study.exchange, self.store, self.data, write=True)
+                self.assertTrue(waiting.wait(2))
+                clock.today.return_value = self.day
+            result = retry.result(timeout=3)
+        self.assertEqual(result["day"], self.day.isoformat())
+        self.assertTrue(self.send(1)["duplicate"])
+        self.assertEqual(learning.summary(self.store)["lifetime"], 1)
 
     def test_older_completion_preserves_newer_attempt_across_restart_and_midnight(self):
         key = self.lesson_key()

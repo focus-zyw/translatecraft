@@ -147,7 +147,6 @@ def _today(db, lessons, lang, today):
 
 
 def exchange(store, body, *, write, today=None):
-    today = today or date.today()
     path = speech_config.RATE_FILE.with_name("practice.sqlite3")
     path.parent.mkdir(parents=True, exist_ok=True)
     # Always acquire the materials lock first, then the ledger. A concurrent
@@ -158,9 +157,11 @@ def exchange(store, body, *, write, today=None):
         init(db)
         if write:
             db.execute("BEGIN IMMEDIATE")
-            return _write(db, body, today, lessons)
+            # A retry may wait across midnight for either database. Use the local
+            # acceptance day under the write lock. Duplicates keep their stored day.
+            return _write(db, body, today or date.today(), lessons)
         db.execute("BEGIN")  # Keep open cards and completed results on one snapshot.
-        return _today(db, lessons, body.get("lang"), today)
+        return _today(db, lessons, body.get("lang"), today or date.today())
 
 
 def counts(db):
