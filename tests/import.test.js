@@ -7,7 +7,8 @@ const source = fs.readFileSync(require.resolve("../translatecraft/static/app.js"
 function fixture() {
   const readers = [], messages = [], sourceInput = { value: "original" };
   const context = {
-    FileReader: class { readAsText(file) { this.result = file.name; readers.push(this); } },
+    TextDecoder,
+    FileReader: class { readAsArrayBuffer(file) { this.result = Buffer.from(file.name); readers.push(this); } },
     els: { sourceInput }, state: {}, showToast: text => messages.push(text), updateCounter() {},
   };
   const start = source.indexOf("  function loadMarkdownFile(");
@@ -40,4 +41,18 @@ test("read failure leaves source intact and reports the failure", () => {
   app.readers[0].onerror();
   assert.equal(app.sourceInput.value, "original");
   assert.match(app.messages.at(-1), /读取失败/);
+});
+
+test("invalid file bytes preserve the draft while valid replacement characters and BOMs import", () => {
+  for (const [bytes, expected] of [
+    [[0x61, 0xff], null], [[0xff, 0xfe, 0x41], null], [[0xfe, 0xff, 0, 65], "A"],
+    [[0xff, 0xfe, 65, 0], "A"], [Buffer.from("\uFEFF中文�"), "中文�"],
+  ]) {
+    const app = fixture();
+    app.load("fixture.md");
+    app.readers[0].result = Uint8Array.from(bytes);
+    app.readers[0].onload();
+    assert.equal(app.sourceInput.value, expected ?? "original");
+    if (expected === null) assert.match(app.messages.at(-1), /UTF-8/);
+  }
 });

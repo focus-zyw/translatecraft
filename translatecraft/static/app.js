@@ -664,13 +664,22 @@
         showToast("原文已修改，未导入文件。请确认后重新导入。");
         return;
       }
-      els.sourceInput.value = String(reader.result || "");
+      const bytes = new Uint8Array(reader.result);
+      // Keep FileReader's UTF-16 BOM support, but never silently replace invalid bytes.
+      const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
+        : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
+      try {
+        els.sourceInput.value = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+      } catch {
+        showToast("文件编码无效，已保留原文。请另存为 UTF-8 后重新导入。");
+        return;
+      }
       state.direction = "auto";
       updateCounter();
       showToast(`✓ 已导入 ${file.name}`);
       if (state.sourcePreview) renderSourcePreview();
     };
-    reader.readAsText(file, "utf-8");
+    reader.readAsArrayBuffer(file);
   }
 
   function exportMarkdown() {
