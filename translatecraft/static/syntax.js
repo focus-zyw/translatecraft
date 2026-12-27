@@ -1,5 +1,5 @@
 // The API's half-open token ranges refer to the complete sentence, never the folded view.
-function createSyntaxTree(grammar, source, showLevel) {
+function createSyntaxTree(grammar, source, showLevel, verifiedPost) {
   const byId = id => document.getElementById("syntax-" + id);
   const toggle = byId("toggle"), panel = byId("panel"), picker = byId("sentence");
   const structure = byId("structure");
@@ -166,10 +166,7 @@ function createSyntaxTree(grammar, source, showLevel) {
     request = new AbortController();
     const { signal } = request;
     try {
-      const response = await fetch("/api/grammar", {
-        method: "POST", signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, tree_index: index }),
-      });
+      const response = await verifiedPost("/api/grammar", JSON.stringify({ ...payload, tree_index: index }), signal);
       const data = await response.json();
       if (signal.aborted) return;
       if (!response.ok || !data.tree) throw new Error(data.error || "句法树不可用");

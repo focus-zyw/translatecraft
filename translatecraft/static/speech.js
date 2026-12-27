@@ -25,7 +25,7 @@ function speechChunks(input) {
   return chunks;
 }
 
-function createSpeechPlayer(getText, nextCard = () => null) {
+function createSpeechPlayer(getText, nextCard, verifiedPost) {
   const byId = id => document.getElementById(id);
   const bar = byId("speech-bar");
   const source = byId("speak-source");
@@ -64,10 +64,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   }
 
   async function exchange(body) {
-    const response = await fetch("/api/practice", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body), keepalive: true, signal: AbortSignal.timeout(3000),
-    });
+    const response = await verifiedPost("/api/practice", JSON.stringify(body), AbortSignal.timeout(3000), { keepalive: true });
     if (!response.ok) throw Object.assign(new Error(), { status: response.status });
     return response.json();
   }
@@ -262,10 +259,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       cache.set(body, blob);
       return blob;
     }
-    const resp = await fetch("/api/speech", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body, signal: track.abort.signal,
-    });
+    const resp = await verifiedPost("/api/speech", body, track.abort.signal);
     if (!resp.ok) {
       const data = await resp.json().catch(() => ({}));
       throw new Error(data.error || "朗读请求失败");
@@ -429,7 +423,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
       }
     } catch (err) {
       if (track.paused) return;
-      if (track.provider === "azure" && err.name !== "NotAllowedError") {
+      if (track.provider === "azure" && err.name !== "NotAllowedError" && err.name !== "WorkbenchUnavailable") {
         return useLocal(track, err.message || "云端不可用");
       }
       if (current === track) stop(err.name === "NotAllowedError" ? "请点击朗读按钮开始播放" : err.message, true);
@@ -562,7 +556,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
   async function refreshRate() {
     const update = rateListener();
     try {
-      const { rate } = await (await fetch("/api/speech/rate")).json();
+      const { rate } = await (await fetch("/api/speech/rate", { redirect: "error", credentials: "omit" })).json();
       update(rate);
     } catch {}
   }
@@ -576,9 +570,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
     applyRate();
     const rate = Number(speed.value);
     saving = saving.then(async () => {
-      const response = await fetch("/api/speech/rate", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rate }),
-      });
+      const response = await verifiedPost("/api/speech/rate", JSON.stringify({ rate }));
       if (!response.ok) throw new Error();
     }).catch(() => status("语速仅保存在此浏览器，未同步到本机", true))
       .finally(() => { --writes; });
@@ -586,7 +578,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
 
   provider.value = "local";
   provider.title = "配置 Azure 请运行项目目录中的 setup_azure_speech.cmd";
-  fetch("/api/speech").then(r => r.json()).then(data => {
+  fetch("/api/speech", { redirect: "error", credentials: "omit" }).then(r => r.json()).then(data => {
     if (data.azure) {
       provider.title = "本机语音离线合成，Azure 朗读会发送文字到云端";
       provider.options[1].disabled = false;
@@ -599,9 +591,7 @@ function createSpeechPlayer(getText, nextCard = () => null) {
     )) provider.value = "local";
     stop();
     if (provider.value === "azure") {
-      fetch("/api/speech/warm", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-      }).catch(() => {});
+      verifiedPost("/api/speech/warm", "{}").catch(() => {});
     }
   });
   window.addEventListener("pagehide", () => {

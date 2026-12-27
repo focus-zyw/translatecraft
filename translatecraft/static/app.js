@@ -527,16 +527,16 @@
     } catch {
       signal?.throwIfAborted();
     }
-    throw new Error("未确认本机工作台，未发送内容。请重启工作台后手动重试。若端口已变，请复制草稿并打开新地址。");
+    throw new DOMException("未确认本机工作台，未发送内容。请重启工作台后手动重试。若端口已变，请复制草稿并打开新地址。", "WorkbenchUnavailable");
   }
 
-  async function verifiedPost(url, body, signal, stillCurrent) {
+  async function verifiedPost(url, body, signal, { stillCurrent, keepalive = false } = {}) {
     await workbenchStatus(signal);
     signal?.throwIfAborted();
     if (stillCurrent && !stillCurrent()) throw new DOMException("请求已取消", "AbortError");
     return fetch(url, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body, signal, credentials: "omit", redirect: "error",
+      body, signal, keepalive, credentials: "omit", redirect: "error",
     });
   }
 
@@ -886,7 +886,7 @@
     const next = round[cardIndex + 1];
     if (!review.open || !listenOnly.checked || !next) return null;
     return { text: next.source_text, lang: next.direction === "zh2en" ? "zh-CN" : "en-US" };
-  });
+  }, verifiedPost);
   try { listenOnly.checked = localStorage.getItem("tc-listen-only") === "1"; } catch {}
   listenOnly.addEventListener("change", () => {
     try { localStorage.setItem("tc-listen-only", listenOnly.checked ? "1" : "0"); } catch {}
@@ -1747,7 +1747,7 @@
     grammar.collect(tokens, "本地结构分析", lines.join("\n"),
       ["中文语法结构树", ...clauses.map(c => c.label + " · " + c.role + " · " + c.omission)].join("\n"));
   };
-  const syntax = createSyntaxTree(grammar, els.sourceInput, showGrammarLevel);
+  const syntax = createSyntaxTree(grammar, els.sourceInput, showGrammarLevel, verifiedPost);
   const clauseView = createClauseView(grammar, syntax);
   grammar.clearClause = clauseView.clear;
 
@@ -1838,11 +1838,8 @@
     grammar.button.disabled = grammar.core.disabled = grammar.next.disabled = grammar.all.disabled = true;
     grammar.status.textContent = "正在本地分析，首次加载模型可能需要几秒…";
     try {
-      const response = await fetch("/api/grammar", {
-        method: "POST", signal: controller.signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: source, translation, direction: state.direction }),
-      });
+      const response = await verifiedPost("/api/grammar",
+        JSON.stringify({ text: source, translation, direction: state.direction }), controller.signal);
       const data = await response.json();
       if (controller.signal.aborted) return;
       if (!response.ok || !data.sentences?.length) throw new Error(data.error || "未识别到英文句子");

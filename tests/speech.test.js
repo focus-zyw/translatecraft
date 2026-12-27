@@ -43,13 +43,14 @@ function fixture(sample = "Hello", nextCard, practiceApi) {
       load() {}
     },
     fetch(url, opts) {
-      if (!opts) return Promise.resolve({ json: () => ({ azure: true }) });
+      if (!opts?.body) return Promise.resolve({ json: () => ({ azure: true }) });
       if (url === "/api/practice" && practiceApi) return practiceApi(JSON.parse(opts.body));
       if (url !== "/api/speech") {
         controls.push({ url, body: JSON.parse(opts.body) });
         return Promise.resolve({ ok: true });
       }
-      return new Promise(resolve => requests.push({
+      return new Promise((resolve, reject) => requests.push({
+        reject,
         ...JSON.parse(opts.body), signal: opts.signal,
         finish() { resolve({ ok: true, blob: async () => new Blob(["sound"]) }); },
       }));
@@ -57,7 +58,7 @@ function fixture(sample = "Hello", nextCard, practiceApi) {
   });
   const player = vm.runInContext(source + "\ncreateSpeechPlayer", context)(translated => ({
     text: translated ? "译文" : sample, lang: translated ? "zh-CN" : "en-US",
-  }), nextCard);
+  }), nextCard || (() => null), (url, body, signal) => context.fetch(url, { body, signal }));
   return { player, el, requests, played, controls };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -401,3 +402,15 @@ for (const [session, conflict, confirmed] of [["run", false, true], ["other", fa
     assert.match(el("speech-info").textContent, confirmed ? /训练完成/ : /未确认/);
   });
 }
+
+test("unverified workbench does not retry a cloud request with another voice", async () => {
+  const { player, el, requests, played } = fixture();
+  el("speech-provider").value = "azure";
+  el("speech-provider").change();
+  player.speak();
+  requests[0].reject(new DOMException("Unavailable", "WorkbenchUnavailable"));
+  await tick();
+  assert.deepEqual(requests.map(r => r.provider), ["azure"]);
+  assert.equal(played.length, 0);
+  assert.equal(el("speech-info").textContent, "Unavailable");
+});

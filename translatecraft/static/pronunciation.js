@@ -62,7 +62,7 @@ function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
 
   async function lookup(word, stillCurrent) {
     if (cache.has(word)) return cache.get(word);
-    const response = await verifiedPost("/api/pronunciation", JSON.stringify({ word }), undefined, stillCurrent);
+    const response = await verifiedPost("/api/pronunciation", JSON.stringify({ word }), undefined, { stillCurrent });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "音标查询失败");
     if (cache.size >= 300) cache.delete(cache.keys().next().value);
@@ -72,7 +72,7 @@ function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
 
   function analyze(text, stillCurrent) {
     if (!contexts.has(text)) {
-      const request = verifiedPost("/api/phonetics", JSON.stringify({ text }), undefined, stillCurrent)
+      const request = verifiedPost("/api/phonetics", JSON.stringify({ text }), undefined, { stillCurrent })
         .then(async response => {
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || "无法生成整句音标");
