@@ -43,9 +43,22 @@ def check_storage_failure(browser, origin):
     a.click("#proof-add button")
     expect(a.locator("#proof-word")).to_have_value("")
     expect(b.locator("#proof-words")).to_contain_text("LexDraft")
+    # A later, unrelated save must not silently replay either failed operation.
+    a.evaluate("window.blockWrites = true")
+    a.fill("#proof-word", "LexFresh")
+    a.get_by_role("button", name="移除 LexOther").click()
+    expect(a.locator("#toast")).to_contain_text("无法保存偏好")
+    a.select_option("#proof-dialect", "us")
+    expect(a.locator("#proof-dialect")).to_have_value("uk")
+    expect(a.locator("#toast")).to_contain_text("请稍后重试")
+    expect(a.locator("#proof-words")).to_contain_text("LexOther")
+    expect(a.locator("#proof-word")).to_have_value("LexFresh")
+    a.evaluate("window.blockWrites = false")
+    a.click("#proof-add button")
+    expect(b.locator("#proof-words")).to_contain_text("LexFresh")
     a.reload()
     assert a.evaluate("JSON.parse(localStorage.tc_proof_preferences)") == {
-        "dialect": "uk", "words": ["LexOther", "LexDraft"]}
+        "dialect": "uk", "words": ["LexOther", "LexDraft", "LexFresh"]}
     # An unreadable dictionary must not be replaced with a new tab's empty snapshot.
     c = context.new_page()
     c.add_init_script("""
@@ -62,7 +75,14 @@ def check_storage_failure(browser, origin):
     expect(c.locator("#toast")).to_contain_text("无法保存")
     expect(c.locator("#proof-word")).to_have_value("LexBlocked")
     assert a.evaluate("JSON.parse(localStorage.tc_proof_preferences)") == {
-        "dialect": "uk", "words": ["LexOther", "LexDraft"]}
+        "dialect": "uk", "words": ["LexOther", "LexDraft", "LexFresh"]}
+    a.click("#tab-settings")
+    a.get_by_role("button", name="移除 LexOther").click()
+    expect(b.locator("#proof-words")).not_to_contain_text("LexOther")
+    a.select_option("#proof-dialect", "us")
+    expect(b.locator("#proof-dialect")).to_have_value("us")
+    assert b.evaluate("JSON.parse(localStorage.tc_proof_preferences)") == {
+        "dialect": "us", "words": ["LexDraft", "LexFresh"]}
     context.close()
     print("Failed dictionary write, draft retention and explicit retry passed")
 

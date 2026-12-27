@@ -48,13 +48,10 @@ function createProofreader({ input, state, renderResult, explain, showToast, col
         lastPreferences = value;
         if (draft && wordInput.value.trim() === draft) wordInput.value = "";
       } catch {
-        if (draft) {
-          // Do not silently persist a failed submission on the next unrelated edit.
-          words.delete(draft.toLowerCase());
-          showToast("无法保存单词，请稍后重试");
-        } else {
-          showToast("无法保存偏好，本次修改仅在当前页面有效");
-        }
+        // Roll back the whole form so a later save cannot replay a failed change.
+        // lastPreferences was parsed successfully or written by this page.
+        loadPreferences(lastPreferences);
+        showToast(draft ? "无法保存单词，请稍后重试" : "无法保存偏好，已恢复上次设置，请稍后重试");
       }
       renderWords();
       refresh();
