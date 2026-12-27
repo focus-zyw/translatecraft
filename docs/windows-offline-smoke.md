@@ -69,3 +69,12 @@ Invoke-OfflineSmoke 'study-reader'
 使用 .NET 10 SDK，在仓库根目录运行 `dotnet run --project tests/TrainingLogChecks --artifacts-path <临时构建目录>`。测试直接编译桌面端的 TrainingLog.cs、LabCoach.cs 和 LabDaily.cs 等文件，使用模拟宿主字段和实际内嵌题库检查换日、重启、口音隔离及诊断时间范围，在自动清理的临时目录使用模拟评分，覆盖并发保存、清空后再写、残留临时文件、写入失败、异常记录和最近 500 条上限。无需 WPF、录音或网络服务。
 
 保存和清空共用同目录的 .lock 文件。文件可在退出后保留，锁由系统在句柄关闭时释放。旧版程序不参与加锁，请先关闭旧版再使用新版。遇到只读提示时，先关闭各窗口，备份 training.json，再检查格式、磁盘空间和权限。可解析的数组会显示其中的有效记录，截断文件不会自动重建。请用已知完整的备份恢复并重启。只在本次运行显示的新评分不会自动补写。不要用“清空全部档案”修复损坏。
+
+## 句中辨音推荐交接（待 Windows 验证）
+
+上面的 TrainingLogChecks 在 Linux 上能验证推荐、默认句框选择和答题状态。它没有调用 WPF 的 OpenListeningRecommendation。当前题库的 62 个句中词对各有一个英美通用句框，单句框通过无法证明多句框时仍会选中推荐项。
+
+1. 使用上述断网虚拟机和一次性源码副本。仅在该副本的 Debug 调试中，在 Shell.Smoke 内用专用检查替代整个 TC_TEST_LAB 条件块，保留 Show() 和 ShowLab(true)，不要调用 TestLab。先将 StartQuestionInMode 末尾的 Replay() 临时替换成断点和 return，禁止朗读、录音或提交答案。
+2. 用 tests/TrainingLogChecks/ListeningChecks.cs 的 CheckContext 中四条模拟记录和阈值生成两条推荐。先切到相反口音，再依次调用 lab.OpenListeningRecommendation(rec)。在断点检查 Lang、currentPairId、quizState.Mode 和 quizState.FrameId。美音应为 en-US、pair-fill-feel、Context、frame-fill-feel-1，英音应为 en-GB、pair-ship-sheep、Context、frame-ship-sheep-1。检查句子分别为 “You can ___ the difference right away.” 和 “I saw a ___ near the river.”。
+3. 仅在副本的 contrast-bank.json 中为 pair-fill-feel 追加第二个句框，复制原项并改为唯一 ID frame-fill-feel-2、句子 “They can ___ it.” 和仅 en-US。将美音最近一条模拟记录的 FrameId 改为该 ID，重新构建并重复上一步。先确认推荐指向第二句，再检查启动时是否仍为第二句，英音不受影响。若退回第一句，记录推荐和实际 ID。当前入口未显式传递 RecommendedFrameId，此项尚未实测。
+4. 丢弃整个副本和虚拟机快照，不提交调试替换或模拟句框。

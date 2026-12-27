@@ -3,6 +3,35 @@ using TranslateCraft;
 
 internal static class ListeningChecks
 {
+    internal static void CheckContext(Action<bool, string> check)
+    {
+        var bank = ContrastBank.Default;
+        var coach = new LabCoach("", new CoachConfig(MinListeningItems: 2, MinListeningErrors: 2));
+        var now = DateTimeOffset.UnixEpoch;
+        PairAttempt Miss(string word, string other, string accent, int minutes) =>
+            new(now.AddMinutes(minutes), word, other, 0, 1, $"pair-{word}-{other}", "vowel-kit-fleece",
+                "context", accent, $"frame-{word}-{other}-1");
+        PairAttempt[] rows = [
+            Miss("ship", "sheep", "en-GB", 0), Miss("fill", "feel", "en-US", -1),
+            Miss("fill", "feel", "en-GB", -2), Miss("ship", "sheep", "en-US", -3)
+        ];
+        var quiz = new PairQuizState();
+        foreach (var (accent, target) in new[] { ("en-US", "fill-feel"), ("en-GB", "ship-sheep") })
+        {
+            var rec = coach.AnalyzeListening(rows, bank, accent, now).Recommendations.Single();
+            check(rec.Accent == accent && rec.Mode == "context" && rec.RecommendedPairId == $"pair-{target}" &&
+                  rec.RecommendedFrameId == $"frame-{target}-1", $"context recommendation for {accent}");
+            var pair = rec.Group.Pairs.Single(p => p.Id == rec.RecommendedPairId);
+            // The current non-review WPF path calls PickFrame without a preferred ID.
+            var frame = PairQuizState.PickFrame(pair, rec.Accent);
+            quiz.StartQuestion(PairQuizState.ParseMode(rec.Mode), true, 0, frame?.Id);
+            check(quiz.Mode == PairMode.Context && quiz.FrameId == rec.RecommendedFrameId &&
+                  ContrastBank.IsEnabledForLocale(pair, accent), $"context quiz state for {accent}");
+        }
+        quiz.StartQuestion(PairMode.Abx, false, 1);
+        check(quiz.FrameId == null, "ABX does not inherit the previous sentence frame");
+    }
+
     internal static void CheckFirstAttempts(string root, Action<bool, string> check)
     {
         var file = Path.Combine(root, "first-attempts.json");
