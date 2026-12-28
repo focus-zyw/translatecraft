@@ -42,6 +42,54 @@ def _settings_root() -> Path:
     return root
 
 
+class ConfigError(ValueError):
+    """Safe to display without disclosing configuration values."""
+
+    def __init__(self, path, reason):
+        super().__init__(f"{path}：{reason}。请保留原文件，修复或用已知有效的备份还原后重试。")
+
+
+def _read_config(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise ConfigError(path, "配置文件链接失效") from None
+        return None
+    except OSError:
+        raise ConfigError(path, "无法读取配置，请检查路径和权限") from None
+    except json.JSONDecodeError as exc:
+        raise ConfigError(path, f"JSON 格式错误（第 {exc.lineno} 行，第 {exc.colno} 列）") from None
+    except (ValueError, RecursionError):
+        raise ConfigError(path, "请检查 UTF-8 编码及 JSON 格式") from None
+    if not isinstance(data, dict):
+        raise ConfigError(path, "配置必须是 JSON 对象")
+    for name in ("web_port", "cache_size", "max_turns_before_rotate", "gear2_idle_seconds",
+                 "batch_concurrency", "batch_idle_seconds"):
+        if name in data:
+            try:
+                if type(data[name]) not in (int, str):
+                    raise ValueError
+                int(data[name])
+            except ValueError:
+                raise ConfigError(path, f"{name} 必须是整数") from None
+    for name in ("auto_copy_gear1", "antigravity_enabled"):
+        if name in data and type(data[name]) is not bool:
+            raise ConfigError(path, f"{name} 必须是 true 或 false")
+    for name in ("db_path", "codex_path", "hotkey_selection", "hotkey_input",
+                 "gear1_model", "gear2_model", "gear1_effort", "gear2_effort"):
+        if name in data and (not isinstance(data[name], str) or "\0" in data[name]):
+            raise ConfigError(path, f"{name} 必须是有效文本")
+    return data
+
+
+def check_config() -> str:
+    path = _settings_root() / "config.json"
+    if _read_config(path) is None:
+        return f"{path} 不存在，将使用默认配置。"
+    return f"{path} 配置格式检查通过。"
+
+
 _DEFAULT_MODEL = "gpt-6.2-sol"
 _DEFAULT_GEAR1_EFFORT = "low"
 _DEFAULT_GEAR2_EFFORT = "medium"
@@ -81,12 +129,7 @@ class AppConfig:
         """Load configuration from JSON, falling back to defaults for omitted fields."""
         cfg_file = config_path or (_settings_root() / "config.json")
         gls_file = glossary_path or (cfg_file.parent / "glossary.json")
-        raw: dict = {}
-        if cfg_file.exists():
-            try:
-                raw = json.loads(cfg_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                raw = {}
+        raw = _read_config(cfg_file) or {}
         resolved_db: Path | None
         if db_path is True:
             raw_db = str(raw.get("db_path", "")).strip()
@@ -150,12 +193,7 @@ class AppConfig:
         if antigravity_enabled is not None:
             changes["antigravity_enabled"] = antigravity_enabled
 
-        try:
-            previous = json.loads(self.config_path.read_text(encoding="utf-8"))
-            if not isinstance(previous, dict):
-                raise ValueError("Invalid configuration")
-        except FileNotFoundError:
-            previous = None
+        previous = _read_config(self.config_path)
         existing = dict(previous or {})
         existing.pop("agy_path", None)
         # The workbench cannot edit these fields. Keep changes made on disk

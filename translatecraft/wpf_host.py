@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import threading
 
-from .config import AppConfig
+from .config import AppConfig, ConfigError
 from . import practice
 from .desktop_speech import DesktopSpeech
 from .engine import TranslationEngine
@@ -49,7 +49,12 @@ def main():
         return
     enable_dpi_awareness()
     live = sys.argv[1:] == ["--live-test"]
-    cfg = AppConfig.load(db_path=False if live else True)
+    try:
+        cfg = AppConfig.load(db_path=False if live else True)
+    except ConfigError as exc:
+        guard.release()
+        emit("error", text=str(exc))
+        return
     if live:
         cfg.web_port = 0
         cfg.auto_copy_gear1 = False

@@ -425,6 +425,12 @@ python -m translatecraft --self-test
 
 wheel 安装版默认将 `config.json` 和 `glossary.json` 保存在当前用户的 `~/.translatecraft/`（Windows 为 `%USERPROFILE%\.translatecraft\`），同一用户的多个安装环境共享这两个文件。源码运行仍使用项目根目录，显式指定的路径优先。旧安装目录中的配置、术语表和凭据不会自动复制。升级后如需沿用旧设置，请在工作台重新确认偏好、术语和备用模型配置。旧路径绑定的密钥不会自动迁移。
 
+### 启动前检查配置
+
+运行 `python -m translatecraft --check-config` 查看当前配置路径并检查 JSON 格式和常用字段类型。此命令不写文件、不加载备用模型凭据，也不启动翻译服务。缺少配置文件时使用默认值。已有文件无法读取或格式错误时，启动会停止并提示原因（退出码 2），不会自动切换到默认数据库。
+
+请先单独保留原文件，修复提示的字段或用已知有效的备份还原，再运行检查。确认 `db_path`、端口及模型选择后再启动。检查通过仅表示格式有效，不验证数据库、模型或服务是否可用。
+
 ### 离线验证 Python wheel
 
 在 Git 工作区根目录执行 `python -m tools.check_installed_wheel`。需要 Python 3.10+、Git、pip、setuptools ≥ 77、wheel 和 uv。uv 缓存须已有适配当前平台和 Python 版本的 Pillow ≥ 10，可通过 `UV_CACHE_DIR` 指定缓存。脚本不会下载缺失依赖。新增包文件请先加入 Git 索引。

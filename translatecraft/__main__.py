@@ -13,7 +13,7 @@ import time
 import urllib.request
 
 from .engine import TranslationEngine
-from .config import AppConfig
+from .config import AppConfig, ConfigError, check_config
 from .web_server import WORKBENCH_PROTOCOL, WorkbenchServer, open_workbench_window, workbench_ports
 
 if os.name == "nt":
@@ -402,9 +402,20 @@ def main(argv: list[str] | None = None) -> int:
         help="指定翻译方向（默认自动识别）",
     )
     parser.add_argument("--web", action="store_true", help="打开独立窗口模式的本地 Web 翻译工作台")
+    parser.add_argument("--check-config", action="store_true", help="只检查配置文件格式，不启动服务")
     parser.add_argument("--self-test", action="store_true", help="运行完整自检（Win32/WCAG/GUI/Web/SQLite/真实 Codex CLI 联调）")
 
     args = parser.parse_args(argv)
+    try:
+        if args.check_config:
+            print(check_config())
+            return 0
+        return _dispatch(args, parser)
+    except ConfigError as exc:
+        parser.exit(2, f"配置错误：{exc}\n")
+
+
+def _dispatch(args, parser) -> int:
     out_path = Path(args.output) if args.output else None
     if args.self_test and os.name != "nt":
         parser.error("--self-test 需要 Windows 桌面环境")

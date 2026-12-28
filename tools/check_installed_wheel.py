@@ -115,8 +115,19 @@ def run():
             if not windows:
                 for path, mode in modes.items():
                     path.chmod(mode & ~0o222)
-            for phase in ("--probe", "--restart"):
-                subprocess.run([python, "-I", "-B", "probe.py", phase], cwd=work, env=isolated, check=True)
+            probe = [python, "-I", "-B", "probe.py"]
+            subprocess.run([*probe, "--probe"], cwd=work, env=isolated, check=True)
+            cfg = work/".translatecraft"/"config.json"
+            good = cfg.read_bytes()
+            broken = b'{"web_port":"private-marker"}'
+            cfg.write_bytes(broken)
+            check = [python, "-I", "-m", "translatecraft", "--check-config"]
+            result = subprocess.run(check, cwd=work, env=isolated, capture_output=True)
+            assert result.returncode == 2 and b"web_port" in result.stderr
+            assert b"private-marker" not in result.stderr + result.stdout and cfg.read_bytes() == broken
+            cfg.write_bytes(good)
+            subprocess.run(check, cwd=work, env=isolated, check=True)
+            subprocess.run([*probe, "--restart"], cwd=work, env=isolated, check=True)
         finally:
             if not windows:
                 for path, mode in modes.items():
