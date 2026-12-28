@@ -21,3 +21,6 @@ TranslateCraft.lnk
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Stable sibling for interprocess glossary writes
+/glossary.json.lock

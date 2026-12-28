@@ -8,7 +8,7 @@ from threading import Barrier
 import unittest
 from unittest.mock import patch
 
-from translatecraft.config import AppConfig, HotReloadGlossary
+from translatecraft.config import AppConfig, HotReloadGlossary, _publish_json
 
 
 class ConfigWriteTests(unittest.TestCase):
@@ -26,7 +26,10 @@ class ConfigWriteTests(unittest.TestCase):
                 def save(value):
                     if name == "config.json":
                         return AppConfig(config_path=path).update_settings(gear1_model=value)["gear1_model"]
-                    return HotReloadGlossary(path).update({"term": value}, []).terms["term"]
+                    # Race the staging primitive directly. Glossary updates now
+                    # serialize before either writer can reach os.replace.
+                    _publish_json(path, {"terms": {"term": value}})
+                    return value
 
                 with patch("translatecraft.config.os.replace", side_effect=publish), ThreadPoolExecutor(2) as pool:
                     self.assertEqual(list(pool.map(save, ("first", "second"))), ["first", "second"])
@@ -44,7 +47,7 @@ class ConfigWriteTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     glossary.update({"term": "new"}, [])
             self.assertEqual(glossary.snapshot().terms, {"term": "original"})
-            self.assertEqual(list(path.parent.iterdir()), [path])
+            self.assertEqual(set(path.parent.iterdir()), {path, path.with_name("glossary.json.lock")})
 
     def test_failed_settings_write_preserves_runtime_and_reload(self):
         with TemporaryDirectory() as tmp, patch("translatecraft.config.Fallback.path", return_value=Path(tmp)/"fake.bin"):

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+import errno
 import hashlib
 import json
 import os
@@ -11,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 
 from .fallback import Fallback
 
@@ -322,6 +325,36 @@ class GlossaryConflict(Exception):
         self.current = current
 
 
+class GlossaryBusy(OSError):
+    """A different process is still publishing this glossary."""
+
+
+@contextmanager
+def _glossary_writer(path: Path):
+    # Lock a stable sibling, never the JSON inode replaced by _publish_json.
+    # Closing the handle releases the OS lock even if the writer exits abruptly.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(path.name + ".lock").open("a+b") as handle:
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise GlossaryBusy from exc
+                time.sleep(0.025)
+        yield
+
+
 class GlossaryUnavailable(ValueError):
     """An existing glossary cannot be used and no validated snapshot is available."""
 
@@ -417,7 +450,7 @@ class HotReloadGlossary:
                 seen.add(cleaned)
                 clean_keep.append(cleaned)
 
-        with self._lock:
+        with self._lock, _glossary_writer(self.path):
             notes = "在此添加固定术语译法（保存即热生效，无需重启应用）"
             try:
                 existing = self._read_payload()

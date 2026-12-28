@@ -25,7 +25,7 @@ from .prompts import pick_analysis_target
 from .engine import TranslationEngine
 from .speech import SpeechError, azure_available, synthesize, warm_azure
 from .speech_config import load_rate, save_rate
-from .config import AppConfig, GlossaryConflict, GlossaryUnavailable
+from .config import AppConfig, GlossaryBusy, GlossaryConflict, GlossaryUnavailable
 from .workbench_utils import generate_tray_icon_file, parse_hotkey
 
 if sys.platform == "win32":
@@ -665,6 +665,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             try:
                 snap = self.server.engine.glossary.update(
                     terms, dnt, expected_fingerprint=body.get("fingerprint"))
+            except GlossaryBusy:
+                self._send_json({"error": "其他窗口正在保存术语表，请稍后核对并重试"}, status=503)
+                return
             except GlossaryConflict as exc:
                 current = exc.current
                 self._send_json({
