@@ -26,12 +26,18 @@ from .engine import TranslationEngine
 from .speech import SpeechError, azure_available, synthesize, warm_azure
 from .speech_config import load_rate, save_rate
 from .config import AppConfig, GlossaryConflict
-from .win32_integration import (
-    generate_tray_icon_file,
-    is_launch_at_startup_enabled,
-    parse_hotkey,
-    set_launch_at_startup,
-)
+from .workbench_utils import generate_tray_icon_file, parse_hotkey
+
+if sys.platform == "win32":
+    from .win32_integration import is_launch_at_startup_enabled, set_launch_at_startup
+else:
+    def is_launch_at_startup_enabled():
+        return False
+
+    def set_launch_at_startup(enabled):
+        if enabled:
+            raise OSError("开机自启仅支持 Windows")
+        return False
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_JSON_BYTES = 512_000
@@ -329,6 +335,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "学习记录暂不可用"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
 
     def _save_settings(self, body):
+        if sys.platform != "win32" and body.get("launch_at_startup"):
+            self._send_json({"error": "开机自启仅支持 Windows"}, status=HTTPStatus.BAD_REQUEST)
+            return
         hk_sel = str(body.get("hotkey_selection", self.server.config.hotkey_selection)).strip()
         hk_inp = str(body.get("hotkey_input", self.server.config.hotkey_input)).strip()
         g1_model = str(body.get("gear1_model", self.server.config.gear1_model)).strip()

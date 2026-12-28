@@ -14,32 +14,34 @@ import urllib.request
 
 from .engine import TranslationEngine
 from .config import AppConfig
-from .hud_ui import GhostHudApp
-from .ui_kit import (
-    BG_ELEVATED,
-    BG_HOUSING,
-    BG_SHEET,
-    BORDER_CONTROL,
-    INK_PRIMARY,
-    INK_SECONDARY,
-    INK_SUBTLE,
-    SIGNAL_G1,
-    SIGNAL_G1_INK,
-    SIGNAL_G2,
-    SIGNAL_G2_INK,
-    contrast_ratio,
-)
 from .web_server import WORKBENCH_PROTOCOL, WorkbenchServer, open_workbench_window, workbench_ports
-from .win32_integration import (
-    GlobalHotkeyListener,
-    SingleInstanceGuard,
-    SystemTrayIcon,
-    enable_dpi_awareness,
-    generate_tray_icon_file,
-    is_launch_at_startup_enabled,
-    set_launch_at_startup,
-    verify_win32_structs,
-)
+
+if os.name == "nt":
+    from .hud_ui import GhostHudApp
+    from .ui_kit import (
+        BG_ELEVATED,
+        BG_HOUSING,
+        BG_SHEET,
+        BORDER_CONTROL,
+        INK_PRIMARY,
+        INK_SECONDARY,
+        INK_SUBTLE,
+        SIGNAL_G1,
+        SIGNAL_G1_INK,
+        SIGNAL_G2,
+        SIGNAL_G2_INK,
+        contrast_ratio,
+    )
+    from .win32_integration import (
+        GlobalHotkeyListener,
+        SingleInstanceGuard,
+        SystemTrayIcon,
+        enable_dpi_awareness,
+        generate_tray_icon_file,
+        is_launch_at_startup_enabled,
+        set_launch_at_startup,
+        verify_win32_structs,
+    )
 
 
 def _open_file_in_shell(path: Path) -> None:
@@ -404,6 +406,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     out_path = Path(args.output) if args.output else None
+    if args.self_test and os.name != "nt":
+        parser.error("--self-test 需要 Windows 桌面环境")
     if args.self_test:
         return _run_self_test()
     if args.web:
@@ -446,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
                 output_path=out_path,
                 bypass_cache=args.no_cache,
             )
+    if os.name != "nt":
+        parser.error("桌面悬浮窗需要 Windows，请使用 --web 打开本地工作台")
     return _run_desktop_hud()
 
 

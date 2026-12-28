@@ -2,20 +2,16 @@
 
 import argparse
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from translatecraft import learning, practice, speech_config
+from translatecraft import learning, practice, speech_config, web_server
 from translatecraft.cache import TranslationResult
 from translatecraft.config import AppConfig
 from translatecraft.engine import TranslationEngine
 from tools.check_practice_clients import SOURCE, TARGET
-
-with patch.dict(sys.modules, {"translatecraft.win32_integration": Mock()}):
-    from translatecraft import web_server
 
 
 KEY = practice.material_id("en-US", SOURCE, TARGET)
