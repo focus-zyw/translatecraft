@@ -13,7 +13,7 @@ import time
 import urllib.request
 
 from .engine import TranslationEngine
-from .config import AppConfig, ConfigError, check_config
+from .config import AppConfig, ConfigError, GlossaryUnavailable, check_config
 from .web_server import WORKBENCH_PROTOCOL, WorkbenchServer, open_workbench_window, workbench_ports
 
 if os.name == "nt":
@@ -411,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
             print(check_config())
             return 0
         return _dispatch(args, parser)
-    except ConfigError as exc:
+    except (ConfigError, GlossaryUnavailable) as exc:
         parser.exit(2, f"配置错误：{exc}\n")
 
 

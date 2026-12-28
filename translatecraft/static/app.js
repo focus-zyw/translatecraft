@@ -811,9 +811,10 @@
     const previous = state.glossary;
     try {
       const resp = await fetch("/api/glossary");
-      if (!resp.ok) return;
       const result = await resp.json();
       if (state.glossary !== previous) return;
+      if (!resp.ok) return showToast(result.error || "无法读取术语表", true);
+      if (result.warning) showToast(result.warning, true);
       state.glossary = result;
       renderGlossary();
     } catch {
@@ -1499,7 +1500,7 @@
     });
   });
 
-  els.tabGlossary.addEventListener("click", () => selectTab("glossary"));
+  els.tabGlossary.addEventListener("click", () => { selectTab("glossary"); refreshGlossary(); });
   els.tabHistory.addEventListener("click", () => selectTab("history"));
   document.getElementById("tab-learning").addEventListener("click", () => selectTab("learning"));
   if (els.tabSettings) {

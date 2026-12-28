@@ -199,10 +199,13 @@ class BackupTests(unittest.TestCase):
         path = self.cfg.glossary_path
         req = Request(url, b'{"terms":{"x":"y"},"do_not_translate":[]}',
                       {"Content-Type": "application/json"})
-        for data in (b"{", b"[]", b'{"terms":["a"]}', b'{"do_not_translate":"abc"}', b"\xff"):
+        for data in (b"{", b"[]", b'{"terms":{"a":null}}', b'{"do_not_translate":[1]}',
+                     b'{"terms":["a"]}', b'{"do_not_translate":"abc"}', b"\xff"):
             path.write_bytes(data)
             with urlopen(url, timeout=4) as resp:
-                self.assertEqual(json.load(resp)["fingerprint"], original.fingerprint)
+                result = json.load(resp)
+                self.assertEqual(result["fingerprint"], original.fingerprint)
+                self.assertIn("warning", result)
             with self.assertRaises(HTTPError) as err:
                 urlopen(req, timeout=4)
             self.assertEqual(err.exception.code, 409)

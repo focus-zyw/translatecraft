@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
@@ -273,6 +273,7 @@ class GlossarySnapshot:
     terms: dict[str, str]
     do_not_translate: tuple[str, ...]
     fingerprint: str
+    warning: str = ""
 
     def prompt_terms(self) -> dict[str, str]:
         """Match local lookup precedence without discarding editable mappings."""
@@ -321,47 +322,64 @@ class GlossaryConflict(Exception):
         self.current = current
 
 
+class GlossaryUnavailable(ValueError):
+    """An existing glossary cannot be used and no validated snapshot is available."""
+
+
 class HotReloadGlossary:
     """Thread-safe glossary loader that reloads automatically when ``glossary.json`` changes."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
-        self._last_mtime_ns: int | None = None
+        self._last_stamp: tuple[int, ...] | None = None
         self._snapshot = GlossarySnapshot(terms={}, do_not_translate=(), fingerprint="empty")
 
-    def _read_payload(self) -> dict:
-        payload = json.loads(self.path.read_text(encoding="utf-8"))
-        if (not isinstance(payload, dict)
-                or not isinstance(payload.get("terms", {}), dict)
-                or not isinstance(payload.get("do_not_translate", []), list)):
+    @staticmethod
+    def _validate(terms, keep):
+        if not isinstance(terms, dict) or not isinstance(keep, list):
             raise ValueError("Invalid glossary structure")
+        for value in (*terms, *terms.values(), *keep):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("Invalid glossary entry")
+            value.encode("utf-8")
+
+    def _read_payload(self) -> dict:
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8-sig"))
+        except RecursionError:
+            raise ValueError("Invalid glossary structure") from None
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid glossary structure")
+        self._validate(payload.get("terms", {}), payload.get("do_not_translate", []))
         return payload
 
+    def _unavailable(self) -> GlossarySnapshot:
+        if self._snapshot.fingerprint == "empty":
+            raise GlossaryUnavailable("无法读取术语表，请检查 glossary.json 的权限和格式后重试。") from None
+        return replace(self._snapshot, warning="术语表读取失败，沿用上次有效内容。请检查 glossary.json 后刷新。")
+
     def snapshot(self) -> GlossarySnapshot:
-        """Return current glossary snapshot, reloading from disk only if mtime changed."""
+        """Never turn an unreadable glossary into a cacheable empty prompt."""
         with self._lock:
             try:
                 stat = self.path.stat()
-                mtime_ns = stat.st_mtime_ns
             except FileNotFoundError:
-                self._last_mtime_ns = None
+                if self.path.is_symlink():
+                    return self._unavailable()
+                self._last_stamp = None
                 self._snapshot = GlossarySnapshot(terms={}, do_not_translate=(), fingerprint="empty")
                 return self._snapshot
-
             except OSError:
-                return self._snapshot
+                return self._unavailable()
 
-            if self._last_mtime_ns == mtime_ns:
-                return self._snapshot
-
-            try:
-                payload = self._read_payload()
-            except (OSError, ValueError):
-                return self._snapshot
-
-            self._snapshot = self._from_payload(payload)
-            self._last_mtime_ns = mtime_ns
+            stamp = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
+            if self._last_stamp != stamp:
+                try:
+                    self._snapshot = self._from_payload(self._read_payload())
+                except (OSError, ValueError):
+                    return self._unavailable()
+                self._last_stamp = stamp
             return self._snapshot
 
     @staticmethod
@@ -385,6 +403,7 @@ class HotReloadGlossary:
     def update(self, terms: dict[str, str], do_not_translate: list[str], *,
                expected_fingerprint: str | None = None) -> GlossarySnapshot:
         """Atomically persist updated glossary terms and refresh the in-memory snapshot."""
+        self._validate(terms, do_not_translate)
         clean_terms = {
             str(k).strip(): str(v).strip()
             for k, v in terms.items()
@@ -403,12 +422,14 @@ class HotReloadGlossary:
             try:
                 existing = self._read_payload()
             except FileNotFoundError:
+                if self.path.is_symlink():
+                    raise
                 existing = {}
                 current = GlossarySnapshot(terms={}, do_not_translate=(), fingerprint="empty")
             else:
                 current = self._from_payload(existing)
             if expected_fingerprint is not None and current.fingerprint != expected_fingerprint:
-                self._last_mtime_ns = None
+                self._last_stamp = None
                 self._snapshot = current
                 raise GlossaryConflict(current)
             if isinstance(existing.get("notes"), str) and existing["notes"].strip():
@@ -421,6 +442,6 @@ class HotReloadGlossary:
             }
             _publish_json(self.path, payload)
             # Another instance may have replaced our file before a post-write stat.
-            self._last_mtime_ns = None
+            self._last_stamp = None
             self._snapshot = self._from_payload(payload)
             return self._snapshot

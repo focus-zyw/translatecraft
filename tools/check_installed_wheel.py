@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 
 def check_install(restart):
+    from urllib.error import HTTPError
     from urllib.request import build_opener, ProxyHandler, Request
 
     if Path.home() != Path.cwd() or sys.prefix == sys.base_prefix or not sys.flags.isolated:
@@ -55,6 +56,16 @@ def check_install(restart):
             return
         assert not get("/api/settings")["auto_copy_gear1"]
         assert not get("/api/glossary")["terms"]
+        broken = b'{"terms":{"sample":null}}'
+        cfg.glossary_path.write_bytes(broken)
+        try:
+            get("/api/glossary")
+        except HTTPError as exc:
+            assert exc.code == 503 and "glossary.json" in json.load(exc)["error"]
+        else:
+            raise AssertionError("Invalid glossary was accepted")
+        assert cfg.glossary_path.read_bytes() == broken
+        cfg.glossary_path.write_text("{}", encoding="utf-8")
         assert get("/api/settings", auto_copy_gear1=True)["ok"]
         assert get("/api/glossary", terms=terms, do_not_translate=["KeepMe"])["terms"] == terms
         assert cfg.config_path == AppConfig().config_path == root/".translatecraft"/"config.json"

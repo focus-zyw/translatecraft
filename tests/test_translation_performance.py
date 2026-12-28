@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import os
 import socket
 import tempfile
 from threading import Event
@@ -10,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from translatecraft.cache import TranslationResult
 from translatecraft.codex_worker import CodexWorker, TurnCancelled, WorkerStreamError
-from translatecraft.config import AppConfig
+from translatecraft.config import AppConfig, GlossaryUnavailable
 from translatecraft.engine import TranslationEngine
 
 
@@ -299,6 +300,50 @@ class TranslationPerformanceTests(unittest.TestCase):
             self.engine.cache.clear()
             turn.return_value = ("# 新标题", {}, "fixture")
             self.assertEqual(self.engine.translate(text).translation, "# 新标题")
+            self.assertEqual(turn.call_count, 3)
+
+    def test_invalid_glossary_never_seeds_or_reuses_empty_cache(self):
+        path = self.config.glossary_path
+        text = "Check fixture latency."
+        with patch.object(self.engine, "_run_turn", return_value=("无术语", {}, "fixture")) as turn:
+            self.engine.translate(text)  # Missing file is the normal empty configuration.
+            turn.reset_mock()
+            for broken in (b"{", b'{"terms":{"latency":null}}', b'{"do_not_translate":[42]}'):
+                path.write_bytes(broken)
+                with self.assertRaises(GlossaryUnavailable):
+                    self.engine.translate(text)
+                with self.assertRaises(GlossaryUnavailable):
+                    self.engine.translate(text, gear=2)
+                with self.assertRaises(GlossaryUnavailable):
+                    self.engine.translate_batch([{"text": text}])
+                self.assertEqual(path.read_bytes(), broken)
+            with patch.object(Path, "read_text", side_effect=PermissionError):
+                with self.assertRaises(GlossaryUnavailable):
+                    self.engine.translate(text, bypass_cache=True)
+            turn.assert_not_called()
+
+    def test_bad_reload_keeps_valid_prompt_until_same_timestamp_repair(self):
+        path = self.config.glossary_path
+        text = "Check fixture latency."
+        path.write_text('{"terms":{"latency":"First"}}')
+        stamp = path.stat().st_mtime_ns
+        with patch.object(self.engine, "_run_turn", return_value=("第一版", {}, "fixture")) as turn:
+            self.engine.translate(text)
+            broken = b'{"terms":{"latency":null}}'
+            path.write_bytes(broken)
+            self.engine.cache.clear()
+            self.assertEqual(self.engine.translate(text).translation, "第一版")
+            self.assertEqual(turn.call_count, 1)
+            self.engine.translate(text, bypass_cache=True)
+            self.assertIn("latency -> First", turn.call_args.kwargs["prompt"])
+            self.assertEqual(path.read_bytes(), broken)
+            repaired = path.with_suffix(".tmp")
+            repaired.write_text('{"terms":{"latency":"Other"}}')
+            os.utime(repaired, ns=(stamp, stamp))
+            repaired.replace(path)
+            turn.return_value = ("第二版", {}, "fixture")
+            self.assertEqual(self.engine.translate(text).translation, "第二版")
+            self.assertIn("latency -> Other", turn.call_args.kwargs["prompt"])
             self.assertEqual(turn.call_count, 3)
 
     def test_protected_term_wins_in_provider_prompts(self):

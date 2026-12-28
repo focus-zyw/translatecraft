@@ -25,7 +25,7 @@ from .prompts import pick_analysis_target
 from .engine import TranslationEngine
 from .speech import SpeechError, azure_available, synthesize, warm_azure
 from .speech_config import load_rate, save_rate
-from .config import AppConfig, GlossaryConflict
+from .config import AppConfig, GlossaryConflict, GlossaryUnavailable
 from .workbench_utils import generate_tray_icon_file, parse_hotkey
 
 if sys.platform == "win32":
@@ -274,12 +274,17 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/glossary":
-            snap = self.server.engine.glossary.snapshot()
+            try:
+                snap = self.server.engine.glossary.snapshot()
+            except GlossaryUnavailable as exc:
+                self._send_json({"error": str(exc)}, status=503)
+                return
             self._send_json(
                 {
                     "terms": snap.terms,
                     "do_not_translate": list(snap.do_not_translate),
                     "fingerprint": snap.fingerprint,
+                    **({"warning": snap.warning} if snap.warning else {}),
                 }
             )
             return
@@ -659,7 +664,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             try:
                 snap = self.server.engine.glossary.update(
-                    terms, [str(x) for x in dnt], expected_fingerprint=body.get("fingerprint"))
+                    terms, dnt, expected_fingerprint=body.get("fingerprint"))
             except GlossaryConflict as exc:
                 current = exc.current
                 self._send_json({
