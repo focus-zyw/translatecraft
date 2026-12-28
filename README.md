@@ -421,11 +421,15 @@ python -m translatecraft --file docs/ideas/translatecraft.md -o docs/ideas/trans
 python -m translatecraft --self-test
 ```
 
+### 安装后的设置与术语表
+
+wheel 安装版默认将 `config.json` 和 `glossary.json` 保存在当前用户的 `~/.translatecraft/`（Windows 为 `%USERPROFILE%\.translatecraft\`），同一用户的多个安装环境共享这两个文件。源码运行仍使用项目根目录，显式指定的路径优先。旧安装目录中的配置、术语表和凭据不会自动复制。升级后如需沿用旧设置，请在工作台重新确认偏好、术语和备用模型配置。旧路径绑定的密钥不会自动迁移。
+
 ### 离线验证 Python wheel
 
 在 Git 工作区根目录执行 `python -m tools.check_installed_wheel`。需要 Python 3.10+、Git、pip、setuptools ≥ 77、wheel 和 uv。uv 缓存须已有适配当前平台和 Python 版本的 Pillow ≥ 10，可通过 `UV_CACHE_DIR` 指定缓存。脚本不会下载缺失依赖。新增包文件请先加入 Git 索引。
 
-脚本从 Git 跟踪的包文件构建 wheel，在临时虚拟环境中安装，在源码目录外检查命令行和模块的 `--help`，并启动临时回环 HTTP 服务，检查静态资源、本地词典、发音、考试词书和材料读写。它不会启动模型或播放音频。非 Windows 环境可使用本地 Web 服务，桌面悬浮窗、系统热键、自启动和完整 `--self-test` 仍需 Windows。可选语法、整句音标及真实模型服务另行验收。
+脚本用独立的临时用户目录验证设置和术语表跨进程保存（在 POSIX 上同时将安装目录设为只读）。脚本从 Git 跟踪的包文件构建 wheel，在临时虚拟环境中安装，在源码目录外检查命令行和模块的 `--help`，并启动临时回环 HTTP 服务，检查静态资源、本地词典、发音、考试词书和材料读写。它不会启动模型或播放音频。非 Windows 环境可使用本地 Web 服务，桌面悬浮窗、系统热键、自启动和完整 `--self-test` 仍需 Windows。可选语法、整句音标及真实模型服务另行验收。
 
 ## 领域文档与架构决策
 - [山岚工作台整体设计与下一阶段实施方案](docs/product-design.md) · [可点击的流程原型](docs/workbench-plan.html)

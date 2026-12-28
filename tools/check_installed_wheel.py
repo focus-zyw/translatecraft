@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-def check_install():
+def check_install(restart):
     from urllib.request import build_opener, ProxyHandler, Request
 
     if Path.home() != Path.cwd() or sys.prefix == sys.base_prefix or not sys.flags.isolated:
@@ -30,7 +30,7 @@ def check_install():
 
     assert Path(web_server.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
     root = Path.cwd()
-    cfg = AppConfig(config_path=root/"config.json", glossary_path=root/"terms.json", db_path=root/"test.db")
+    cfg = AppConfig.load(db_path=root/"test.db")
     engine = TranslationEngine(cfg)
     server = web_server.WorkbenchServer(cfg, engine, port=0)
     http = build_opener(ProxyHandler({}))
@@ -46,6 +46,19 @@ def check_install():
     try:
         origin = server.start()
         assert get("/api/status")["protocol"] == web_server.WORKBENCH_PROTOCOL
+        terms = {"Fixture": "样例"}
+        if restart:
+            assert get("/api/settings")["auto_copy_gear1"] is True
+            saved = get("/api/glossary")
+            assert saved["terms"] == terms and saved["do_not_translate"] == ["KeepMe"]
+            print("Fresh process read saved preferences and glossary")
+            return
+        assert not get("/api/settings")["auto_copy_gear1"]
+        assert not get("/api/glossary")["terms"]
+        assert get("/api/settings", auto_copy_gear1=True)["ok"]
+        assert get("/api/glossary", terms=terms, do_not_translate=["KeepMe"])["terms"] == terms
+        assert cfg.config_path == AppConfig().config_path == root/".translatecraft"/"config.json"
+        assert cfg.glossary_path == AppConfig().glossary_path == root/".translatecraft"/"glossary.json"
         assert b"/static/app.js" in get("/")
         assert get("/favicon.ico").startswith(b"\x00\x00\x01\x00")
         assets = json.loads(Path("assets.json").read_text())
@@ -93,11 +106,25 @@ def run():
             help_text = subprocess.check_output([*cmd, "--help"], cwd=work, env=isolated)
             assert b"--web" in help_text
         shutil.copyfile(__file__, work/"probe.py")
-        subprocess.run([python, "-I", "probe.py", "--probe"], cwd=work, env=isolated, check=True)
+        site = Path(subprocess.check_output(
+            [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            cwd=work, env=isolated, text=True).strip())
+        assert site.resolve().is_relative_to(env.resolve())
+        modes = {path: path.stat().st_mode for path in (site, site/"translatecraft")}
+        try:
+            if not windows:
+                for path, mode in modes.items():
+                    path.chmod(mode & ~0o222)
+            for phase in ("--probe", "--restart"):
+                subprocess.run([python, "-I", "-B", "probe.py", phase], cwd=work, env=isolated, check=True)
+        finally:
+            if not windows:
+                for path, mode in modes.items():
+                    path.chmod(mode)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--probe"]:
-        check_install()
+    if sys.argv[1:] in (["--probe"], ["--restart"]):
+        check_install(sys.argv[1] == "--restart")
     else:
         run()

@@ -67,6 +67,28 @@ def probe(phase, expected):
             return cfg.gear1_model, cfg.fallback.model
 
 
+class SettingsPathTests(unittest.TestCase):
+    def test_checkout_and_overrides_keep_their_paths(self):
+        with TemporaryDirectory() as folder, patch.object(Path, "home", return_value=Path(folder)/"user"):
+            checkout = Path(folder)/"source"
+            with patch("translatecraft.config.project_root", return_value=checkout):
+                cfg = AppConfig.load()
+                self.assertEqual(cfg.config_path, checkout/"config.json")
+                self.assertEqual(cfg.glossary_path, checkout/"glossary.json")
+            site = Path(folder)/"site-packages"
+            site.mkdir()
+            (site/"config.json").write_text('{"auto_copy_gear1":true}', encoding="utf-8")
+            with patch("translatecraft.config.project_root", return_value=site):
+                installed = AppConfig.load()
+                self.assertFalse(installed.auto_copy_gear1)
+                self.assertFalse(installed.config_path.exists())
+                explicit = AppConfig.load(checkout/"other.json")
+                self.assertEqual(explicit.config_path, checkout/"other.json")
+                self.assertEqual(explicit.glossary_path, checkout/"glossary.json")
+                terms = checkout/"terms.json"
+                self.assertEqual(AppConfig.load(glossary_path=terms).glossary_path, terms)
+
+
 class SettingsRecoveryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -34,6 +34,14 @@ def project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _settings_root() -> Path:
+    """Keep checkout settings beside the source and installed settings per user."""
+    root = project_root()
+    if root.name.lower() in {"site-packages", "dist-packages"} or any(root.glob("translatecraft-*.dist-info")):
+        return Path.home() / ".translatecraft"
+    return root
+
+
 _DEFAULT_MODEL = "gpt-6.2-sol"
 _DEFAULT_GEAR1_EFFORT = "low"
 _DEFAULT_GEAR2_EFFORT = "medium"
@@ -58,8 +66,8 @@ class AppConfig:
     auto_copy_gear1: bool = False
     web_port: int = 18765
     db_path: Path | None = None
-    config_path: Path = field(default_factory=lambda: project_root() / "config.json")
-    glossary_path: Path = field(default_factory=lambda: project_root() / "glossary.json")
+    config_path: Path = field(default_factory=lambda: _settings_root() / "config.json")
+    glossary_path: Path = field(default_factory=lambda: _settings_root() / "glossary.json")
     fallback: Fallback = field(default_factory=Fallback)
     antigravity_enabled: bool = False
 
@@ -71,7 +79,7 @@ class AppConfig:
         db_path: Path | None | bool = True,
     ) -> AppConfig:
         """Load configuration from JSON, falling back to defaults for omitted fields."""
-        cfg_file = config_path or (project_root() / "config.json")
+        cfg_file = config_path or (_settings_root() / "config.json")
         gls_file = glossary_path or (cfg_file.parent / "glossary.json")
         raw: dict = {}
         if cfg_file.exists():
