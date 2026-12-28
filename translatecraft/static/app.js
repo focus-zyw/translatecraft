@@ -1107,6 +1107,10 @@
       const data = await resp.json();
       if (request !== historyRequest) return;
       const items = data.items || [];
+      const temporary = data.persistent === false;
+      document.getElementById("history-storage").textContent = temporary
+        ? "临时模式：记录、星标和翻译缓存仅在本次服务运行期间保留。跟读进度另存本机。"
+        : data.persistent ? "SQLite 跨重启持久化，收藏项免于清理" : "";
       // A deletion may empty the last page. Bound retries if another client cleared everything.
       if (!items.length && page > 1) return refreshHistory(fallback ? 1 : page - 1, true);
       historyPage = page;
@@ -1127,7 +1131,7 @@
         li.textContent =
           state.historyQuery || state.historyStarredOnly
             ? "未找到匹配的互译记录。"
-            : "暂无记录。每次悬浮窗或工作台互译后会自动持久化到这里。";
+            : "暂无记录。悬浮窗或工作台的互译结果将显示在这里。";
         els.historyList.appendChild(li);
         return;
       }
@@ -1191,7 +1195,7 @@
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ id: item.id, starred: nextStar }),
-          }, "ok", nextStar ? "已加入收藏" : "已取消收藏");
+          }, "ok", nextStar ? (temporary ? "已临时收藏，服务重启后失效" : "已加入收藏") : "已取消收藏");
         });
 
         const delBtn = document.createElement("button");

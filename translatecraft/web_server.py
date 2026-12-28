@@ -236,7 +236,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/review":
             store = self.server.engine.store
             revision, cards, receipt = store.review_state() if store else (0, [], None)
-            self._send_json({"persistent": store is not None, "cards": cards, "revision": revision, "receipt": receipt})
+            self._send_json({"persistent": store is not None and store.db_path is not None,
+                             "cards": cards, "revision": revision, "receipt": receipt})
             return
         if path == "/api/status":
             state, detail = self.server.engine.status_snapshot()
@@ -302,7 +303,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             items = self.server.engine.history(
                 query=query, starred_only=starred_only, limit=size + 1, offset=(page - 1) * size,
             )
+            store = self.server.engine.store
             self._send_json({
+                "persistent": store is not None and store.db_path is not None,
                 "items": items[:size], "page": page, "page_size": size, "has_more": len(items) > size,
             })
             return

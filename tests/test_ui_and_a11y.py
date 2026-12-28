@@ -201,6 +201,23 @@ class UiAndAccessibilityTests(unittest.TestCase):
             finally:
                 engine.close()
 
+    def test_history_and_review_do_not_claim_memory_storage_is_durable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for database in (None, Path(":memory:")):
+                with self.subTest(database=database):
+                    cfg = AppConfig(config_path=root/"config.json", glossary_path=root/"terms.json", db_path=database)
+                    engine = TranslationEngine(cfg, worker_factory=_FakeWorker)
+                    server = WorkbenchServer(cfg, engine, port=0, icon_path=root/"test.ico")
+                    try:
+                        origin = server.start()
+                        for route in ("history", "review"):
+                            with urllib.request.urlopen(origin + "/api/" + route, timeout=3) as response:
+                                self.assertFalse(json.load(response)["persistent"])
+                    finally:
+                        server.stop()
+                        engine.close()
+
     def test_history_pages_and_invalid_deletes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -233,6 +250,7 @@ class UiAndAccessibilityTests(unittest.TestCase):
                     self.assertEqual(error.exception.code, 400)
                 first = read_page("?q=match&starred=1")
                 second = read_page("?q=match&starred=1&page=2")
+                self.assertTrue(first["persistent"])
                 self.assertTrue(first["has_more"])
                 self.assertEqual(len(first["items"]), 50)
                 self.assertFalse(second["has_more"])
