@@ -107,9 +107,9 @@ public partial class Shell
         await Api.Request(materials, new { action = "save", id, @base = 1, content = "修订" });
         var restored = await Api.Request(materials, new { action = "restore", id, @base = 2, version = 1 });
         if (restored["material"]!["versions"]![0]!["content"]!.ToString() != savedFinal["versions"]![0]!["content"]!.ToString()) throw new Exception("restore failed");
-        var card = (await Api.Request(materials, new { action = "daily" }))["card"]!;
-        var grade = await Api.Request(materials, new { action = "rate", id = card["id"], @base = card["current_version"], attempts = card["attempts"], rating = "good" });
-        if (grade["reviewed"]!.GetValue<int>() != 1) throw new Exception("grade failed");
+        var queue = await DailyReview.Open(Api, default);
+        var grade = await queue.Grade("good", default);
+        if (grade?.Data["reviewed"]?.GetValue<int>() != 1) throw new Exception("grade failed");
         var books = await Api.Request(materials, new { action = "wordbooks", exam = "cet4", page = 1 });
         if (books["items"]!.AsArray().Count == 0) throw new Exception("no CET4 words");
         if (Environment.GetEnvironmentVariable("TC_TEST_STUDY") == "1") { Show(); await CheckToday(); await CheckLibrary(); }

@@ -21,7 +21,7 @@ if ((Test-Path "$HOME\.translatecraft") -or (Test-Path "$env:LOCALAPPDATA\Transl
     throw 'Use a fresh disposable Windows account'
 }
 function Assert-Exit { if ($LASTEXITCODE -ne 0) { throw "Exit $LASTEXITCODE" } }
-git clone --branch dev/review-scheduling $bundle $root
+git clone --branch dev/history-restart-guard $bundle $root
 Assert-Exit
 Set-Location $root
 git fsck --full
@@ -93,6 +93,23 @@ with TemporaryDirectory() as tmp, patch.object(web_server, "warm_azure"), patch.
 ```
 
 用打印的地址启动 Debug `TranslateCraft.exe --smoke <地址>`，打开「收藏复习」并确认原条目。夹具窗口按 Enter 启动替换服务，再在旧对话框点「记得」。应提示关闭并重新打开，且不会前进到完成页。关闭收藏对话框再打开，确认看到新条目。只对新条目评分一次，退出桌面，再按 Enter 检查夹具统计只有一条「记得」。用独立账户执行，结束后丢弃调试修改。在 Linux 上编译和接口测试不能验证原生窗口行为。
+
+## 今日复习评分重启验收
+
+在上述离线虚拟机执行。先运行生产客户端回环检查，使用两个临时数据库，覆盖同端口重启、旧服务、重定向、并发评分和丢失回执。
+
+```powershell
+dotnet build tests/DesktopFavoriteChecks -c Release
+& $python -m tools.check_desktop_daily --assembly tests/DesktopFavoriteChecks/bin/Release/net10.0/DesktopFavoriteChecks.dll
+```
+
+原生界面另用上面的收藏复习夹具和一次性 Debug 副本。在第一段 `with backend` 中也绑定 `engine`，两段启动后分别调用 `engine.store.material_request(dict(action="save", kind="word", base=0, source_text="original", content="测试"))`，第二段将 `original` 换为 `replacement`。
+
+1. 启动 `TranslateCraft.exe --smoke <地址>`，在「今日复习」显示 original 的答案。按夹具窗口的 Enter 切换服务，再点击「记得」。旧卡应保留并禁止再次评分，提示重新打开。
+2. 关闭调试窗口，使用相同地址再次启动。确认 replacement 未评分。仅对新卡评分一次，退出后按 Enter，夹具应只统计一次正确回答。
+3. 如需手动模拟回执丢失，在夹具中按 `tools/check_desktop_daily.py` 的 lost 情形丢弃首次已提交的评分响应，让首次核对返回 503。应保留卡片和答案，点击「只读核对评分」后前进，后台只收到一次评分。关闭窗口时不补发提交。
+
+核对只使用本次服务连接中最近 64 个带请求编号的评分回执。过期或重启后请重新打开队列查看实际进度，缺少回执不能证明写入失败。旧客户端仍可调用原接口，不具备实例保护。Linux 回环与交叉编译不验证原生控件行为。
 
 ## 翻译历史重启验收
 

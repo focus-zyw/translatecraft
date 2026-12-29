@@ -220,7 +220,7 @@ public partial class Shell
                 timeout.CancelAfter(TimeSpan.FromSeconds(15));
                 var latest = await Api.Request("/api/learning", ct: timeout.Token);
                 if (closed) return;
-                var daily = await Api.Request("/api/materials", new { action = "daily" }, timeout.Token);
+                var daily = await DailyReview.Open(Api, timeout.Token);
                 if (closed) return;
                 total.ToolTip = null;
                 ShowCard(daily);
@@ -238,9 +238,10 @@ public partial class Shell
         timer.Tick += async (_, _) => await WakeReview();
         win.Activated += async (_, _) => await WakeReview();
         win.Closed += (_, _) => { closed = true; timer.Stop(); lifetime.Cancel(); };
-        void ShowCard(JsonNode data)
+        void ShowCard(DailyReview queue)
         {
             if (closed) return;
+            var data = queue.Data;
             view.Children.Clear();
             view.Children.Add(Caption($"已复习 {data["reviewed"]}    到期 {data["due"]}    新材料 {data["new"]}"));
             if (data["card"] is not JsonNode card)
@@ -268,27 +269,48 @@ public partial class Shell
                 if (card[field]?.ToString() is { Length: > 0 } text) answer.Children.Add(Caption(text, 17));
             var ratings = new WrapPanel();
             answer.Children.Add(ratings);
+            var message = Caption("");
+            var verify = new StackPanel { Visibility = Visibility.Collapsed };
+            verify.Children.Add(ActionButton("只读核对评分", async () => await Finish(await queue.Confirm(lifetime.Token))));
+            answer.Children.Add(message);
+            answer.Children.Add(verify);
+            async Task Finish(DailyReview? next)
+            {
+                if (closed) return;
+                if (next == null)
+                {
+                    message.Text = queue.Message;
+                    verify.Visibility = queue.Unconfirmed ? Visibility.Visible : Visibility.Collapsed;
+                    return;
+                }
+                verify.Visibility = Visibility.Collapsed;
+                message.Text = "评分已确认";
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    var latest = await Api.Request("/api/learning", ct: timeout.Token);
+                    if (!closed) total.Text = $"今日 {latest["days"]!.AsArray().Last()!["total"]} 项    连续 {latest["streak"]} 天    每日目标   ";
+                }
+                catch (Exception) { if (!closed) total.Text = "评分已确认，学习统计暂未刷新。"; }
+                finally { ShowCard(next); }
+            }
             foreach (var (key, name) in new[] { ("again", "再来"), ("hard", "较难"), ("good", "记得"), ("easy", "熟练") })
             {
                 var interval = card["intervals"]![key]!.GetValue<int>();
                 ratings.Children.Add(ActionButton(name + (interval == 0 ? " · 10 分钟" : $" · {interval} 天"), async () =>
                 {
                     ratings.IsEnabled = false;
-                    try
-                    {
-                        ShowCard(await Api.Request("/api/materials", new { action = "rate", id = card["id"], @base = card["current_version"], attempts = card["attempts"], rating = key }));
-                        var latest = await Api.Request("/api/learning");
-                        total.Text = $"今日 {latest["days"]!.AsArray().Last()!["total"]} 项    连续 {latest["streak"]} 天    每日目标   ";
-                    }
-                    finally { ratings.IsEnabled = true; }
+                    await Finish(await queue.Grade(key, lifetime.Token));
                 }));
             }
         }
-        try { ShowCard(await Api.Request("/api/materials", new { action = "daily" })); }
+        try { ShowCard(await DailyReview.Open(Api, lifetime.Token)); }
         catch (Service.RequestRejected ex) when (ex.Status == System.Net.HttpStatusCode.ServiceUnavailable)
         {
             view.Children.Add(Caption("每日材料复习暂不可用，仍可打开收藏复习。"));
         }
+        catch (System.IO.IOException ex) { view.Children.Add(Caption(ex.Message)); }
         win.ShowDialog();
     }
 

@@ -95,6 +95,8 @@ class TranslationStore:
                 CREATE TABLE IF NOT EXISTS daily_reviews (
                     day TEXT PRIMARY KEY, known INTEGER NOT NULL, retry INTEGER NOT NULL
                 );
+                -- Daily receipts only confirm requests to this running instance.
+                CREATE TEMP TABLE daily_grade_receipts (request_id TEXT UNIQUE NOT NULL);
                 CREATE TABLE IF NOT EXISTS review_round (
                     position INTEGER PRIMARY KEY,
                     record_id INTEGER UNIQUE NOT NULL REFERENCES translation_records(id) ON DELETE CASCADE,

@@ -495,7 +495,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             if strict and action != "rate":
                 self._send_json({"error": "仅支持每日复习评分。"}, status=HTTPStatus.BAD_REQUEST)
                 return
-            if (action == "rate" and (strict or "generation" in body)
+            guarded = strict or "generation" in body or "request_id" in body
+            if (action in ("daily", "rate") and guarded
                     and body.get("generation") != self.server.history_generation):
                 self._send_json({"error": "工作台服务已变化，请刷新复习队列后重新评分。"}, status=HTTPStatus.CONFLICT)
                 return

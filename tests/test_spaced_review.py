@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -55,6 +56,43 @@ class DailyReviewTests(unittest.TestCase):
         card = self.request()["card"]
         self.assertEqual(card["intervals"]["easy"], 8)
         self.assertEqual(datetime.fromtimestamp(self.score(card, "easy")["scheduled"]), datetime(2026, 1, 20))
+
+    def test_daily_receipt_rolls_back_with_the_grade_and_expires_on_restart(self):
+        card = self.save()
+        key = "a"*32
+        grade = dict(id=card["id"], base=1, attempts=0, rating="good", request_id=key)
+        with self.assertRaises(ValueError):
+            self.request("rate", **dict(grade, request_id="bad"))
+        self.store._conn.execute("""CREATE TEMP TRIGGER fail_receipt AFTER INSERT ON daily_grade_receipts
+                                    BEGIN SELECT RAISE(ABORT,'fixture rollback'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.request("rate", **grade)
+        self.store._conn.execute("DROP TRIGGER fail_receipt")
+        queue = self.request(request_id=key)
+        self.assertIsNone(queue["receipt"])
+        self.assertEqual(queue["card"]["attempts"], 0)
+        self.assertEqual(self.store.learning_counts()[0], {})
+        self.assertEqual(self.request("rate", **grade)["receipt"], key)
+        self.assertEqual(self.request(request_id=key)["receipt"], key)
+        self.assertIsNone(self.request(request_id="b"*32)["receipt"])
+        other = TranslationStore(self.path)
+        self.addCleanup(other.close)
+        current = other.material_request(dict(action="daily", request_id=key))
+        self.assertIsNone(current["receipt"])
+        self.assertEqual(current["reviewed"], 1)
+
+    def test_daily_receipts_are_bounded_and_cannot_grade_a_new_attempt_twice(self):
+        mid = self.save()["id"]
+        for attempt in range(65):
+            grade = dict(id=mid, base=1, rating="again", attempts=attempt)
+            if attempt == 1:
+                with self.assertRaises(Conflict):
+                    self.request("rate", request_id="0"*32, **grade)
+            self.request("rate", request_id=f"{attempt:032x}", **grade)
+            self.clock.now.return_value += timedelta(minutes=10)
+        self.assertIsNone(self.request(request_id="0"*32)["receipt"])
+        self.assertEqual(self.request(request_id=f"{1:032x}")["receipt"], f"{1:032x}")
+        self.assertEqual(self.request()["card"]["attempts"], 65)
 
     def test_new_limit_and_overdue_priority(self):
         for i in range(12):

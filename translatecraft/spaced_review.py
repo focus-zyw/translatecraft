@@ -54,9 +54,23 @@ def exchange(db, data):
         SELECT count(*) + coalesce((SELECT total FROM deleted_introductions WHERE day=?), 0)
         FROM material_schedule WHERE introduced=?
     """, (day, day)).fetchone()[0]
-    scheduled = None
+    scheduled = receipt = None
+    if "request_id" in data:
+        key = data["request_id"]
+        if not isinstance(key, str) or len(key) != 32 or any(c not in "0123456789abcdef" for c in key):
+            raise ValueError("无效的评分请求编号")
+        if db.execute("SELECT 1 FROM temp.daily_grade_receipts WHERE request_id=?", (key,)).fetchone():
+            receipt = key
     if data["action"] == "rate":
+        if receipt:
+            raise Conflict("此评分已提交，请刷新复习队列。")
         scheduled = _rate(db, data, now, today, introduced < NEW_PER_DAY)
+        if "request_id" in data:
+            # Commit the receipt with the grade. Keep only recent opaque IDs, never card text.
+            receipt = data["request_id"]
+            db.execute("INSERT INTO temp.daily_grade_receipts VALUES(?)", (receipt,))
+            db.execute("""DELETE FROM temp.daily_grade_receipts WHERE rowid IN
+                          (SELECT rowid FROM temp.daily_grade_receipts ORDER BY rowid DESC LIMIT -1 OFFSET 64)""")
         introduced += int(data["attempts"] == 0)
     due = db.execute("SELECT count(*) FROM material_schedule WHERE due<=?", (now,)).fetchone()[0]
     upcoming = db.execute("SELECT min(due) FROM material_schedule WHERE due>?", (now,)).fetchone()[0]
@@ -84,4 +98,4 @@ def exchange(db, data):
             WHERE {condition} ORDER BY {order} LIMIT 1""", (now,) if due else ()).fetchone())
         card["intervals"] = intervals(card["days"])
     return dict(card=card, reviewed=reviewed, due=due, new=new, upcoming=upcoming, scheduled=scheduled,
-                now=now, limit=NEW_PER_DAY)
+                now=now, limit=NEW_PER_DAY, receipt=receipt)

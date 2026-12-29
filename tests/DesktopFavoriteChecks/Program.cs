@@ -3,6 +3,11 @@ using TranslateCraft;
 using var api = new Service();
 api.Connect(new Uri(args[0]));
 var scenario = args[1];
+if (scenario.StartsWith("daily-", StringComparison.Ordinal))
+{
+    await DailyChecks.Run(api, scenario["daily-".Length..]);
+    return;
+}
 if (scenario.StartsWith("history-", StringComparison.Ordinal))
 {
     await HistoryChecks.Run(api, scenario["history-".Length..]);

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../desktop/DailyReview.cs" Link="DailyReview.cs" />
     <Compile Include="../../desktop/Service.cs" Link="Service.cs" />
     <Compile Include="../../desktop/FavoriteReview.cs" Link="FavoriteReview.cs" />
     <Compile Include="../../desktop/HistoryPage.cs" Link="HistoryPage.cs" />
