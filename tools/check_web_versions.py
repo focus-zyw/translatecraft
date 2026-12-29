@@ -10,14 +10,14 @@ from playwright.sync_api import expect
 from tools.check_web_practice import run
 
 
-def open_material(browser, origin):
+def open_material(browser, origin, version=2):
     page = browser.new_page()
     page.set_default_timeout(6000)
     page.goto(origin)
     page.click("#tab-history")
     page.click("#final-open")
     page.click("#final-list button")
-    expect(page.locator("#final-title")).to_contain_text("V2")
+    expect(page.locator("#final-title")).to_contain_text(f"V{version}")
     return page
 
 
@@ -37,7 +37,7 @@ def check(browser, origin, store):
         return store.material_request(dict(action="get", id=mid))["material"]
 
     store.material_request(dict(action="save", base=1, id=mid, content="Second example."))
-    a, b = open_material(browser, origin), open_material(browser, origin)
+    a, b, stale_delete = [open_material(browser, origin) for _ in range(3)]
     assert download(a) == saved()
     b.fill("#final-text", "Unpublished draft")
     a.select_option("#final-right", "1")
@@ -62,12 +62,13 @@ def check(browser, origin, store):
     assert saved() == latest
 
     # A stale delete must not remove the newer revision.
-    b.once("dialog", lambda d: d.accept())
-    with b.expect_response("**/api/materials") as response:
-        b.click("#final-delete")
+    stale_delete.fill("#final-text", "Unpublished deletion draft")
+    stale_delete.once("dialog", lambda d: d.accept())
+    with stale_delete.expect_response("**/api/materials/edit") as response:
+        stale_delete.click("#final-delete")
     assert response.value.status == 409
     assert saved() == latest
-    expect(b.locator("#final-text")).to_have_value("Unpublished draft")
+    expect(stale_delete.locator("#final-text")).to_have_value("Unpublished deletion draft")
 
     # V3 already equals V1. V2, in contrast, should create a new revision.
     versions = []
@@ -80,7 +81,7 @@ def check(browser, origin, store):
 
     for version, expected in [(1, 3), (2, 4)]:
         a.select_option("#final-right", str(version))
-        a.route("**/api/materials", lose_reply, times=1)
+        a.route("**/api/materials/edit", lose_reply, times=1)
         a.once("dialog", lambda d: d.accept())
         a.click("#final-restore")
         expect(a.locator("#final-verify")).to_be_visible()
@@ -93,7 +94,7 @@ def check(browser, origin, store):
         a.click("#final-verify")
         expect(a.locator("#final-status")).to_contain_text(f"已核对本机保存版本 V{expected}")
         expect(a.locator("#final-verify")).to_be_hidden()
-    a.route("**/api/materials", lose_reply, times=1)
+    a.route("**/api/materials/edit", lose_reply, times=1)
     a.click("#final-save")
     expect(a.locator("#final-verify")).to_be_visible()
     a.click("#final-verify")
@@ -118,8 +119,10 @@ def check(browser, origin, store):
         else:
             route.continue_()
 
-    a.route("**/api/materials", lose_delete)
     for committed in (False, True):
+        if committed:
+            a = open_material(browser, origin, version=4)
+        a.route("**/api/materials/edit", lose_delete)
         a.once("dialog", lambda d: d.accept())
         a.click("#final-delete")
         expect(a.locator("#final-verify")).to_have_text("核对删除结果")
@@ -128,6 +131,7 @@ def check(browser, origin, store):
         expect(a.locator("#final-status")).to_contain_text("已不存在" if committed else "仍在本机")
         expect(a.locator("#final-text")).to_have_value(f"Draft after disconnect {committed}")
         assert saved() == (None if committed else latest)
+        expect(a.locator("#final-delete" if not committed else "#final-save")).to_be_disabled()
     assert actions == ["delete", "get", "delete", "get"], actions
     b.click("#final-export")
     expect(b.locator("#final-status")).to_contain_text("材料已被删除")

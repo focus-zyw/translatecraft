@@ -532,6 +532,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             try:
                 result = store.material_request(body)
                 if (bound_material or bound_book or action in ("daily", "rate", "wordbooks")
+                        or (action in ("get", "save") and body.get("editor_view") is True)
                         or (action == "library" and "id" in body and body.get("kind") != "history")):
                     result["generation"] = self.server.history_generation
                 self._send_json(result)

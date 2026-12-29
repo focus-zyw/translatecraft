@@ -110,10 +110,18 @@ def check(root, page):
         page.fill("#final-text", "原库第二版")
         page.click("#final-save")
         expect(status).to_contain_text("已保存 V2")
-        page.fill("#final-text", draft)
-        page.fill("#final-notes", notes + " edited")
-        page.select_option("#final-right", "1")
-        expect(page.locator("#final-restore")).to_be_visible()
+        stale = [page, page.context.new_page(), page.context.new_page()]
+        for tab in stale[1:]:
+            tab.goto(origin)
+            tab.click("#material-open")
+            tab.click('#material-kinds [data-kind="sentence"]')
+            tab.click("#final-list button")
+            expect(tab.locator("#final-title")).to_contain_text("V2")
+        for tab in stale:
+            tab.fill("#final-text", draft)
+            tab.fill("#final-notes", notes + " edited")
+            tab.select_option("#final-right", "1")
+            expect(tab.locator("#final-restore")).to_be_visible()
 
     with backend(branch, port) as replacement:
         assert replacement == origin
@@ -126,23 +134,36 @@ def check(root, page):
 
         mid = saved()["id"]
         current = mutate("save", base=1, content="新库第二版")["material"]
-        for action in ("save", "restore", "delete"):
+        for tab, action in zip(stale, ("save", "restore", "delete"), strict=True):
             if action != "save":
-                page.once("dialog", lambda d: d.accept())
-            with page.expect_response(lambda r: r.url.endswith("/api/materials") and
-                                      r.request.post_data_json["action"] == action) as event:
-                page.click("#final-" + action)
+                tab.once("dialog", lambda d: d.accept())
+            with tab.expect_response("**/api/materials/edit") as event:
+                tab.click("#final-" + action)
             assert event.value.status == 409, (action, event.value.status)
-            expect(status).to_contain_text("重新打开")
-            expect(page.locator("#final-text")).to_have_value(draft)
-            expect(page.locator("#final-notes")).to_have_value(notes + " edited")
+            expect(tab.locator("#final-status")).to_contain_text("重新打开")
+            expect(tab.locator("#final-text")).to_have_value(draft)
+            expect(tab.locator("#final-notes")).to_have_value(notes + " edited")
+            expect(tab.locator("#final-save")).to_be_disabled()
             assert saved() == current
-        for action, fields in [("save", dict(content="新库第三版")), ("restore", dict(version=1))]:
-            before = current["current_version"]
-            current = mutate(action, base=before, base_token=current["revision_token"], **fields)["material"]
-            assert current["current_version"] == before + 1
-        assert current["versions"][0]["content"] == draft
-        assert mutate("delete", base=4, base_token=current["revision_token"])["deleted"]
+
+        fresh = page.context.new_page()
+        fresh.goto(origin)
+        fresh.click("#material-open")
+        fresh.click('#material-kinds [data-kind="sentence"]')
+        fresh.click("#final-list button")
+        expect(fresh.locator("#final-title")).to_contain_text("V2")
+        fresh.fill("#final-text", "新库第三版")
+        fresh.click("#final-save")
+        expect(fresh.locator("#final-title")).to_contain_text("V3")
+        fresh.select_option("#final-right", "1")
+        fresh.once("dialog", lambda d: d.accept())
+        fresh.click("#final-restore")
+        expect(fresh.locator("#final-title")).to_contain_text("V4")
+        assert saved()["versions"][0]["content"] == draft
+        assert [v["version"] for v in saved()["versions"]] == [4, 3, 2, 1]
+        fresh.once("dialog", lambda d: d.accept())
+        fresh.click("#final-delete")
+        expect(fresh.locator("#final-list button")).to_have_count(0)
         assert saved() is None
         print("Divergent V2 rejected stale save, restore and delete. Fresh operations passed.")
 
@@ -153,6 +174,6 @@ if __name__ == "__main__":
     with TemporaryDirectory() as folder, sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=parser.parse_args().chromium)
         try:
-            check(Path(folder), browser.new_page())
+            check(Path(folder), browser.new_context().new_page())
         finally:
             browser.close()

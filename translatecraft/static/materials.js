@@ -23,7 +23,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   }
   const field = el("text"), left = el("left"), right = el("right");
   const originals = new WeakMap();
-  let current, candidate, initial = "", busy = false, page = 0, queryTimer, diffTimer;
+  let current, candidate, editorBinding, initial = "", busy = false, page = 0, queryTimer, diffTimer;
   let generation = 0, comparison;
   const book = name => document.getElementById("material-" + name);
   const exam = book("exam");
@@ -83,6 +83,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
 
   const reviewUpgrade = "工作台版本不兼容，请更新并重启服务后刷新复习队列。";
   const bookUpgrade = "本机服务不支持安全修改词书，请更新服务后刷新词书。";
+  const editorUpgrade = "本机服务不支持安全编辑材料，请更新服务后重新打开。";
   async function request(payload, done, write = false, onFailure) {
     if (busy) return;
     clearTimeout(queryTimer);
@@ -95,7 +96,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     status(write ? "正在写入本机…" : "正在读取材料…");
     busy = write;
     if (write) editor.inert = daily("panel").inert = shelf("panel").inert = true;
-    let awaitingResponse = false;
+    let awaitingResponse = false, responseStatus;
     try {
       const body = JSON.stringify({ ...payload, kind });
       const limit = payload.action === "save" ? 2000000 : 512000;
@@ -113,14 +114,17 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       // Older servers accept an unguarded rate on /api/materials. Never fall back to it.
       const grading = payload.action === "rate";
       const bookWrite = payload.action === "mastery" || payload.action === "book_save";
-      const path = grading ? "/api/materials/rate" : bookWrite ? "/api/materials/wordbooks" : "/api/materials";
+      const boundEditor = payload.id !== undefined && payload.generation && ["get", "save", "restore", "delete"].includes(payload.action);
+      const path = grading ? "/api/materials/rate" : bookWrite ? "/api/materials/wordbooks" :
+        boundEditor ? "/api/materials/edit" : "/api/materials";
       const response = await fetch(path, {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller?.signal,
         credentials: "omit", redirect: "error",
       });
-      if ((grading || bookWrite) && [404, 405].includes(response.status)) {
+      responseStatus = response.status;
+      if ((grading || bookWrite || boundEditor) && [404, 405].includes(response.status)) {
         awaitingResponse = false;
-        throw new Error(grading ? reviewUpgrade : bookUpgrade);
+        throw new Error(grading ? reviewUpgrade : bookWrite ? bookUpgrade : editorUpgrade);
       }
       const data = await response.json();
       if (token !== generation) return;
@@ -128,14 +132,14 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       if (grading && response.ok && (data.generation !== payload.generation || !Number.isSafeInteger(data.scheduled))) {
         throw new Error("评分结果未确认");
       }
-      // A malformed success after a wordbook write is still an unconfirmed write.
-      if (!bookWrite || (!response.ok && response.status < 500)) awaitingResponse = false;
+      // A malformed success after a guarded write is still an unconfirmed write.
+      if (!(bookWrite || (boundEditor && write)) || (!response.ok && response.status < 500)) awaitingResponse = false;
       if (!response.ok) throw new Error(data.error || "操作失败");
       done(data);
     } catch (error) {
       if (token === generation) {
         status(controller?.signal.aborted ? "材料请求超时，请稍后核对。" : error.message, true);
-        onFailure?.(awaitingResponse);
+        onFailure?.(awaitingResponse, responseStatus);
       }
     } finally {
       if (controller) clearTimeout(timeout);
@@ -507,17 +511,20 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     editor.hidden = library.hidden = true;
     el("back").hidden = false;
     request({ action: "get", ...identity, editor_view: true, query }, data => {
-      if (!data.material && !proposal) throw new Error("材料已被删除，请返回列表。");
+      if (data.material === null && !proposal) throw new Error("材料已被删除，请返回列表。");
+      if (data.material !== null && !validEditorMaterial(data.material, identity.id))
+        throw new Error("材料记录不完整，请重新打开。");
       if (!isFinal() && data.material && proposal) {
         if (study() && proposal.generated && proposal.generated !== data.material.versions[0].generated) {
           show(data.material, { ...data.material.versions[0], generated: proposal.generated, model: proposal.model || "" },
-            "已带入新的 AI 讲解，保留原有内容与笔记。确认保存后才会追加版本。");
+            "已带入新的 AI 讲解，保留原有内容与笔记。确认保存后才会追加版本。", data.generation);
           return;
         }
-        show(data.material, null, "已收录，已打开原条目。修改后可保存新版本。");
+        show(data.material, null, "已收录，已打开原条目。修改后可保存新版本。", data.generation);
         return;
       }
-      show(data.material || { ...identity, vocabulary: data.vocabulary, current_version: 0, versions: [] }, proposal);
+      show(data.material || { ...identity, vocabulary: data.vocabulary, current_version: 0, versions: [] },
+        proposal, undefined, data.generation);
       if (kind === "word" && !data.material && !proposal.us && !proposal.uk) {
         const token = generation;
         status("正在本地查询释义和音标，也可直接填写。");
@@ -552,10 +559,28 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       }
     });
   }
-  function show(material, proposal, message) {
+  function lockEditorWrites(locked) {
+    for (const action of ["save", "restore", "delete"]) el(action).disabled = locked;
+  }
+  const instanceId = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+  const revisionToken = value => value === "" || instanceId(value);
+  const savedKeys = [...fields, "generated", "model", "gear", "variant"];
+
+  function validEditorMaterial(material, id) {
+    return material && Number.isSafeInteger(material.id) && material.id > 0 &&
+      (id === undefined || material.id === id) && material.kind === kind && typeof material.source_text === "string" &&
+      Number.isSafeInteger(material.current_version) && material.current_version > 0 &&
+      Array.isArray(material.versions) && material.versions[0]?.version === material.current_version &&
+      typeof material.versions[0].content === "string";
+  }
+
+  function show(material, proposal, message, backend) {
     el("verify").hidden = true;
     el("verify").onclick = null;
-    el("save").disabled = el("restore").disabled = false;
+    editorBinding = validEditorMaterial(material) && instanceId(backend) && revisionToken(material.revision_token)
+      ? { generation: backend, base_token: material.revision_token } : null;
+    const readOnly = material.current_version !== 0 && !editorBinding;
+    lockEditorWrites(readOnly);
     editedFields.clear();
     current = material;
     candidate = proposal;
@@ -602,8 +627,9 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       right.add(new Option(title, v.version));
     }
     if (version && proposal) left.value = String(version);
-    status(message || (version && proposal ? "此原文已有定稿。保存将追加版本，旧稿仍可恢复。" :
-      "保存在本机，与模型缓存和互译记录分开管理。"));
+    status(readOnly ? (message ? message + " " : "") + editorUpgrade :
+      message || (version && proposal ? "此原文已有定稿。保存将追加版本，旧稿仍可恢复。" :
+      "保存在本机，与模型缓存和互译记录分开管理。"), readOnly);
     compare();
     dialog.scrollTop = 0;
   }
@@ -674,11 +700,13 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     diffTimer = setTimeout(compare, 140);
   };
   function write(action) {
-    const identity = current.id ? { id: current.id } :
+    if (busy || editor.hidden || !current || (!editorBinding && (current.current_version !== 0 || !candidate))) return;
+    const identity = editorBinding ? { id: current.id } :
       { source_text: current.source_text, direction: current.direction, topic: current.topic || "" };
-    const base = { base: current.current_version };
-    if (current.id && current.revision_token !== undefined) base.base_token = current.revision_token;
+    const binding = editorBinding;
+    const base = { base: current.current_version, ...binding };
     const payload = { action, ...identity, ...base, editor_view: true };
+    let restoredVersion;
     if (action === "save") {
       if (isFinal() && !field.value.trim()) return status("请输入最终译文。", true);
       if (isFinal()) Object.assign(payload, candidate, { content: field.value });
@@ -689,27 +717,50 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       if (!selected || !confirm("将 V" + selected.version + " 恢复为新版本，保留全部历史。" +
              (dirty() ? "未保存的编辑将丢失。" : ""))) return;
       payload.version = selected.version;
+      restoredVersion = selected;
     } else if (!confirm("永久删除本条" + books[kind][1] + "及全部版本？原互译记录不受影响。")) return;
     const draft = snapshot();
+    const matchesFields = latest => action === "restore"
+      ? savedKeys.every(key => latest[key] === restoredVersion[key])
+      : savedKeys.every(key => !(key in payload) || latest[key] === payload[key]);
     el("verify").hidden = true;
     request(payload, data => {
-      if (data.deleted) {
+      if (binding) {
+        const material = data.material;
+        const latest = material?.versions?.[0];
+        const version = material?.current_version;
+        const sameBase = version === base.base && material?.revision_token === base.base_token;
+        const newBase = version === base.base + 1 && instanceId(material?.revision_token) &&
+          material.revision_token !== base.base_token && (action !== "restore" || latest?.restored_from === payload.version);
+        const confirmed = action === "delete" ? data.deleted === true : validEditorMaterial(material, identity.id) &&
+          (data.unchanged === true ? sameBase : newBase) && matchesFields(latest);
+        if (data.generation !== binding.generation || !confirmed) throw new Error("材料操作回执未确认");
+      }
+      if (action === "delete" && data.deleted === true) {
         queueMicrotask(() => search());
         return;
       }
       const message = data.unchanged ? "内容与最新版本相同，未重复保存。" :
         (action === "restore" ? "已恢复为 " : "已保存 ") + "V" + data.material.current_version;
-      show(data.material, null, message);
-    }, true, uncertain => {
+      show(data.material, null, message, data.generation);
+    }, true, (uncertain, code) => {
+      if (binding && (uncertain || code === 409 || code === 404 || code === 405)) {
+        editorBinding = null;
+        lockEditorWrites(true);
+      }
       if (!uncertain) return;
       el("verify").textContent = action === "delete" ? "核对删除结果" : "核对保存结果";
-      if (action === "delete") status("删除结果未确认，请先核对本机记录。", true);
+      status((action === "delete" ? "删除" : "保存") + "结果未确认，请先核对本机记录。", true);
       el("verify").hidden = false;
       el("verify").onclick = () => {
-        request({ action: "get", ...identity, ...base }, ({ material }) => {
+        request({ action: "get", ...identity, ...base, ...(binding ? {} : { editor_view: true }) }, data => {
+          const { material } = data;
+          if (binding && (data.generation !== binding.generation ||
+              (material !== null && (!validEditorMaterial(material, identity.id) || !revisionToken(material.revision_token)))))
+            throw new Error("无法确认材料状态，请重新打开材料。");
           if (action === "delete") {
             if (material) {
-              status("该材料仍在本机，最新为 V" + material.current_version + "。已保留编辑内容。");
+              status("该材料仍在本机，最新为 V" + material.current_version + "。已保留编辑内容，请按需复制后重新打开。");
             } else {
               el("verify").hidden = el("delete").hidden = el("export").hidden = true;
               el("save").disabled = el("restore").disabled = true;
@@ -718,20 +769,20 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
             return;
           }
           const latest = material?.versions[0];
-          const keys = [...fields, "generated", "model", "gear", "variant"];
           // Identical saves and restores intentionally keep the current version.
-          const unchanged = latest && latest.version === payload.base;
+          const unchanged = latest && latest.version === payload.base &&
+            (!binding || material.revision_token === binding.base_token);
+          const advanced = latest && latest.version === payload.base + 1 &&
+            (!binding || (instanceId(material.revision_token) && material.revision_token !== binding.base_token));
           const restored = action === "restore" && material?.versions.find(v => v.version === payload.version);
-          const matches = latest && (unchanged || latest.version === payload.base + 1) &&
-            (action === "restore"
-              ? restored && (unchanged || latest.restored_from === payload.version) &&
-                keys.every(key => latest[key] === restored[key])
-              : keys.every(key => !(key in payload) || latest[key] === payload[key]));
+          const matches = latest && (unchanged || advanced) &&
+            (action !== "restore" || (restored && (unchanged || latest.restored_from === payload.version))) &&
+            matchesFields(latest);
           if (!matches || snapshot() !== draft) {
             status("未能核对保存结果或编辑内容已变化。已保留草稿，请复制后再重新打开。", true);
             return;
           }
-          show(material, null, "已核对本机保存版本 V" + latest.version);
+          show(material, null, "已核对本机保存版本 V" + latest.version, data.generation);
         });
       };
     });

@@ -318,8 +318,8 @@ class MaterialTests(unittest.TestCase):
         origin = server.start()
         self.addCleanup(server.stop)
 
-        def post(data, expected=200):
-            req = Request(origin + "/api/materials/edit", data=json.dumps(data).encode(),
+        def post(data, expected=200, *, suffix="/edit"):
+            req = Request(origin + "/api/materials" + suffix, data=json.dumps(data).encode(),
                           headers={"Origin": origin, "Content-Type": "application/json"})
             try:
                 with urlopen(req, timeout=4) as reply:
@@ -329,9 +329,15 @@ class MaterialTests(unittest.TestCase):
                 error.close()
                 self.assertEqual(error.code, expected)
 
-        saved = self.send(NEW)["material"]
+        initial = post(dict(NEW, editor_view=True), suffix="")
+        saved = initial["material"]
         detail = post(dict(action="get", kind="final", id=saved["id"]))
-        self.assertEqual(detail["material"], saved)
+        self.assertEqual(detail["material"], {key: value for key, value in saved.items() if key != "version_index"})
+        self.assertEqual(detail["generation"], initial["generation"])
+        web_editor = post(dict(action="get", kind="final", id=saved["id"], editor_view=True), suffix="")
+        self.assertEqual(web_editor, initial)
+        self.assertNotIn("generation", post(dict(action="get", kind="final", id=saved["id"]), suffix=""))
+        saved = detail["material"]
         removal = dict(action="delete", kind="final", id=saved["id"], base=1,
                        base_token=saved["revision_token"], generation=detail["generation"])
         for key in ("id", "kind", "base_token", "generation", "base"):
