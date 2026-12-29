@@ -1,8 +1,16 @@
+from contextlib import contextmanager
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
-from translatecraft import ecdict
+from translatecraft import ecdict, web_server, wordbooks
+from translatecraft.config import AppConfig
+from translatecraft.engine import TranslationEngine
 from translatecraft.storage import TranslationStore
 
 
@@ -65,3 +73,54 @@ class WordbookTests(unittest.TestCase):
         self.assertEqual(card["current_version"], 2)
         self.request("book_save", word="account for")
         self.assertEqual(self.request("search", kind="expression")["items"][0]["source_text"], "account for")
+
+
+    def test_guarded_writes_reject_replaced_backend_and_missing_generation(self):
+        root = self.path.parent
+        catalog = {"focus": ("集中", ["cet4"], 1, "FRQ")}
+
+        @contextmanager
+        def serve(name, port=0):
+            cfg = AppConfig(config_path=root / "config.json", glossary_path=root / "terms.json",
+                            db_path=root / name)
+            engine = TranslationEngine(cfg)
+            server = web_server.WorkbenchServer(cfg, engine, port=port, icon_path=root / "tc.ico")
+            try:
+                yield server.start()
+            finally:
+                server.stop()
+                engine.close()
+
+        def post(origin, action, *, suffix="", expected=200, **fields):
+            body = dict(fields, action=action, query="focus")
+            req = Request(origin + "/api/materials" + suffix, data=json.dumps(body).encode(),
+                          headers={"Origin": origin, "Content-Type": "application/json"})
+            try:
+                with urlopen(req, timeout=5) as response:
+                    self.assertEqual(response.status, expected)
+                    return json.load(response)
+            except HTTPError as error:
+                error.close()
+                self.assertEqual(error.code, expected)
+
+        with (patch.object(wordbooks, "_catalog", return_value=catalog),
+              patch.object(web_server, "azure_available", return_value=False),
+              patch.object(web_server, "warm_azure")):
+            with serve("old.db") as origin:
+                old = post(origin, "wordbooks")
+            with serve("replacement.db", urlsplit(origin).port) as replacement:
+                self.assertEqual(replacement, origin)
+                current = post(origin, "wordbooks")
+                self.assertNotEqual(old["generation"], current["generation"])
+                for action in ("mastery", "book_save"):
+                    fields = dict(word="focus", known=True)
+                    for invalid in ({}, {"generation": old["generation"]}, {"generation": None}):
+                        post(origin, action, suffix="/wordbooks", expected=409, **fields, **invalid)
+                    post(origin, action, expected=409, generation=old["generation"], **fields)
+                    self.assertEqual(post(origin, "wordbooks"), current)
+                    updated = post(origin, action, suffix="/wordbooks", generation=current["generation"], **fields)
+                    self.assertEqual(updated["generation"], current["generation"])
+                    current = updated
+                self.assertTrue(current["items"][0]["known"])
+                self.assertTrue(current["items"][0]["saved"])
+                post(origin, "delete", suffix="/wordbooks", expected=400)

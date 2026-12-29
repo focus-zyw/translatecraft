@@ -471,7 +471,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             except (OSError, sqlite3.Error):
                 self._send_json({"error": "个人材料读写失败，请重试。"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        if path in ("/api/materials", "/api/materials/rate", "/api/materials/edit", "/api/materials/enroll"):
+        if path in ("/api/materials", "/api/materials/rate", "/api/materials/edit",
+                    "/api/materials/enroll", "/api/materials/wordbooks"):
             if not self._is_workbench_json():
                 self._send_json({"error": "仅限本机工作台"}, status=HTTPStatus.FORBIDDEN)
                 return
@@ -505,6 +506,15 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             # The server owns one immutable engine. Its store checks version and
             # attempt count inside the same write transaction as the grade.
             action = body.get("action")
+            book_write = action in ("mastery", "book_save")
+            bound_book = path == "/api/materials/wordbooks"
+            if bound_book and not book_write:
+                self._send_json({"error": "仅支持词条掌握和收录操作。"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if (book_write and (bound_book or "generation" in body)
+                    and body.get("generation") != self.server.history_generation):
+                self._send_json({"error": "本机服务已变化，请刷新词书后重试。"}, status=HTTPStatus.CONFLICT)
+                return
             strict = path == "/api/materials/rate"
             if strict and action != "rate":
                 self._send_json({"error": "仅支持每日复习评分。"}, status=HTTPStatus.BAD_REQUEST)
@@ -521,7 +531,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = store.material_request(body)
-                if (bound_material or action in ("daily", "rate")
+                if (bound_material or bound_book or action in ("daily", "rate", "wordbooks")
                         or (action == "library" and "id" in body and body.get("kind") != "history")):
                     result["generation"] = self.server.history_generation
                 self._send_json(result)
