@@ -275,6 +275,8 @@ python -m tools.check_practice_clients --client extension --mock-runtime --chrom
 
 `python -m tools.check_review_restart --chromium /usr/bin/chromium` 验证切换本地数据库后，旧页面无法使用重用的记录编号开始复习或提交评分。关闭旧复习窗口，核对刷新后的收藏与进度再继续。临时模式的复习进度只保留在当前页面。
 
+`python -m tools.check_web_history_downgrade --chromium /usr/bin/chromium` 验证新工作台连到旧版服务时，历史与收藏复习只通过要求服务身份的接口写入。遇到版本提示，请更新工作台服务并刷新页面。旧客户端仍可访问兼容接口，需升级客户端才能启用重启保护。
+
 ### 工作台跨窗口版本验收
 
 `python -m tools.check_web_versions --chromium /usr/bin/chromium` 在临时数据库中验证导出文件、历史版本恢复、冲突和删除确认。遇到保存、恢复或删除响应丢失时，可点击核对按钮读取本机状态，不会再次提交操作。

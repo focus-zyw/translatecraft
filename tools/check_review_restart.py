@@ -46,7 +46,7 @@ def check(browser, root):
         assert replacement[0] == old_review["revision"]
         assert old_review["cards"][0]["id"] == replacement[1][0]["id"] == 1
         # Model an earlier grade whose request arrives only after the listener is replaced.
-        delayed = grade.request.post(origin + "/api/review", headers={
+        delayed = grade.request.post(origin + "/api/review/commit", headers={
             "X-TranslateCraft-History-Generation": old_review["generation"],
         }, data={"base": old_review["revision"], "request_id": "a"*32,
                  "cards": [{"id": 1, "grade": "known"}]})
@@ -65,8 +65,7 @@ def check(browser, root):
         resume.click("#review-close")
 
         grade.click("#review-action")
-        with grade.expect_response(lambda response: response.url.endswith("/api/review")
-                                   and response.request.method == "POST") as stale:
+        with grade.expect_response("**/api/review/commit") as stale:
             grade.click("#review-action")
         assert stale.value.status == 409
         expect(grade.locator("#review-save")).to_contain_text("服务已重启")
@@ -106,7 +105,7 @@ def check_temporary(browser, root):
         expect(page.locator("#review-start")).to_be_enabled()
         writes = []
         page.on("request", lambda req: writes.append(req) if req.method == "POST"
-                and req.url.endswith("/api/review") else None)
+                and "/api/review" in req.url else None)
         page.click("#review-start")
         expect(page.locator("#review-save")).to_have_text("仅本次页面有效")
         page.click("#review-close")

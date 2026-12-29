@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect
@@ -9,6 +10,8 @@ from playwright.sync_api import expect
 from tools.check_web_history import history
 from tools.check_web_practice import run
 from translatecraft.cache import TranslationResult
+
+REVIEW_REQUESTS = re.compile(r"/api/review(?:/commit)?$")
 
 
 def check(browser, origin, store):
@@ -25,9 +28,12 @@ def check(browser, origin, store):
             route.continue_()
         else:
             assert route.fetch().status == 200
-            route.abort("failed")
+            if methods.count("POST") == 1:
+                route.abort("failed")
+            else:
+                route.fulfill(status=502)
 
-    a.route("**/api/review", drop)
+    a.route(REVIEW_REQUESTS, drop)
     for done in (1, 2):
         a.click("#review-action")
         a.click("#review-action")
@@ -35,7 +41,7 @@ def check(browser, origin, store):
         assert methods == ["POST", "GET"] * done, methods
         assert list(store.learning_counts()[0].values()) == [(done, 0)]
     assert store.load_review() == []
-    a.unroute("**/api/review", drop)
+    a.unroute(REVIEW_REQUESTS, drop)
     a.click("#review-close")
     a.click("#review-start")
     expect(a.locator("#review-save")).to_contain_text("已保存")
@@ -50,9 +56,9 @@ def check(browser, origin, store):
         else:
             route.continue_()
 
-    a.route("**/api/review", hold_first)
+    a.route(REVIEW_REQUESTS, hold_first)
     a.click("#review-action")
-    with a.expect_request("**/api/review"):
+    with a.expect_request("**/api/review/commit"):
         a.click("#review-action")
     # Grade the next card before the first write has a response.
     a.click("#review-action")
@@ -62,7 +68,7 @@ def check(browser, origin, store):
     assert methods == ["POST", "GET"], methods
     assert store.review_state() == before
     assert list(store.learning_counts()[0].values()) == [(2, 0)]
-    a.unroute("**/api/review", hold_first)
+    a.unroute(REVIEW_REQUESTS, hold_first)
     a.click("#review-close")
     expect(a.locator("#review-resume")).to_have_text("继续复习 · 剩 2 条")
 
@@ -71,8 +77,8 @@ def check(browser, origin, store):
     a.click("#review-resume")
     a.click("#review-action")
     methods.clear()
-    a.route("**/api/review", hold_first)
-    with a.expect_request("**/api/review"):
+    a.route(REVIEW_REQUESTS, hold_first)
+    with a.expect_request("**/api/review/commit"):
         a.click("#review-action")
     stalled = held.pop()
     response = stalled.fetch()
@@ -90,7 +96,7 @@ def check(browser, origin, store):
     expect(a.locator("#review-action")).to_be_disabled()
     assert methods == ["POST", "GET"], methods
     stalled.fulfill(response=response)
-    a.unroute("**/api/review", hold_first)
+    a.unroute(REVIEW_REQUESTS, hold_first)
     a.click("#review-close")
     expect(a.locator("#review-resume")).to_have_text("继续复习 · 剩 1 条")
     a.click("#review-resume")

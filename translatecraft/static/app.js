@@ -877,6 +877,26 @@
   let roundPersistent = false;
   let reviewSaveFailure = null;
   const reviewRestartMessage = "工作台服务已重启，请核对收藏后重新打开复习。";
+  const guardedWriteUnavailable = "工作台服务版本不支持安全保存。请更新服务后刷新此页。";
+
+  function readHistoryGeneration(data) {
+    return typeof data.generation === "string" && /^[a-f0-9]{32}$/.test(data.generation) ? data.generation : null;
+  }
+
+  function guardedWriteUnsupported(response) {
+    return [404, 405, 501].includes(response.status) || response.type === "opaqueredirect";
+  }
+
+  function postGuardedChange(path, payload, generation, timeout, keepalive = false) {
+    return fetch(path, {
+      method: "POST", headers: {
+        "Content-Type": "application/json", "X-TranslateCraft-History-Generation": generation,
+      },
+      body: JSON.stringify(payload), keepalive, credentials: "omit",
+      // Inspect a redirect as an unsupported route without ever following it.
+      redirect: "manual", signal: AbortSignal.timeout(timeout),
+    });
+  }
   const listenOnly = document.getElementById("listen-only");
   const cardSource = document.getElementById("review-source");
   const speech = createSpeechPlayer(translated => {
@@ -911,11 +931,16 @@
     const version = ++reviewVersion;
     await saveQueue;
     try {
-      const resp = await fetch("/api/review", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+      const resp = await fetch("/api/review", {
+        cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(10000),
+      });
+      if (guardedWriteUnsupported(resp)) throw new Error("unsupported");
       if (!resp.ok) throw new Error();
       const data = await resp.json();
       if (version !== reviewVersion || review.open) return;
-      if (typeof data.generation !== "string" || !data.generation) throw new Error();
+      if (!readHistoryGeneration(data)) throw new Error("unsupported");
+      if (!Array.isArray(data.cards) || typeof data.persistent !== "boolean" ||
+          !Number.isSafeInteger(data.revision) || data.revision < 0) throw new Error();
       if (!acceptSnapshot(data)) return;
       // A temporary round lives in this page even when the temporary service restarts.
       const keepPageRound = !persistent && !data.persistent;
@@ -925,8 +950,9 @@
       reviewRevision = data.revision;
       if (!keepPageRound) updateResume(data.cards);
       return true;
-    } catch {
-      if (version === reviewVersion) showToast("复习进度读取失败，请刷新重试");
+    } catch (error) {
+      if (version === reviewVersion) showToast(error.message === "unsupported"
+        ? guardedWriteUnavailable : "复习进度读取失败，请刷新重试", true);
     }
   }
 
@@ -950,33 +976,34 @@
       // Each snapshot includes earlier grades. Never replay a failed one through a later snapshot.
       if (reviewSaveFailure) throw reviewSaveFailure;
       const requestId = crypto.randomUUID().replaceAll("-", "");
-      const body = JSON.stringify({ cards: grades, base: reviewRevision, request_id: requestId });
+      const base = reviewRevision;
       let response;
       try {
-        response = await fetch("/api/review", {
-          method: "POST", headers: {
-            "Content-Type": "application/json", "X-TranslateCraft-History-Generation": generation,
-          }, body, keepalive: true,
-          signal: AbortSignal.timeout(10000),
-        });
+        response = await postGuardedChange("/api/review/commit",
+          { cards: grades, base, request_id: requestId }, generation, 10000, true);
+        if (guardedWriteUnsupported(response)) throw new Error("unsupported");
         if (response.status === 409) {
           const conflict = await response.json().catch(() => null);
           throw new Error(conflict?.code === "history_restarted" ? "restart" : "conflict");
         }
         if (!response.ok) throw new Error();
         const result = await response.json();
-        if (!result.ok || result.generation !== generation || !Number.isSafeInteger(result.revision)) throw new Error();
+        if (result.ok !== true || result.generation !== generation ||
+            !Number.isSafeInteger(result.revision) || result.revision <= base) throw new Error();
         reviewRevision = result.revision;
         if (version === reviewVersion) reviewSave.textContent = "进度已保存到本机";
       } catch (error) {
-        if (response && !response.ok) throw error;
+        if (response && !response.ok &&
+            (guardedWriteUnsupported(response) || (response.status < 500 && response.status !== 408))) throw error;
         // Only a matching receipt can identify our commit, even for an empty round.
-        const check = await fetch("/api/review", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+        const check = await fetch("/api/review", {
+          cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(10000),
+        });
         if (!check.ok) throw error;
         const saved = await check.json();
         if (saved.generation !== generation) throw new Error("restart");
         if (saved.receipt !== requestId || !Number.isSafeInteger(saved.revision) ||
-            saved.revision <= reviewRevision) throw error;
+            saved.revision <= base) throw error;
         reviewRevision = saved.revision;
         if (version === reviewVersion) reviewSave.textContent = "已核对本机保存进度";
       }
@@ -985,6 +1012,7 @@
       if (version !== reviewVersion) return;
       reviewAction.disabled = reviewAgain.disabled = true;
       if (error.message === "restart") reviewSave.textContent = reviewRestartMessage;
+      else if (error.message === "unsupported") reviewSave.textContent = guardedWriteUnavailable;
       else if (error.message === "conflict") reviewSave.textContent = "其他窗口已更新收藏或进度，请关闭后重新打开复习。";
       else reviewSave.textContent = "进度未确认，已暂停保存。请关闭后重新打开复习。";
       // Keep the current round's base frozen while it is visible. The optimistic
@@ -1110,42 +1138,74 @@
   const historyNext = document.getElementById("history-next");
   let historyPage = 1;
   let historyRequest = 0;
+  let requestedHistoryPage = 1;
   let historyGeneration = null;
+  let historyChanging = false;
+  let historyNeedsRefresh = false;
   historyPrev.addEventListener("click", () => refreshHistory(historyPage - 1));
   historyNext.addEventListener("click", () => refreshHistory(historyPage + 1));
 
-  async function changeHistory(url, options, generation, resultKey, message) {
+  function historyActionsBlocked() {
+    return historyChanging || historyNeedsRefresh || els.historyList.getAttribute("aria-busy") === "true";
+  }
+
+  function updateHistoryActions() {
+    const blocked = historyActionsBlocked();
+    els.clearHistoryBtn.disabled = blocked;
+    reviewStart.disabled = blocked || !historyGeneration || !pageFavorites.length;
+    for (const button of els.historyList.querySelectorAll(".history-star-btn, .history-del-btn")) {
+      button.disabled = blocked || !historyGeneration;
+    }
+  }
+
+  async function changeHistory(payload, generation, message) {
+    if (!generation || generation !== historyGeneration || historyActionsBlocked()) return;
+    historyChanging = true;
+    updateHistoryActions();
+    resetClearConfirm();
+    const request = historyRequest;
     try {
-      const headers = { ...options.headers, "X-TranslateCraft-History-Generation": generation };
-      const response = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(15000) });
-      if (response.status === 409) {
+      const response = await postGuardedChange("/api/history/commit", payload, generation, 15000);
+      if (guardedWriteUnsupported(response)) {
+        showToast(guardedWriteUnavailable, true);
+      } else if (response.status === 409) {
         showToast("工作台服务已重启，正在刷新历史记录。请核对后重试。", true);
       } else {
         if (!response.ok) throw new Error();
         const result = await response.json();
-        if (typeof result[resultKey] !== "boolean") throw new Error();
-        if (result[resultKey]) showToast(message);
+        if (result.generation !== generation || typeof result.ok !== "boolean") throw new Error();
+        if (result.ok) showToast(message);
         else showToast("该记录已不存在，正在刷新历史记录。", true);
       }
     } catch {
       showToast("历史操作结果未确认，请核对记录。", true);
+    } finally {
+      // The latest search may have read before the mutation committed. Read again
+      // before enabling writes, without replacing a newer page with the old one.
+      historyNeedsRefresh = true;
+      const page = payload.action === "clear_unstarred" && request === historyRequest ? 1 : requestedHistoryPage;
+      await refreshHistory(page);
+      historyChanging = false;
+      updateHistoryActions();
+      if (persistent && !review.open) loadReview();
     }
-    // Reconcile by reading only, including when a committed response was lost.
-    refreshHistory(resultKey === "cleared" ? 1 : historyPage);
-    if (persistent && !review.open) loadReview();
   }
 
   async function refreshHistory(page = 1, fallback = false) {
     const request = ++historyRequest;
-    reviewStart.disabled = true;
+    requestedHistoryPage = page;
     els.historyList.setAttribute("aria-busy", "true");
+    updateHistoryActions();
+    let rendered = false;
     try {
       const params = new URLSearchParams();
       if (page > 1) params.set("page", String(page));
       if (state.historyQuery) params.set("q", state.historyQuery);
       if (state.historyStarredOnly) params.set("starred", "1");
       const qs = params.toString();
-      const resp = await fetch(qs ? `/api/history?${qs}` : "/api/history");
+      const resp = await fetch(qs ? `/api/history?${qs}` : "/api/history", {
+        cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(10000),
+      });
       if (!resp.ok) throw new Error("History unavailable");
       const data = await resp.json();
       if (request !== historyRequest) return;
@@ -1154,15 +1214,15 @@
       // A deletion may empty the last page. Keep the displayed page's generation
       // until the fallback page succeeds.
       if (!items.length && page > 1) return refreshHistory(fallback ? 1 : page - 1, true);
-      const generation = typeof data.generation === "string" && data.generation ? data.generation : null;
+      const generation = readHistoryGeneration(data);
       if (historyGeneration !== generation) resetClearConfirm();
       historyGeneration = generation;
-      document.getElementById("history-storage").textContent = temporary
+      const storage = temporary
         ? "临时模式：记录、星标和翻译缓存仅在本次服务运行期间保留。跟读进度另存本机。"
         : data.persistent ? "SQLite 跨重启持久化，收藏项免于清理" : "";
+      document.getElementById("history-storage").textContent = generation ? storage : `${storage} ${guardedWriteUnavailable}`.trim();
       historyPage = page;
       pageFavorites = items.filter(item => item.starred && item.translation);
-      reviewStart.disabled = !pageFavorites.length;
       reviewStart.textContent = `复习本页收藏（${pageFavorites.length}）`;
       historyPages.hidden = page === 1 && !data.has_more;
       historyPrev.disabled = page === 1;
@@ -1180,6 +1240,7 @@
             ? "未找到匹配的互译记录。"
             : "暂无记录。悬浮窗或工作台的互译结果将显示在这里。";
         els.historyList.appendChild(li);
+        rendered = true;
         return;
       }
 
@@ -1230,7 +1291,7 @@
 
         const starBtn = document.createElement("button");
         starBtn.type = "button";
-        starBtn.disabled = !generation;
+        starBtn.disabled = true;
         starBtn.className = `history-icon-btn history-star-btn${item.starred ? " is-starred" : ""}`;
         starBtn.setAttribute("aria-pressed", String(Boolean(item.starred)));
         starBtn.setAttribute("aria-label", item.starred ? "取消收藏此记录" : "收藏此记录");
@@ -1239,16 +1300,13 @@
         starBtn.addEventListener("click", async () => {
           if (!generation || typeof item.id !== "number") return;
           const nextStar = !item.starred;
-          await changeHistory("/api/history/star", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: item.id, starred: nextStar }),
-          }, generation, "ok", nextStar ? (temporary ? "已临时收藏，服务重启后失效" : "已加入收藏") : "已取消收藏");
+          await changeHistory({ action: "star", id: item.id, starred: nextStar }, generation,
+            nextStar ? (temporary ? "已临时收藏，服务重启后失效" : "已加入收藏") : "已取消收藏");
         });
 
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        delBtn.disabled = !generation;
+        delBtn.disabled = true;
         delBtn.className = "history-icon-btn history-del-btn";
         delBtn.setAttribute("aria-label", "删除此条记录");
         delBtn.title = "删除此条记录";
@@ -1256,18 +1314,23 @@
           '<svg width="13" height="13" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false"><path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
         delBtn.addEventListener("click", async () => {
           if (!generation || typeof item.id !== "number") return;
-          await changeHistory(`/api/history?id=${encodeURIComponent(item.id)}`,
-            { method: "DELETE" }, generation, "deleted", "已删除该条记录");
+          await changeHistory({ action: "delete", id: item.id }, generation, "已删除该条记录");
         });
 
         actions.append(copyBtn, starBtn, delBtn);
         li.append(btn, actions);
         els.historyList.appendChild(li);
       }
+      rendered = true;
     } catch {
-      if (request === historyRequest) showToast("互译记录加载失败，请重试");
+      if (request === historyRequest) showToast(historyNeedsRefresh
+        ? "互译记录加载失败。请重新打开当前列表后再操作。" : "互译记录加载失败，请重试");
     } finally {
-      if (request === historyRequest) els.historyList.removeAttribute("aria-busy");
+      if (request === historyRequest) {
+        if (rendered) historyNeedsRefresh = false;
+        els.historyList.removeAttribute("aria-busy");
+        updateHistoryActions();
+      }
     }
   }
 
@@ -1666,6 +1729,7 @@
   }
 
   els.clearHistoryBtn.addEventListener("click", async () => {
+    if (historyActionsBlocked()) return;
     if (!historyGeneration) {
       showToast("请先加载历史记录，再清空未收藏记录。", true);
       refreshHistory();
@@ -1681,12 +1745,7 @@
     }
     const generation = clearConfirmGeneration;
     resetClearConfirm();
-    els.clearHistoryBtn.disabled = true;
-    try {
-      await changeHistory("/api/history", { method: "DELETE" }, generation, "cleared", "已清空未收藏的历史记录");
-    } finally {
-      els.clearHistoryBtn.disabled = false;
-    }
+    await changeHistory({ action: "clear_unstarred" }, generation, "已清空未收藏的历史记录");
   });
 
   document.addEventListener("keydown", (e) => {

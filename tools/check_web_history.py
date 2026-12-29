@@ -37,6 +37,16 @@ def check(browser, origin, store):
     card = store.material_request({"action": "daily"})["card"]
     store.material_request(dict(action="rate", id=card["id"], base=1, attempts=0, rating="good"))
     a, b = history(browser, origin, 4), history(browser, origin, 4)
+    # A committed unstar followed by a failed read must leave the old list read-only.
+    b.route("**/api/history", lambda route: route.fulfill(status=503), times=1)
+    row(b, "Favorite example").get_by_label("取消收藏此记录").click()
+    expect(b.locator("#toast")).to_contain_text("重新打开当前列表")
+    expect(b.locator("#clear-history-btn")).to_be_disabled()
+    expect(row(b, "Favorite example").get_by_label("取消收藏此记录")).to_be_disabled()
+    assert not store.list_records(starred_only=True)
+    store.set_starred(favorite, True)
+    b.click("#tab-history")
+    expect(b.locator("#clear-history-btn")).to_be_enabled()
     row(a, "Removed elsewhere").locator(".history-del-btn").click()
     expect(a.locator(".history-row")).to_have_count(3)
     row(b, "Removed elsewhere").get_by_label("收藏此记录", exact=True).click()
@@ -54,7 +64,7 @@ def check(browser, origin, store):
     expect(clear).to_have_text("清空未收藏", timeout=5000)
     assert len(store.list_records()) == 2
     clear.click()
-    a.route("**/api/history", lambda route: route.fulfill(status=503), times=1)
+    a.route("**/api/history/commit", lambda route: route.fulfill(status=503), times=1)
     clear.click()
     expect(a.locator("#toast")).to_contain_text("未确认")
     assert len(store.list_records()) == 2
@@ -83,10 +93,10 @@ def check(browser, origin, store):
     for page in (a, b):
         expect(page.locator("#review-source")).to_have_text("Favorite example")
         page.click("#review-action")
-    with a.expect_response("**/api/review") as accepted:
+    with a.expect_response("**/api/review/commit") as accepted:
         a.click("#review-again")
     assert accepted.value.status == 200
-    with b.expect_response("**/api/review") as rejected:
+    with b.expect_response("**/api/review/commit") as rejected:
         b.click("#review-action")
     assert rejected.value.status == 409
     expect(b.locator("#review-save")).to_contain_text("其他窗口")
@@ -108,7 +118,7 @@ def check(browser, origin, store):
     b.click("#tab-history")
     row(b, "Favorite example").get_by_label("取消收藏此记录").click()
     expect(b.locator("#toast")).to_contain_text("已取消收藏")
-    with a.expect_response(lambda r: r.url.endswith("/api/review") and r.request.method == "POST") as stale:
+    with a.expect_response("**/api/review/commit") as stale:
         a.click("#review-start")
     assert stale.value.status == 409, stale.value.status
     expect(a.locator("#review-save")).to_contain_text("其他窗口")
