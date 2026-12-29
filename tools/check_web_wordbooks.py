@@ -56,15 +56,15 @@ def check(browser, origin, store):
         else:
             route.continue_()
 
-    a.route("**/api/materials", hold_grade)
-    with a.expect_request(lambda r: r.url.endswith("/api/materials") and
+    a.route("**/api/materials/wordbooks", hold_grade)
+    with a.expect_request(lambda r: r.url.endswith("/api/materials/wordbooks") and
                           r.post_data_json["action"] == "mastery"):
         significant = mark(a, "significant")
     expect(mark(b, "focus")).to_be_visible()
     assert len(pending) == 1
     pending.pop().continue_()
     expect(significant).to_be_visible()
-    a.unroute("**/api/materials", hold_grade)
+    a.unroute("**/api/materials/wordbooks", hold_grade)
     a.reload()
     open_books(a)
     a.select_option("#books-state", "known")
@@ -83,15 +83,12 @@ def check(browser, origin, store):
     def interrupt(label, action, commit, newer=False):
         def drop(route):
             payload = route.request.post_data_json
-            if payload["action"] == "wordbooks":
-                route.continue_()
-                return
             writes.append(payload["action"])
             if commit:
                 assert route.fetch().ok
             route.abort()
 
-        b.route("**/api/materials", drop)
+        b.route("**/api/materials/wordbooks", drop)
         row.get_by_role("button", name=label, exact=True).click()
         expect(b.locator("#final-status")).to_contain_text("未确认")
         if newer:
@@ -104,7 +101,7 @@ def check(browser, origin, store):
         expect(b.locator("#books-list strong").first).to_have_text("focus")
         assert writes == [action], writes
         writes.clear()
-        b.unroute("**/api/materials", drop)
+        b.unroute("**/api/materials/wordbooks", drop)
 
     interrupt("✓ 已掌握", "mastery", True)
     expect(progress).to_have_js_property("value", 1)

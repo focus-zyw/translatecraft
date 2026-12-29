@@ -82,6 +82,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   });
 
   const reviewUpgrade = "工作台版本不兼容，请更新并重启服务后刷新复习队列。";
+  const bookUpgrade = "本机服务不支持安全修改词书，请更新服务后刷新词书。";
   async function request(payload, done, write = false, onFailure) {
     if (busy) return;
     clearTimeout(queryTimer);
@@ -111,13 +112,15 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       awaitingResponse = true;
       // Older servers accept an unguarded rate on /api/materials. Never fall back to it.
       const grading = payload.action === "rate";
-      const response = await fetch(grading ? "/api/materials/rate" : "/api/materials", {
+      const bookWrite = payload.action === "mastery" || payload.action === "book_save";
+      const path = grading ? "/api/materials/rate" : bookWrite ? "/api/materials/wordbooks" : "/api/materials";
+      const response = await fetch(path, {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller?.signal,
         credentials: "omit", redirect: "error",
       });
-      if (grading && [404, 405].includes(response.status)) {
+      if ((grading || bookWrite) && [404, 405].includes(response.status)) {
         awaitingResponse = false;
-        throw new Error(reviewUpgrade);
+        throw new Error(grading ? reviewUpgrade : bookUpgrade);
       }
       const data = await response.json();
       if (token !== generation) return;
@@ -125,7 +128,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       if (grading && response.ok && (data.generation !== payload.generation || !Number.isSafeInteger(data.scheduled))) {
         throw new Error("评分结果未确认");
       }
-      awaitingResponse = false;
+      // A malformed success after a wordbook write is still an unconfirmed write.
+      if (!bookWrite || (!response.ok && response.status < 500)) awaitingResponse = false;
       if (!response.ok) throw new Error(data.error || "操作失败");
       done(data);
     } catch (error) {
@@ -286,8 +290,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   }
   book("daily").onclick = document.getElementById("learn-daily").onclick = daily("refresh").onclick = () => reviewDaily();
   const bookNames = { all: "全部词汇", ...examNames };
-  let selectedBook = "all", bookPage = 1;
-  function wordRow(item) {
+  let selectedBook = "all", bookPage = 1, bookSnapshot = null;
+  function wordRow(item, snapshot) {
     const row = document.createElement("article");
     const main = document.createElement("div"), actions = document.createElement("div");
     const word = document.createElement("strong"), meaning = document.createElement("div");
@@ -312,43 +316,75 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     action("朗读", () => speak(item.word));
     const target = item.kind === "expression" ? "表达库" : "生词本";
     const save = action((item.saved ? "已加入" : "加入") + target,
-      () => loadBooks(bookPage, { action: "book_save", word: item.word }));
-    save.disabled = item.saved;
+      () => loadBooks(snapshot.query.page, { action: "book_save", word: item.word }, snapshot));
+    save.dataset.bookWrite = "";
+    save.disabled = !snapshot.generation || item.saved;
     const mark = action(item.known ? "✓ 已掌握" : "标为掌握",
-      () => loadBooks(bookPage, { action: "mastery", word: item.word, known: !item.known }));
+      () => loadBooks(snapshot.query.page, { action: "mastery", word: item.word, known: !item.known }, snapshot));
+    mark.dataset.bookWrite = "";
+    mark.disabled = !snapshot.generation;
     mark.setAttribute("aria-pressed", String(item.known));
     mark.title = item.known ? "取消掌握标记" : "同步标记所有词书中的这个词";
     row.append(main, actions);
     return row;
   }
   function resetBookResults() {
+    bookSnapshot = null;
+    bookPage = 1;
+    shelf("verify").hidden = true;
     shelf("list").replaceChildren();
     shelf("page").textContent = "";
     shelf("prev").disabled = shelf("next").disabled = true;
     shelf("jump").inert = true;
   }
-  function loadBooks(next = 1, change = null) {
-    if (busy || shelf("panel").hidden) return;
+  function validBookPage(data, state) {
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    return data && count(data.count) && count(data.page) && count(data.pages) && data.page > 0 && data.page <= data.pages &&
+      Array.isArray(data.items) && data.items.length <= data.count && (data.items.length > 0) === (data.count > 0) &&
+      Object.keys(bookNames).every(code => {
+        const stats = data.stats?.[code];
+        return stats && count(stats.total) && count(stats.known) && stats.known <= stats.total;
+      }) && data.items.every(row => row &&
+        typeof row.word === "string" && row.word.length > 0 && typeof row.meaning === "string" &&
+        typeof row.known === "boolean" && typeof row.saved === "boolean" &&
+        (state === "all" || row.known === (state === "known")) && ["word", "expression"].includes(row.kind) && count(row.rank) && typeof row.source === "string" &&
+        Array.isArray(row.tags) && row.tags.every(tag => typeof tag === "string"));
+  }
+  function loadBooks(next = 1, change = null, source = null) {
+    if (busy || shelf("panel").hidden || (change && (!source?.generation || source !== bookSnapshot))) return;
     const list = shelf("list");
+    bookSnapshot = null;
+    for (const button of list.querySelectorAll("[data-book-write]")) button.disabled = true;
     shelf("verify").hidden = true;
     const scroll = change ? list.scrollTop : 0;
-    if (!change) resetBookResults();
     list.inert = true;
-    const payload = { action: "wordbooks", exam: selectedBook, query: shelf("query").value,
-      state: shelf("state").value, order: shelf("order").value, page: next, ...change };
+    const query = source?.query || { exam: selectedBook, query: shelf("query").value,
+      state: shelf("state").value, order: shelf("order").value, page: next };
+    const payload = change ? { ...query, ...change, generation: source.generation } : { ...query, action: "wordbooks" };
     request(payload, data => {
+      if (!validBookPage(data, query.state)) throw new Error("词书结果不完整，请刷新词书。");
+      const identity = typeof data.generation === "string" && /^[a-f0-9]{32}$/.test(data.generation) ? data.generation : null;
+      if (change) {
+        const updated = data.items.find(row => row.word === change.word);
+        const matches = updated ? (change.action === "mastery" ? updated.known === change.known : updated.saved)
+          : query.state !== "all";
+        if (identity !== source.generation || !matches) throw new Error("词书回执未确认");
+      }
+      const snapshot = { generation: identity, query: { ...query, page: data.page } };
+      const rows = data.items.map(item => wordRow(item, snapshot));
       bookPage = data.page;
       for (const button of shelf("stats").children) {
         const code = button.dataset.exam, { known, total } = data.stats[code];
         const percent = total ? known * 100 / total : 0;
-        button.setAttribute("aria-pressed", String(selectedBook === code));
+        button.setAttribute("aria-pressed", String(query.exam === code));
         button.querySelector("progress").max = total;
         button.querySelector("progress").value = known;
         button.querySelector("small").textContent = known.toLocaleString("en-US") + " / " + total.toLocaleString("en-US");
         button.querySelector("b").textContent = percent > 0 && percent < .01 ? "<0.01%" :
           Math.floor(percent * 100) / 100 + "%";
       }
-      list.replaceChildren(...data.items.map(wordRow));
+      list.replaceChildren(...rows);
+      bookSnapshot = snapshot;
       if (!data.count) list.textContent = "没有匹配的词条，试试其他关键词或掌握状态。";
       list.scrollTop = scroll;
       shelf("page").textContent = data.count + " 条 · 第 " + data.page + " / " + data.pages + " 页";
@@ -357,17 +393,15 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       shelf("number").value = bookPage;
       shelf("prev").disabled = bookPage <= 1;
       shelf("next").disabled = bookPage >= data.pages;
-      status(change ? change.word + (change.action === "book_save" ? " 已收藏" :
-        change.known ? " 已标为掌握" : " 已取消掌握标记") : "ECDICT · " + bookNames[selectedBook] + " · 备考参考词表");
+      shelf("verify").hidden = !!identity;
+      status(!identity ? bookUpgrade : change ? change.word + (change.action === "book_save" ? " 已收藏" :
+        change.known ? " 已标为掌握" : " 已取消掌握标记") : "ECDICT · " + bookNames[query.exam] + " · 备考参考词表", !identity);
     }, !!change, uncertain => {
       shelf("verify").hidden = false;
-      if (!change || !uncertain) return;
-      resetBookResults();
-      for (const button of shelf("stats").children) {
-        button.querySelector("progress").removeAttribute("value");
-        button.querySelector("small").textContent = button.querySelector("b").textContent = "";
-      }
-      status(change.word + " 的保存结果未确认，请核对本机状态后再操作。", true);
+      if (change && uncertain)
+        status(change.word + " 的保存结果未确认，请核对本机状态后再操作。当前显示写入前的词书。", true);
+      else if (list.childElementCount)
+        status(el("status").textContent + " 当前显示上次读取的词书。", true);
     });
   }
   shelf("verify").onclick = () => loadBooks(bookPage);
@@ -379,18 +413,25 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     meter.setAttribute("aria-label", name + "覆盖率");
     button.append(name, document.createElement("b"), meter, document.createElement("small"));
     button.onclick = () => {
+      if (busy) return;
+      if (selectedBook !== code) resetBookResults();
       selectedBook = code;
       loadBooks();
     };
     shelf("stats").append(button);
   }
   shelf("query").oninput = () => {
+    if (busy) return;
     resetBookResults();
     generation++;
     clearTimeout(queryTimer);
     queryTimer = setTimeout(() => loadBooks(), 180);
   };
-  shelf("state").onchange = shelf("order").onchange = () => loadBooks();
+  shelf("state").onchange = shelf("order").onchange = () => {
+    if (busy) return;
+    resetBookResults();
+    loadBooks();
+  };
   shelf("prev").onclick = () => loadBooks(bookPage - 1);
   shelf("next").onclick = () => loadBooks(bookPage + 1);
   shelf("jump").onsubmit = event => {
