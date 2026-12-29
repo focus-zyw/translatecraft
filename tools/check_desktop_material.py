@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from tools.check_desktop_favorite_review import backend, web_server
 
 ROUTE = "/api/materials/edit"
+ENROLL = "/api/materials/enroll"
 
 
 def seed(store, word):
@@ -35,6 +36,9 @@ def check(root, dotnet, assembly):
         return body
 
     def intercept(self):
+        if self.path == ENROLL and mode == "enroll-old":
+            self._read_json_body()
+            return self.send_error(404)
         if self.path == ROUTE and mode == "old":
             return self.send_error(404)
         if self.path == ROUTE and mode in ("redirect", "old-after") and requests == [(ROUTE, "get")]:
@@ -48,6 +52,9 @@ def check(root, dotnet, assembly):
         return post(self)
 
     def respond(self, data, status=200):
+        if self.path == ENROLL and status == 200 and mode == "enroll-lost":
+            self.close_connection = True
+            return
         if self.path == ROUTE and status == 200:
             if mode == "missing":
                 data["material"].pop("revision_token")
@@ -70,28 +77,35 @@ def check(root, dotnet, assembly):
     with (patch.object(web_server, "azure_available", return_value=False), patch.object(web_server, "warm_azure"),
           patch.object(handler, "do_POST", intercept), patch.object(handler, "_send_json", respond),
           patch.object(handler, "_read_json_body", observe)):
-        proc = None
-        try:
-            with backend(root, "restart-original", pending=False) as (origin, engine, _):
-                seed(engine.store, "original")
-                proc = subprocess.Popen(command(origin), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-                ready = Queue()
-                Thread(target=lambda: ready.put(proc.stdout.readline()), daemon=True).start()
-                assert ready.get(timeout=15).strip() == "ready"
-            with backend(root, "replacement", port=urlparse(origin).port, pending=False) as (new, engine, _):
-                assert new == origin
-                seed(engine.store, "replacement")
-                out, _ = proc.communicate("\n", timeout=35)
-                assert proc.returncode == 0 and "restart passed" in out
-                assert not engine.store.material_request(dict(action="get", kind="word", id=1))["material"]
-                assert all(path == ROUTE for path, _ in requests), requests
-                assert [action for _, action in requests if action != "get"] == [
-                    "save", "restore", "delete", "save", "restore", "delete"]
-                print(out.strip())
-        finally:
-            if proc and proc.poll() is None:
-                proc.kill()
-                proc.wait()
+        for mode in ("restart", "enroll-restart"):
+            requests.clear()
+            proc = None
+            try:
+                with backend(root, mode + "-original", pending=False) as (origin, engine, _):
+                    seed(engine.store, "original")
+                    proc = subprocess.Popen(command(origin), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                    ready = Queue()
+                    Thread(target=lambda: ready.put(proc.stdout.readline()), daemon=True).start()
+                    assert ready.get(timeout=15).strip() == "ready"
+                with backend(root, mode + "-replacement", port=urlparse(origin).port, pending=False) as (new, engine, _):
+                    assert new == origin
+                    seed(engine.store, "replacement")
+                    out, _ = proc.communicate("\n", timeout=35)
+                    assert proc.returncode == 0 and f"{mode} passed" in out
+                    if mode == "restart":
+                        assert not engine.store.material_request(dict(action="get", kind="word", id=1))["material"]
+                        assert all(path == ROUTE for path, _ in requests), requests
+                        assert [action for _, action in requests if action != "get"] == [
+                            "save", "restore", "delete", "save", "restore", "delete"]
+                    else:
+                        lessons = engine.store.material_request(dict(action="lessons"))["items"]
+                        assert {item["mode"] for item in lessons} == {"recall", "dictation"}
+                        assert [r for r in requests if r[1] != "get"] == [(ENROLL, "enroll")] * 4
+                    print(out.strip())
+            finally:
+                if proc and proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
         for mode in ("missing", "null-token", "missing-content", "old", "pre-token", "noop",
                      "stale-revision", "lost", "bad-ack", "redirect", "old-after", "missing-inspect"):
             requests.clear()
@@ -109,6 +123,16 @@ def check(root, dotnet, assembly):
                 counts = {"missing": 0, "null-token": 0, "missing-content": 0, "old": 0, "missing-inspect": 0, "stale-revision": 2}
                 assert len([action for _, action in requests if action != "get"]) == counts.get(mode, 1)
                 assert all(path == ROUTE for path, _ in requests), (mode, requests)
+
+        for mode in ("enroll-old", "enroll-lost"):
+            requests.clear()
+            with backend(root, mode, pending=False) as (origin, engine, _):
+                original = seed(engine.store, "original")
+                subprocess.run(command(origin), check=True, timeout=35)
+                assert requests == [(ROUTE, "get"), (ENROLL, "enroll")], requests
+                lessons = engine.store.material_request(dict(action="lessons"))["items"]
+                assert [item["mode"] for item in lessons] == (["recall"] if mode == "enroll-lost" else [])
+                assert engine.store.material_request(dict(action="get", kind="word", id=1))["material"] == original
 
 
 if __name__ == "__main__":

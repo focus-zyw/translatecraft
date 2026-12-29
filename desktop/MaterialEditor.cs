@@ -60,9 +60,8 @@ internal sealed class MaterialEditor
         ["base_token"] = token, ["generation"] = generation,
     };
 
-    public async Task Change(string action, JsonObject? fields = null, long? restoreVersion = null)
+    public Task Change(string action, JsonObject? fields = null, long? restoreVersion = null)
     {
-        if (busy || Blocked) throw new InvalidOperationException("请先核对材料状态。");
         if (action is not ("save" or "restore" or "delete")) throw new ArgumentOutOfRangeException(nameof(action));
         var body = Bound(action);
         if (fields != null)
@@ -70,14 +69,32 @@ internal sealed class MaterialEditor
                 if (key is "content" or "notes" or "context" or "us" or "uk")
                     body[key] = value?.DeepClone();
         if (restoreVersion != null) body["version"] = restoreVersion.Value;
+        return Submit(Route, body);
+    }
 
+    public Task Enroll(string mode)
+    {
+        var body = Bound("enroll");
+        body["mode"] = mode;
+        return Submit("/api/materials/enroll", body);
+    }
+
+    private async Task Submit(string path, JsonObject body)
+    {
+        if (busy || Blocked) throw new InvalidOperationException("请先核对材料状态。");
+        var action = body["action"]!.GetValue<string>();
         busy = true;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var reply = await api.Request(Route, body, timeout.Token);
+            var reply = await api.Request(path, body, timeout.Token);
             if (reply["generation"]?.GetValue<string>() != generation)
                 throw new IOException("材料回执来自不同的服务。");
+            if (action == "enroll")
+            {
+                if (reply["ok"]?.GetValue<bool>() != true) throw new IOException("练习加入回执无效。");
+                return;
+            }
             if (action == "delete")
             {
                 if (reply["deleted"]?.GetValue<bool>() != true) throw new IOException("材料删除回执无效。");
@@ -108,7 +125,9 @@ internal sealed class MaterialEditor
             or FormatException or InvalidOperationException or OperationCanceledException)
         {
             Blocked = true;
-            throw new IOException("操作结果未确认。草稿仍在本窗口，请先核对当前版本。", error);
+            throw new IOException(action == "enroll"
+                ? "加入结果未确认。草稿仍在本窗口，请在今日学习核对练习。"
+                : "操作结果未确认。草稿仍在本窗口，请先核对当前版本。", error);
         }
         finally { busy = false; }
     }

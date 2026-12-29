@@ -343,6 +343,44 @@ class MaterialTests(unittest.TestCase):
         self.assertTrue(post(removal)["deleted"])
         self.assertIsNone(post(dict(removal, action="get"))["material"])
 
+    def test_strict_enrollment_requires_current_material_identity(self):
+        cfg = AppConfig(config_path=self.path.parent / "config.json",
+                        glossary_path=self.path.parent / "glossary.json", db_path=self.path)
+        engine = TranslationEngine(cfg)
+        self.addCleanup(engine.close)
+        server = WorkbenchServer(cfg, engine, port=0, icon_path=self.path.parent / "tc.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+
+        def post(path, data, expected=200):
+            req = Request(origin + "/api/materials/" + path, data=json.dumps(data).encode(),
+                          headers={"Origin": origin, "Content-Type": "application/json"})
+            try:
+                with urlopen(req, timeout=4) as reply:
+                    self.assertEqual(reply.status, expected)
+                    return json.load(reply)
+            except HTTPError as error:
+                error.close()
+                self.assertEqual(error.code, expected)
+
+        material = self.send(dict(action="save", kind="word", base=0, source_text="original", content="释义"))["material"]
+        address = dict(kind="word", id=material["id"])
+        detail = post("edit", dict(address, action="get"))
+        current = dict(address, action="enroll", base=1, base_token=material["revision_token"],
+                       generation=detail["generation"], mode="dictation")
+        for missing in ("generation", "base_token"):
+            post("enroll", {key: value for key, value in current.items() if key != missing}, 400)
+        post("enroll", dict(current, action="unenroll"), 400)
+        for mismatch in (dict(generation="old"), dict(base_token=""), dict(kind="sentence")):
+            post("enroll", current | mismatch, 409)
+        edited = self.send(dict(address, action="save", base=1, content="新释义"))["material"]
+        post("enroll", current, 409)
+        self.assertEqual(self.send(dict(action="lessons"))["items"], [])
+        for mode in ("dictation", "recall"):
+            request = dict(current, base=2, base_token=edited["revision_token"], mode=mode)
+            self.assertEqual(post("enroll", request), {"ok": True, "generation": detail["generation"]})
+        self.assertEqual({row["mode"] for row in self.send(dict(action="lessons"))["items"]}, {"dictation", "recall"})
+
     def test_partial_word_save_preserves_review_fields(self):
         cfg = AppConfig(glossary_path=self.path.parent / "glossary.json", db_path=self.path, web_port=0)
         engine = TranslationEngine(cfg)

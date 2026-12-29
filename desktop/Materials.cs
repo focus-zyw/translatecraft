@@ -84,14 +84,19 @@ public partial class Shell
         win.Closing += (_, e) => { if (busy) e.Cancel = true; };
         var mutations = new List<UIElement>();
         bool saved = false;
-        async Task Change(string action, JsonObject? fields = null, long? restoreVersion = null)
+        async Task<bool> RunWrite(Func<Task> write, TextBlock? feedback = null)
         {
-            if (busy || editor!.Blocked) return;
+            if (busy || editor!.Blocked) return false;
             busy = true;
             panel.IsEnabled = false;
             status.Text = "";
-            try { await editor.Change(action, fields, restoreVersion); }
-            catch (IOException error) { status.Text = error.Message; return; }
+            if (feedback != null) feedback.Text = "";
+            try { await write(); }
+            catch (IOException error)
+            {
+                (feedback ?? status).Text = error.Message;
+                return false;
+            }
             finally
             {
                 busy = false;
@@ -99,6 +104,11 @@ public partial class Shell
                 if (editor.Blocked)
                     foreach (var button in mutations) button.Visibility = Visibility.Collapsed;
             }
+            return true;
+        }
+        async Task Change(string action, JsonObject? fields = null, long? restoreVersion = null)
+        {
+            if (!await RunWrite(() => editor!.Change(action, fields, restoreVersion))) return;
             saved = true;
             win.Close();
         }
@@ -124,8 +134,8 @@ public partial class Shell
                 foreach (var (mode, name) in new[] { ("dictation", "加入听写"), ("recall", "加入复述") })
                     practice.Children.Add(ActionButton(name, async () =>
                     {
-                        await Api.Request("/api/materials", new { action = "enroll", id = item!["id"], @base = item["current_version"], mode });
-                        feedback.Text = "已加入今日学习 · " + name[2..];
+                        if (await RunWrite(() => editor!.Enroll(mode), feedback))
+                            feedback.Text = "已加入今日学习 · " + name[2..];
                     }));
                 practice.Children.Add(ActionButton("跟读英文", () =>
                 {

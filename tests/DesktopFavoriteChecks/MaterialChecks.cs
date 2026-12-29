@@ -17,7 +17,29 @@ internal static class MaterialChecks
 
         var initial = await Open();
         Check(initial.Material["source_text"]!.GetValue<string>() == "original");
-        if (scenario == "restart")
+        if (scenario == "enroll-restart")
+        {
+            var recall = await Open();
+            Console.WriteLine("ready");
+            await Console.In.ReadLineAsync();
+            await Refused(() => initial.Enroll("dictation"));
+            await Refused(() => recall.Enroll("recall"));
+            Check(initial.Blocked && recall.Blocked);
+            Check(initial.Material["source_text"]!.GetValue<string>() == "original");
+            var fresh = await Open();
+            Check(fresh.Material["source_text"]!.GetValue<string>() == "replacement");
+            await fresh.Enroll("dictation");
+            await fresh.Enroll("recall");
+            Check(!fresh.Blocked);
+        }
+        else if (scenario is "enroll-old" or "enroll-lost")
+        {
+            await Refused(() => initial.Enroll("recall"));
+            Check(initial.Blocked);
+            await Refused(() => initial.Enroll("recall"));
+            Check(initial.Material["source_text"]!.GetValue<string>() == "original");
+        }
+        else if (scenario == "restart")
         {
             var restore = await Open();
             var delete = await Open();

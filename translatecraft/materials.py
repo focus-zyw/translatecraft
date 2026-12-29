@@ -372,12 +372,15 @@ def exchange(db, data, channel="web"):
         mid, mode = _number(data, "id"), data.get("mode")
         if mode not in ("recall", "dictation"):
             raise ValueError("请选择听写或复述")
-        row = db.execute("""SELECT m.current_version,m.direction,m.source_text,v.content
+        row = db.execute("""SELECT m.current_version,m.kind,m.direction,m.source_text,v.content
             FROM personal_materials m JOIN material_versions v ON m.id=v.material_id AND m.current_version=v.version
             WHERE m.id=?""", (mid,)).fetchone()
         if not row or row["current_version"] != _number(data, "base"):
             raise Conflict("材料已变化，请刷新后重试")
         if action == "enroll":
+            if "base_token" in data and (row["kind"] != data.get("kind")
+                    or data["base_token"] != _revision_token(db, mid, row["current_version"])):
+                raise Conflict("材料版本已变化，请重新打开材料。")
             english, chinese = row["source_text"], row["content"]
             if row["direction"] == "zh2en":
                 english, chinese = chinese, english

@@ -471,7 +471,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             except (OSError, sqlite3.Error):
                 self._send_json({"error": "个人材料读写失败，请重试。"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        if path in ("/api/materials", "/api/materials/rate", "/api/materials/edit"):
+        if path in ("/api/materials", "/api/materials/rate", "/api/materials/edit", "/api/materials/enroll"):
             if not self._is_workbench_json():
                 self._send_json({"error": "仅限本机工作台"}, status=HTTPStatus.FORBIDDEN)
                 return
@@ -487,9 +487,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": f"此材料操作超过 {MAX_JSON_BYTES} 字节，请缩短请求内容。"},
                                 status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                 return
-            edit = path == "/api/materials/edit"
-            if edit:
-                if (body.get("action") not in ("get", "save", "restore", "delete")
+            bound_material = path in ("/api/materials/edit", "/api/materials/enroll")
+            if bound_material:
+                actions = ("get", "save", "restore", "delete") if path == "/api/materials/edit" else ("enroll",)
+                if (body.get("action") not in actions
                         or not isinstance(body.get("kind"), str)
                         or type(body.get("id")) is not int or body["id"] <= 0
                         or (body.get("action") != "get" and "generation" not in body)
@@ -520,7 +521,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = store.material_request(body)
-                if edit or action in ("daily", "rate"):
+                if bound_material or action in ("daily", "rate"):
                     result["generation"] = self.server.history_generation
                 self._send_json(result)
             except materials.Conflict as exc:
