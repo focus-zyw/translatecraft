@@ -243,10 +243,12 @@ def _search(db, data, kind):
     offset = _number(data, "offset", 0) if "offset" in data else 0
     items = db.execute("""
         SELECT m.id, m.direction, m.updated_at, m.current_version, m.topic,
+               coalesce(r.token,'') AS revision_token,
                (SELECT group_concat(channel) FROM material_origins WHERE material_id=m.id) AS channels,
                substr(m.source_text,1,160) AS source_text, substr(v.content,1,160) AS content
         FROM personal_materials m JOIN material_versions v
         ON v.material_id=m.id AND v.version=m.current_version
+        LEFT JOIN study_revisions r ON r.material_id=m.id AND r.version=m.current_version
         WHERE m.kind=? AND (?='' OR word_matches(m.source_text,?))
           AND (?='' OR instr(lower(m.source_text),lower(?)) OR instr(lower(m.topic),lower(?)) OR
             (m.kind='word' AND instr(word_lemma(m.source_text),lower(?))) OR

@@ -174,7 +174,14 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     el("list").replaceChildren();
     el("prev").disabled = el("next").disabled = true;
     if (kind === "word") el("query").placeholder = "搜索生词、原形、释义、例句或笔记…";
-    request({ action: "search", query: el("query").value, exam: exam.hidden ? "" : exam.value, offset: next * 20 }, data => {
+    const query = el("query").value;
+    request({ action: "search", query, exam: exam.hidden ? "" : exam.value, offset: next * 20 }, data => {
+      if (!data || !Array.isArray(data.items) || typeof data.has_more !== "boolean" || data.items.some(item =>
+        !item || !Number.isSafeInteger(item.id) || item.id <= 0 ||
+        !Number.isSafeInteger(item.current_version) || item.current_version <= 0 ||
+        typeof item.source_text !== "string" || typeof item.direction !== "string" || typeof item.topic !== "string" ||
+        typeof item.content !== "string")) throw new Error("材料列表不完整，请刷新。");
+      const backend = instanceId(data.generation) ? data.generation : null;
       page = next;
       el("prev").disabled = !page;
       el("next").disabled = !data.has_more;
@@ -195,9 +202,16 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
         button.append(meta, source);
         appendVocabulary(button, item.vocabulary, true);
         button.append(text);
-        button.onclick = () => openEditor({ id: item.id }, null, el("query").value.trim());
+        const supported = backend && revisionToken(item.revision_token);
+        button.disabled = !supported;
+        button.onclick = () => {
+          if (busy || library.hidden || button.parentElement !== el("list") || !supported) return;
+          openEditor({ id: item.id }, null, query.trim(), { item, generation: backend });
+        };
         el("list").append(button);
       }
+      if (data.items.length && (!backend || data.items.some(item => !revisionToken(item.revision_token))))
+        status("部分材料缺少可核对的标识，请刷新列表或更新本机服务。", true);
     });
   }
   function browse(type) {
@@ -506,11 +520,30 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     queryTimer = setTimeout(() => search(), 180);
   };
 
-  function openEditor(identity, proposal = null, query = "") {
+  function openEditor(identity, proposal = null, query = "", selection = null) {
     el("back").textContent = "返回" + books[kind][0];
-    editor.hidden = library.hidden = true;
-    el("back").hidden = false;
-    request({ action: "get", ...identity, editor_view: true, query }, data => {
+    if (!selection) {
+      editor.hidden = library.hidden = true;
+      el("back").hidden = false;
+    }
+    const bind = selection ? {
+      generation: selection.generation, base_token: selection.item.revision_token, base: selection.item.current_version,
+    } : {};
+    request({ action: "get", ...identity, ...bind, editor_view: true, query }, data => {
+      if (selection) {
+        const { material, generation: backend } = data;
+        const item = selection.item;
+        if (backend !== selection.generation) throw new Error("无法确认材料来源，请刷新列表。");
+        if (material === null) throw new Error("材料已被删除，请刷新列表。");
+        const mismatched = "材料与列表所选条目不一致，请刷新列表。";
+        if (!validEditorMaterial(material, item.id) || material.current_version < item.current_version ||
+          material.versions[0].material_id !== item.id || listPreview(material.source_text) !== item.source_text ||
+          material.direction !== item.direction || material.topic !== item.topic) throw new Error(mismatched);
+        const token = material.revision_token;
+        const same = material.current_version === item.current_version;
+        if (same ? token !== item.revision_token || listPreview(material.versions[0].content) !== item.content :
+          !instanceId(token) || token === item.revision_token) throw new Error(mismatched);
+      }
       if (data.material === null && !proposal) throw new Error("材料已被删除，请返回列表。");
       if (data.material !== null && !validEditorMaterial(data.material, identity.id))
         throw new Error("材料记录不完整，请重新打开。");
@@ -564,6 +597,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   }
   const instanceId = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
   const revisionToken = value => value === "" || instanceId(value);
+  // SQLite's list preview counts Unicode code points, not UTF-16 units.
+  const listPreview = value => Array.from(value.slice(0, 320)).slice(0, 160).join("");
   const savedKeys = [...fields, "generated", "model", "gear", "variant"];
 
   function validEditorMaterial(material, id) {

@@ -334,7 +334,14 @@ class MaterialTests(unittest.TestCase):
         detail = post(dict(action="get", kind="final", id=saved["id"]))
         self.assertEqual(detail["material"], {key: value for key, value in saved.items() if key != "version_index"})
         self.assertEqual(detail["generation"], initial["generation"])
-        web_editor = post(dict(action="get", kind="final", id=saved["id"], editor_view=True), suffix="")
+        search = post(dict(action="search", kind="final"), suffix="")
+        row, = search["items"]
+        self.assertEqual((row["id"], row["current_version"], row["revision_token"]),
+                         (saved["id"], saved["current_version"], saved["revision_token"]))
+        self.assertEqual(search["generation"], initial["generation"])
+        web_editor = post(dict(action="get", kind="final", id=row["id"], editor_view=True,
+                               generation=search["generation"], base=row["current_version"],
+                               base_token=row["revision_token"]))
         self.assertEqual(web_editor, initial)
         self.assertNotIn("generation", post(dict(action="get", kind="final", id=saved["id"]), suffix=""))
         saved = detail["material"]

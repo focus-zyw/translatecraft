@@ -38,7 +38,7 @@ def check(browser, origin, store):
     expect(page.locator("#final-list button")).to_be_visible()
     initial = heap()
     start = monotonic()
-    with page.expect_response("**/api/materials") as response:
+    with page.expect_response("**/api/materials/edit") as response:
         page.click("#final-list button")
     expect(page.locator("#final-title")).to_contain_text("V32")
     opened = report("Open", response, start)
@@ -50,7 +50,7 @@ def check(browser, origin, store):
             page.fill("#final-query", "v17")
         expect(page.locator("#final-list button")).to_be_visible()
         start = monotonic()
-        with page.expect_response("**/api/materials") as response:
+        with page.expect_response("**/api/materials/edit") as response:
             page.click("#final-list button")
         expect(page.locator("#final-right")).to_have_value("17")
         expect(page.locator("#final-restore")).to_be_visible()

@@ -53,6 +53,7 @@ def check(root, browser):
     def old_rules(handler, *args):
         data = read(handler, *args)
         handler.fixture_editor_read = data.get("action") == "get" and data.get("editor_view")
+        handler.fixture_material_list = data.get("action") == "search"
         if data.get("action") in ACTIONS:
             writes.append(handler.path)
             if legacy and handler.path == "/api/materials":
@@ -60,7 +61,8 @@ def check(root, browser):
         return data
 
     def legacy_reply(handler, data, status=200):
-        if legacy and status == 200 and getattr(handler, "fixture_editor_read", False):
+        if legacy and status == 200 and (getattr(handler, "fixture_editor_read", False)
+                                         or getattr(handler, "fixture_material_list", False)):
             data = {k: v for k, v in data.items() if k != "generation"}
         return send(handler, data, status)
 
@@ -95,10 +97,13 @@ def check(root, browser):
                 expect(page.locator("#final-notes")).to_have_value("Fixture draft note")
                 expect(page.locator("#final-save")).to_be_disabled()
 
-            read_only = open_existing(browser, origin, "Replacement", "save")
-            expect(read_only.locator("#final-text")).to_have_value("第二版")
-            for action in ACTIONS:
-                expect(read_only.locator("#final-" + action)).to_be_disabled()
+            read_only = browser.new_page()
+            read_only.goto(origin)
+            read_only.click("#material-open")
+            read_only.click('#material-kinds [data-kind="sentence"]')
+            row = read_only.locator("#final-list button").filter(has_text="Replacement test save.")
+            expect(row).to_be_disabled()
+            expect(read_only.locator("#final-status")).to_contain_text("缺少可核对的标识")
 
         with closing(TranslationStore(new)) as store, store._conn as conn:
             conn.execute("DELETE FROM study_revisions WHERE material_id=1 AND version=2")
@@ -112,9 +117,9 @@ def check(root, browser):
             # An incomplete read cannot downgrade an existing row to generic creation.
             missing_id = dict(before, material={k: v for k, v in before["material"].items() if k != "id"})
             page.click("#final-back")
-            page.route("**/api/materials", lambda route: route.fulfill(json=missing_id), times=1)
+            page.route("**/api/materials/edit", lambda route: route.fulfill(json=missing_id), times=1)
             page.locator("#final-list button").filter(has_text="Replacement test save.").click()
-            expect(page.locator("#final-status")).to_contain_text("记录不完整")
+            expect(page.locator("#final-status")).to_contain_text("所选条目不一致")
             expect(page.locator("#final-editor")).to_be_hidden()
 
             page = open_existing(browser, origin, "Replacement", "save")
