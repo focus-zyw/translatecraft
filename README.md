@@ -271,6 +271,8 @@ python -m tools.check_practice_clients --client extension --mock-runtime --chrom
 
 `python -m tools.check_web_history --chromium /usr/bin/chromium` 使用临时互译记录，验证清空确认超时、保留收藏和个人材料、跨窗口评分冲突与复习进度恢复。
 
+`python -m tools.check_web_history_restart --chromium /usr/bin/chromium` 验证服务重启后旧页面的收藏、删除和清空请求会被拒绝。工作台自动刷新列表，核对记录后可手动操作。旧版 API 客户端仍可省略请求头，但应升级以获得重启保护。
+
 ### 工作台跨窗口版本验收
 
 `python -m tools.check_web_versions --chromium /usr/bin/chromium` 在临时数据库中验证导出文件、历史版本恢复、冲突和删除确认。遇到保存、恢复或删除响应丢失时，可点击核对按钮读取本机状态，不会再次提交操作。

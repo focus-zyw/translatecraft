@@ -129,7 +129,7 @@
   let toastTimer = null;
   let historySearchTimer = null;
   let clearConfirmTimer = null;
-  let clearConfirmPending = false;
+  let clearConfirmGeneration = null;
 
   function showToast(message, isError = false) {
     els.toast.textContent = message;
@@ -1073,17 +1073,23 @@
   const historyNext = document.getElementById("history-next");
   let historyPage = 1;
   let historyRequest = 0;
+  let historyGeneration = null;
   historyPrev.addEventListener("click", () => refreshHistory(historyPage - 1));
   historyNext.addEventListener("click", () => refreshHistory(historyPage + 1));
 
-  async function changeHistory(url, options, resultKey, message) {
+  async function changeHistory(url, options, generation, resultKey, message) {
     try {
-      const response = await fetch(url, { ...options, signal: AbortSignal.timeout(15000) });
-      if (!response.ok) throw new Error();
-      const result = await response.json();
-      if (typeof result[resultKey] !== "boolean") throw new Error();
-      if (result[resultKey]) showToast(message);
-      else showToast("该记录已不存在，正在刷新历史记录。", true);
+      const headers = { ...options.headers, "X-TranslateCraft-History-Generation": generation };
+      const response = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(15000) });
+      if (response.status === 409) {
+        showToast("工作台服务已重启，正在刷新历史记录。请核对后重试。", true);
+      } else {
+        if (!response.ok) throw new Error();
+        const result = await response.json();
+        if (typeof result[resultKey] !== "boolean") throw new Error();
+        if (result[resultKey]) showToast(message);
+        else showToast("该记录已不存在，正在刷新历史记录。", true);
+      }
     } catch {
       showToast("历史操作结果未确认，请核对记录。", true);
     }
@@ -1108,11 +1114,15 @@
       if (request !== historyRequest) return;
       const items = data.items || [];
       const temporary = data.persistent === false;
+      // A deletion may empty the last page. Keep the displayed page's generation
+      // until the fallback page succeeds.
+      if (!items.length && page > 1) return refreshHistory(fallback ? 1 : page - 1, true);
+      const generation = typeof data.generation === "string" && data.generation ? data.generation : null;
+      if (historyGeneration !== generation) resetClearConfirm();
+      historyGeneration = generation;
       document.getElementById("history-storage").textContent = temporary
         ? "临时模式：记录、星标和翻译缓存仅在本次服务运行期间保留。跟读进度另存本机。"
         : data.persistent ? "SQLite 跨重启持久化，收藏项免于清理" : "";
-      // A deletion may empty the last page. Bound retries if another client cleared everything.
-      if (!items.length && page > 1) return refreshHistory(fallback ? 1 : page - 1, true);
       historyPage = page;
       pageFavorites = items.filter(item => item.starred && item.translation);
       reviewStart.disabled = !pageFavorites.length;
@@ -1183,32 +1193,34 @@
 
         const starBtn = document.createElement("button");
         starBtn.type = "button";
+        starBtn.disabled = !generation;
         starBtn.className = `history-icon-btn history-star-btn${item.starred ? " is-starred" : ""}`;
         starBtn.setAttribute("aria-pressed", String(Boolean(item.starred)));
         starBtn.setAttribute("aria-label", item.starred ? "取消收藏此记录" : "收藏此记录");
         starBtn.title = item.starred ? "取消收藏" : "收藏此条";
         starBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 16 16" fill="${item.starred ? "currentColor" : "none"}" aria-hidden="true" focusable="false"><path d="M8 1.8l1.9 3.85 4.25.62-3.08 3 .73 4.23L8 11.5l-3.8 2 .73-4.23-3.08-3 4.25-.62L8 1.8z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
         starBtn.addEventListener("click", async () => {
-          if (typeof item.id !== "number") return;
+          if (!generation || typeof item.id !== "number") return;
           const nextStar = !item.starred;
           await changeHistory("/api/history/star", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ id: item.id, starred: nextStar }),
-          }, "ok", nextStar ? (temporary ? "已临时收藏，服务重启后失效" : "已加入收藏") : "已取消收藏");
+          }, generation, "ok", nextStar ? (temporary ? "已临时收藏，服务重启后失效" : "已加入收藏") : "已取消收藏");
         });
 
         const delBtn = document.createElement("button");
         delBtn.type = "button";
+        delBtn.disabled = !generation;
         delBtn.className = "history-icon-btn history-del-btn";
         delBtn.setAttribute("aria-label", "删除此条记录");
         delBtn.title = "删除此条记录";
         delBtn.innerHTML =
           '<svg width="13" height="13" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false"><path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
         delBtn.addEventListener("click", async () => {
-          if (typeof item.id !== "number") return;
+          if (!generation || typeof item.id !== "number") return;
           await changeHistory(`/api/history?id=${encodeURIComponent(item.id)}`,
-            { method: "DELETE" }, "deleted", "已删除该条记录");
+            { method: "DELETE" }, generation, "deleted", "已删除该条记录");
         });
 
         actions.append(copyBtn, starBtn, delBtn);
@@ -1608,7 +1620,7 @@
   });
 
   function resetClearConfirm() {
-    clearConfirmPending = false;
+    clearConfirmGeneration = null;
     clearTimeout(clearConfirmTimer);
     if (els.clearHistoryBtn) {
       els.clearHistoryBtn.textContent = "清空未收藏";
@@ -1617,18 +1629,24 @@
   }
 
   els.clearHistoryBtn.addEventListener("click", async () => {
-    if (!clearConfirmPending) {
-      clearConfirmPending = true;
+    if (!historyGeneration) {
+      showToast("请先加载历史记录，再清空未收藏记录。", true);
+      refreshHistory();
+      return;
+    }
+    if (!clearConfirmGeneration) {
+      clearConfirmGeneration = historyGeneration;
       els.clearHistoryBtn.textContent = "确认清空所有页未收藏记录？";
       els.clearHistoryBtn.classList.add("is-danger-confirm");
       clearTimeout(clearConfirmTimer);
       clearConfirmTimer = setTimeout(resetClearConfirm, 3200);
       return;
     }
+    const generation = clearConfirmGeneration;
     resetClearConfirm();
     els.clearHistoryBtn.disabled = true;
     try {
-      await changeHistory("/api/history", { method: "DELETE" }, "cleared", "已清空未收藏的历史记录");
+      await changeHistory("/api/history", { method: "DELETE" }, generation, "cleared", "已清空未收藏的历史记录");
     } finally {
       els.clearHistoryBtn.disabled = false;
     }

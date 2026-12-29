@@ -251,12 +251,28 @@ class UiAndAccessibilityTests(unittest.TestCase):
                 first = read_page("?q=match&starred=1")
                 second = read_page("?q=match&starred=1&page=2")
                 self.assertTrue(first["persistent"])
+                self.assertTrue(first["generation"])
+                self.assertEqual(first["generation"], second["generation"])
                 self.assertTrue(first["has_more"])
                 self.assertEqual(len(first["items"]), 50)
                 self.assertFalse(second["has_more"])
                 self.assertEqual([x["source_text"] for x in first["items"] + second["items"]],
                                  [f"sample_{i}" for i in reversed(range(51))])
-                engine.delete_history_item(second["items"][0]["id"])
+                record_id = second["items"][0]["id"]
+                for generation in ("", "older-generation"):
+                    for target in (url, f"{url}?id={record_id}"):
+                        request = urllib.request.Request(target, method="DELETE", headers={
+                            "X-TranslateCraft-History-Generation": generation,
+                        })
+                        with self.assertRaises(urllib.error.HTTPError) as error:
+                            urllib.request.urlopen(request, timeout=3)
+                        self.assertEqual(error.exception.code, 409)
+                self.assertEqual(len(engine.history(limit=100)), 53)
+                request = urllib.request.Request(f"{url}?id={record_id}", method="DELETE", headers={
+                    "X-TranslateCraft-History-Generation": first["generation"],
+                })
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    self.assertTrue(json.load(response)["deleted"])
                 self.assertFalse(read_page("?q=match&starred=1")["has_more"])
             finally:
                 server.stop()

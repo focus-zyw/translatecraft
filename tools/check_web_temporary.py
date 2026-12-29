@@ -14,10 +14,10 @@ from tools.check_web_practice import AppConfig, TranslationEngine, finish_side, 
 
 
 @contextmanager
-def backend(root, database=None):
+def backend(root, database=None, *, port=0):
     cfg = AppConfig(config_path=root/"config.json", glossary_path=root/"terms.json", db_path=database)
     engine = TranslationEngine(cfg)
-    server = web_server.WorkbenchServer(cfg, engine, port=0, icon_path=root/"test.ico")
+    server = web_server.WorkbenchServer(cfg, engine, port=port, icon_path=root/"test.ico")
     try:
         yield server.start()
     finally:

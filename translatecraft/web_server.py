@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 import webbrowser
 
 from . import __version__, ecdict, flow, grammar, learning, materials, phonetics, practice, pronunciation
@@ -98,6 +99,8 @@ class _WorkbenchHTTPServer(ThreadingHTTPServer):
         self.settings_lock = threading.Lock()
         self.config = config
         self.engine = engine
+        # IDs are local to this engine's history store and can repeat after restart.
+        self.history_generation = uuid4().hex
         self.icon_path = icon_path
         super().__init__(server_address, _WorkbenchHandler)
 
@@ -156,6 +159,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self._send_cors_headers()
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _history_is_current(self) -> bool:
+        generations = self.headers.get_all("X-TranslateCraft-History-Generation")
+        # Older local API clients send only an ID.
+        if generations is None or generations == [self.server.history_generation]:
+            return True
+        self._send_json({"error": "工作台服务已重启，请刷新历史记录后重试。"}, status=HTTPStatus.CONFLICT)
+        return False
 
     def _send_json(self, payload: object, status: HTTPStatus = HTTPStatus.OK) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -306,6 +317,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             store = self.server.engine.store
             self._send_json({
                 "persistent": store is not None and store.db_path is not None,
+                "generation": self.server.history_generation,
                 "items": items[:size], "page": page, "page_size": size, "has_more": len(items) > size,
             })
             return
@@ -317,6 +329,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         if path == "/api/history":
+            if not self._history_is_current():
+                return
             if not parsed_url.query:
                 self.server.engine.clear_history(keep_starred=True)
                 self._send_json({"cleared": True})
@@ -625,8 +639,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/history/star":
             body = self._read_json_body()
+            if not self._history_is_current():
+                return
             rec_id = body.get("id")
-            if not isinstance(rec_id, int):
+            if type(rec_id) is not int or not 0 < rec_id < 2**63:
                 self._send_json({"error": "Invalid record id"}, status=HTTPStatus.BAD_REQUEST)
                 return
             starred = bool(body.get("starred", True))
