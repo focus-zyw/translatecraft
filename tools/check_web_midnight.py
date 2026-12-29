@@ -61,10 +61,10 @@ def check(browser, origin, store):
             else:
                 route.continue_()
 
-        a.route("**/api/materials", drop_reply)
+        a.route("**/api/materials{,/rate}", drop_reply)
         a.click('[data-rating="good"]')
         expect(a.locator("#final-status")).to_contain_text("评分结果未确认")
-        with b.expect_response("**/api/materials") as duplicate:
+        with b.expect_response("**/api/materials/rate") as duplicate:
             b.click('[data-rating="again"]')
         assert duplicate.value.status == 409
         for page in (a, b):

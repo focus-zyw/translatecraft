@@ -271,6 +271,44 @@ class MaterialTests(unittest.TestCase):
                 urlopen(req, timeout=4)
             self.assertEqual(ctx.exception.code, code)
 
+    def test_daily_grades_require_the_serving_instance_on_the_strict_route(self):
+        cfg = AppConfig(config_path=self.path.parent / "config.json",
+                        glossary_path=self.path.parent / "glossary.json", db_path=self.path)
+        engine = TranslationEngine(cfg)
+        self.addCleanup(engine.close)
+        server = WorkbenchServer(cfg, engine, port=0, icon_path=self.path.parent / "tc.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+
+        def post(body, suffix="", expected=200):
+            req = Request(origin + "/api/materials" + suffix, data=json.dumps(body).encode(),
+                          headers={"Origin": origin, "Content-Type": "application/json"})
+            try:
+                with urlopen(req, timeout=4) as response:
+                    self.assertEqual(response.status, expected)
+                    return json.load(response)
+            except HTTPError as exc:
+                exc.close()
+                self.assertEqual(exc.code, expected)
+
+        for word in ("first", "second"):
+            self.send(dict(action="save", kind="word", base=0, source_text=word, content="测试"))
+        queue = post(dict(action="daily"))
+        generation = queue["generation"]
+        grade = dict(action="rate", id=queue["card"]["id"], base=1, attempts=0, rating="good")
+        post(grade, "/rate", 409)
+        for invalid in (None, "", "stale", [generation]):
+            post(dict(grade, generation=invalid), "/rate", 409)
+        post(dict(grade, generation="stale"), expected=409)
+        post(dict(grade, generation=generation, action="delete", kind="word"), "/rate", 400)
+        self.assertEqual(post(dict(action="daily"))["card"], queue["card"])
+        current = dict(grade, generation=generation)
+        result = post(current, "/rate")
+        self.assertEqual((result["generation"], result["reviewed"]), (generation, 1))
+        post(current, "/rate", 409)
+        # Existing desktop clients still use the unversioned operation.
+        self.assertEqual(post(dict(grade, id=result["card"]["id"]))["reviewed"], 2)
+
     def test_partial_word_save_preserves_review_fields(self):
         cfg = AppConfig(glossary_path=self.path.parent / "glossary.json", db_path=self.path, web_port=0)
         engine = TranslationEngine(cfg)

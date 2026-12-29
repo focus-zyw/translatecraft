@@ -53,12 +53,12 @@ def check(browser, origin, store):
 
     # Hold B's older attempt while A commits. Both requests came from real clicks.
     held = []
-    b.route("**/api/materials", lambda route: held.append(route), times=1)
-    with b.expect_request("**/api/materials"):
+    b.route("**/api/materials/rate", lambda route: held.append(route), times=1)
+    with b.expect_request("**/api/materials/rate"):
         b.click('[data-rating="hard"]')
     a.click('[data-rating="good"]')
     expect(a.locator("#daily-source")).to_have_text("Example 1.")
-    with b.expect_response("**/api/materials") as response:
+    with b.expect_response("**/api/materials/rate") as response:
         held.pop().continue_()
     assert response.value.status == 409
     expect(b.locator("#final-status")).to_contain_text("请刷新复习队列")
@@ -93,7 +93,7 @@ def check(browser, origin, store):
         else:
             route.continue_()
 
-    a.route("**/api/materials", lose_grade)
+    a.route("**/api/materials{,/rate}", lose_grade)
     a.click("#daily-reveal")
     a.click('[data-rating="good"]')
     expect(a.locator("#final-status")).to_contain_text("评分结果未确认")
@@ -103,7 +103,7 @@ def check(browser, origin, store):
     a.click("#daily-refresh")
     expect(a.locator("#daily-source")).to_have_text("Example 2.")
     assert actions == ["rate", "daily"], actions
-    a.unroute("**/api/materials", lose_grade)
+    a.unroute("**/api/materials{,/rate}", lose_grade)
     for total in range(3, 11):
         grade(a, total)
     b.click("#daily-refresh")

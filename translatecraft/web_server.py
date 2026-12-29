@@ -99,7 +99,7 @@ class _WorkbenchHTTPServer(ThreadingHTTPServer):
         self.settings_lock = threading.Lock()
         self.config = config
         self.engine = engine
-        # IDs are local to this engine's history store and can repeat after restart.
+        # History and daily card IDs are local to this engine's store and can repeat after restart.
         self.history_generation = uuid4().hex
         self.icon_path = icon_path
         super().__init__(server_address, _WorkbenchHandler)
@@ -471,7 +471,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             except (OSError, sqlite3.Error):
                 self._send_json({"error": "个人材料读写失败，请重试。"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        if path == "/api/materials":
+        if path in ("/api/materials", "/api/materials/rate"):
             if not self._is_workbench_json():
                 self._send_json({"error": "仅限本机工作台"}, status=HTTPStatus.FORBIDDEN)
                 return
@@ -487,13 +487,28 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": f"此材料操作超过 {MAX_JSON_BYTES} 字节，请缩短请求内容。"},
                                 status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                 return
+            # Only old clients grade via the generic route without a generation.
+            # The server owns one immutable engine. Its store checks version and
+            # attempt count inside the same write transaction as the grade.
+            action = body.get("action")
+            strict = path == "/api/materials/rate"
+            if strict and action != "rate":
+                self._send_json({"error": "仅支持每日复习评分。"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if (action == "rate" and (strict or "generation" in body)
+                    and body.get("generation") != self.server.history_generation):
+                self._send_json({"error": "工作台服务已变化，请刷新复习队列后重新评分。"}, status=HTTPStatus.CONFLICT)
+                return
             store = self.server.engine.store
             if not store or store.db_path is None:
                 self._send_json({"error": "临时模式未启用本机数据库，无法保存或读取个人材料。"},
                                 status=HTTPStatus.SERVICE_UNAVAILABLE)
                 return
             try:
-                self._send_json(store.material_request(body))
+                result = store.material_request(body)
+                if action in ("daily", "rate"):
+                    result["generation"] = self.server.history_generation
+                self._send_json(result)
             except materials.Conflict as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
             except ValueError as exc:

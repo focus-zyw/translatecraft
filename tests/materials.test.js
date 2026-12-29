@@ -96,7 +96,7 @@ test("recovery displays the due card once and stops waking while it is active", 
   const app = fixture(call => {
     if (call === 2) throw new Error("offline");
     return { ok: true, json: async () => ({ reviewed: 0, due: 1, new: 0,
-      card: { kind: "word", source_text: "retry", attempts: 1 } }) };
+      generation: "a".repeat(32), card: { kind: "word", source_text: "retry", attempts: 1 } }) };
   });
   await flush();
   app.advance(app.midnight);
@@ -197,7 +197,7 @@ test("a stalled grade unlocks refresh without replaying the mutation", async () 
     });
     return { ok: true, json: async () => ({
       now: now / 1000, reviewed: 0, due: 0, new: 1, limit: 10,
-      card: { id: 1, current_version: 1, kind: "sentence", source_text: "Example",
+      generation: "a".repeat(32), card: { id: 1, current_version: 1, kind: "sentence", source_text: "Example",
         attempts: 0, content: "例句", intervals: { good: 2 } },
     }) };
   });
@@ -239,4 +239,35 @@ test("oversized UTF-8 save stays editable without a write or uncertain acknowled
   assert.equal(app.get("final-editor").inert, false);
   assert.equal(app.get("final-verify").hidden, true);
   assert.match(app.get("final-status").textContent, /2000000.*分段/);
+});
+
+test("a grade reply from a different instance cannot acknowledge or replace the card", async () => {
+  const actions = [];
+  let sent;
+  const app = fixture((call, now, options) => {
+    const { action, generation } = JSON.parse(options.body);
+    actions.push(action);
+    if (action === "rate") {
+      sent = { generation, redirect: options.redirect };
+      return { ok: true, json: async () => ({ generation: "b".repeat(32), scheduled: now / 1000 + 600,
+        reviewed: 1, card: { kind: "word", source_text: "unrelated" } }) };
+    }
+    return { ok: true, json: async () => ({ generation: "a".repeat(32), reviewed: 0, due: 0, new: 1, limit: 10,
+      card: { id: 1, current_version: 1, kind: "word", source_text: "original",
+        attempts: 0, content: "原文", intervals: { good: 2 } } }) };
+  });
+  const { get } = app;
+  await flush();
+  get("daily-refresh").onclick();
+  await flush();
+  let rate;
+  get("daily-ratings").replaceChildren = button => { rate = button; };
+  get("daily-reveal").onclick();
+  rate.onclick();
+  await flush();
+  assert.match(get("final-status").textContent, /评分结果未确认/);
+  assert.deepEqual(sent, { generation: "a".repeat(32), redirect: "error" });
+  assert.equal(get("daily-source").textContent, "original");
+  assert.equal(get("daily-ratings").hidden, true);
+  assert.deepEqual(actions, ["daily", "rate"]);
 });

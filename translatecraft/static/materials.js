@@ -81,6 +81,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     }
   });
 
+  const reviewUpgrade = "工作台版本不兼容，请更新并重启服务后刷新复习队列。";
   async function request(payload, done, write = false, onFailure) {
     if (busy) return;
     clearTimeout(queryTimer);
@@ -108,13 +109,22 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
         controller?.signal.throwIfAborted();
       }
       awaitingResponse = true;
-      const response = await fetch("/api/materials", {
+      // Older servers accept an unguarded rate on /api/materials. Never fall back to it.
+      const grading = payload.action === "rate";
+      const response = await fetch(grading ? "/api/materials/rate" : "/api/materials", {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller?.signal,
         credentials: "omit", redirect: "error",
       });
+      if (grading && [404, 405].includes(response.status)) {
+        awaitingResponse = false;
+        throw new Error(reviewUpgrade);
+      }
       const data = await response.json();
       if (token !== generation) return;
       controller?.signal.throwIfAborted();
+      if (grading && response.ok && (data.generation !== payload.generation || !Number.isSafeInteger(data.scheduled))) {
+        throw new Error("评分结果未确认");
+      }
       awaitingResponse = false;
       if (!response.ok) throw new Error(data.error || "操作失败");
       done(data);
@@ -205,7 +215,12 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     if (!automatic) retries = 0;
     if (!score && !automatic) daily("card").hidden = daily("empty").hidden = true;
     request(score || { action: "daily" }, data => {
-      const { card, due, new: fresh, reviewed, scheduled, upcoming } = data;
+      const { card, due, new: fresh, reviewed, scheduled, upcoming, generation: backend } = data;
+      if (card && !(typeof backend === "string" && /^[a-f0-9]{32}$/.test(backend))) {
+        daily("card").hidden = daily("empty").hidden = true;
+        status(reviewUpgrade, true);
+        return;
+      }
       status(scheduled ? "已评分 · 上一条下次复习时间为 " + dueDate(scheduled)
         : "优先复习到期材料，每天最多加入 " + data.limit + " 条新材料。");
       daily("count").textContent = "今日已练 " + reviewed + " 条 · 到期 " + due + " · 新材料 " + fresh;
@@ -255,7 +270,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
           button.className = rating === "good" ? "btn-primary" : "btn-subtle";
           button.dataset.rating = rating;
           button.append(name, hint);
-          button.onclick = () => reviewDaily({ action: "rate", id: card.id, base: card.current_version,
+          button.onclick = () => reviewDaily({ action: "rate", generation: backend, id: card.id, base: card.current_version,
             attempts: card.attempts, rating });
           return button;
         }));
