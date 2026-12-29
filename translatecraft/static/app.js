@@ -1197,6 +1197,8 @@
     els.historyList.setAttribute("aria-busy", "true");
     updateHistoryActions();
     let rendered = false;
+    let readingSnapshot = false;
+    let generation = null;
     try {
       const params = new URLSearchParams();
       if (page > 1) params.set("page", String(page));
@@ -1207,16 +1209,18 @@
         cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(10000),
       });
       if (!resp.ok) throw new Error("History unavailable");
+      readingSnapshot = true;
       const data = await resp.json();
       if (request !== historyRequest) return;
-      const items = data.items || [];
+      const items = data.items;
+      if (!Array.isArray(items) || items.some(item => !Number.isSafeInteger(item?.id) || item.id <= 0 ||
+          typeof item.source_text !== "string" || typeof item.translation !== "string" ||
+          typeof item.starred !== "boolean")) throw new Error("Invalid history list");
       const temporary = data.persistent === false;
       // A deletion may empty the last page. Keep the displayed page's generation
       // until the fallback page succeeds.
       if (!items.length && page > 1) return refreshHistory(fallback ? 1 : page - 1, true);
-      const generation = readHistoryGeneration(data);
-      if (historyGeneration !== generation) resetClearConfirm();
-      historyGeneration = generation;
+      generation = readHistoryGeneration(data);
       const storage = temporary
         ? "临时模式：记录、星标和翻译缓存仅在本次服务运行期间保留。跟读进度另存本机。"
         : data.persistent ? "SQLite 跨重启持久化，收藏项免于清理" : "";
@@ -1323,11 +1327,22 @@
       }
       rendered = true;
     } catch {
-      if (request === historyRequest) showToast(historyNeedsRefresh
-        ? "互译记录加载失败。请重新打开当前列表后再操作。" : "互译记录加载失败，请重试");
+      if (request === historyRequest) {
+        // A bad snapshot may carry a new generation while the old rows are still visible.
+        if (readingSnapshot) {
+          historyNeedsRefresh = true;
+          resetClearConfirm();
+        }
+        showToast(historyNeedsRefresh
+          ? "互译记录加载失败。请重新打开当前列表后再操作。" : "互译记录加载失败，请重试");
+      }
     } finally {
       if (request === historyRequest) {
-        if (rendered) historyNeedsRefresh = false;
+        if (rendered) {
+          if (historyGeneration !== generation) resetClearConfirm();
+          historyGeneration = generation;
+          historyNeedsRefresh = false;
+        }
         els.historyList.removeAttribute("aria-busy");
         updateHistoryActions();
       }
