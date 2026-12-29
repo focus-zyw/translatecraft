@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../../desktop/Service.cs" Link="Service.cs" />
     <Compile Include="../../desktop/FavoriteReview.cs" Link="FavoriteReview.cs" />
+    <Compile Include="../../desktop/HistoryPage.cs" Link="HistoryPage.cs" />
   </ItemGroup>
 </Project>

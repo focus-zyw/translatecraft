@@ -267,6 +267,22 @@ class UiAndAccessibilityTests(unittest.TestCase):
                 self.assertTrue(first["persistent"])
                 self.assertTrue(first["generation"])
                 self.assertEqual(first["generation"], second["generation"])
+                for generation, payload, status in [
+                    (None, {"action": "clear_unstarred"}, 409),
+                    ("old-generation", {"action": "delete", "id": 1}, 409),
+                    (first["generation"], {"action": "clear_unstarred", "id": 1}, 400),
+                    (first["generation"], {"action": "star", "id": 1, "starred": 0}, 400),
+                    (first["generation"], {"action": "delete", "id": True}, 400),
+                ]:
+                    headers = {"Content-Type": "application/json"}
+                    if generation is not None:
+                        headers["X-TranslateCraft-History-Generation"] = generation
+                    request = urllib.request.Request(url + "/commit", data=json.dumps(payload).encode(),
+                                                     headers=headers)
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        urllib.request.urlopen(request, timeout=3)
+                    self.assertEqual(error.exception.code, status)
+                self.assertEqual(len(engine.history(limit=100)), 53)
                 self.assertTrue(first["has_more"])
                 self.assertEqual(len(first["items"]), 50)
                 self.assertFalse(second["has_more"])

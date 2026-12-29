@@ -16,11 +16,6 @@ internal sealed class Service : IDisposable
     private Process? host;
     public bool AutoCopy { get; private set; }
     public Uri Address => http.BaseAddress!;
-    public async Task DeleteHistory(string query)
-    {
-        using var response = await http.DeleteAsync("/api/history" + query);
-        response.EnsureSuccessStatusCode();
-    }
     public bool Ready => http.BaseAddress != null && host is not { HasExited: true };
 
     public void Connect(Uri url)

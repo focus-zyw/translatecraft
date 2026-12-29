@@ -656,6 +656,28 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             ok = self.server.engine.set_history_starred(rec_id, starred)
             self._send_json({"ok": ok, "id": rec_id, "starred": starred})
             return
+        if path == "/api/history/commit":
+            body = self._read_json_body()
+            if not self._history_is_current(required=True):
+                return
+            action, record_id = body.get("action"), body.get("id")
+            engine = self.server.engine
+            if action == "clear_unstarred" and set(body) == {"action"}:
+                engine.clear_history(keep_starred=True)
+                ok = True
+            elif type(record_id) is int and 0 < record_id < 2**63:
+                if action == "star" and set(body) == {"action", "id", "starred"} and type(body["starred"]) is bool:
+                    ok = engine.set_history_starred(record_id, body["starred"])
+                elif action == "delete" and set(body) == {"action", "id"}:
+                    ok = engine.delete_history_item(record_id)
+                else:
+                    self._send_json({"error": "Invalid history update"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+            else:
+                self._send_json({"error": "Invalid history update"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json({"ok": ok, "generation": self.server.history_generation})
+            return
         if path == "/api/settings/test-fallback":
             body = self._read_json_body()
             if not self._is_workbench_json():

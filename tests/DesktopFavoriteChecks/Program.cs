@@ -3,6 +3,11 @@ using TranslateCraft;
 using var api = new Service();
 api.Connect(new Uri(args[0]));
 var scenario = args[1];
+if (scenario.StartsWith("history-", StringComparison.Ordinal))
+{
+    await HistoryChecks.Run(api, scenario["history-".Length..]);
+    return;
+}
 if (scenario is "missing" or "mismatch")
 {
     try { await FavoriteReview.Open(api, default); }

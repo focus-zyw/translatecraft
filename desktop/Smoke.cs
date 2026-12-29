@@ -86,8 +86,10 @@ public partial class Shell
         if ((await Api.Request("/api/history"))["items"]!.AsArray().Count < 3) throw new Exception("No history");
         if (Environment.GetEnvironmentVariable("TC_TEST_STUDY") == "1")
         {
-            var favorite = (await Api.Request("/api/history"))["items"]![0]!.DeepClone();
-            await Api.Request("/api/history/star", new { id = favorite["id"], starred = true });
+            var history = await HistoryPage.Load(Api, "", 1, false, default);
+            var favorite = history.Items[0]!;
+            if (await history.Star(favorite, true, default) != HistoryChange.Applied)
+                throw new Exception("Favorite history update failed");
             var before = (await Api.Request("/api/learning"))["lifetime"]!.GetValue<int>();
             var round = await FavoriteReview.Open(Api, default);
             await round.Start(default);
@@ -96,7 +98,8 @@ public partial class Shell
             await round.Grade(round.Current!, "known", default);
             if ((await Api.Request("/api/learning"))["lifetime"]!.GetValue<int>() != before + 2)
                 throw new Exception("Favorite first grade or retry missing");
-            await Api.Request("/api/history/star", new { id = favorite["id"], starred = false });
+            if (await history.Star(favorite, false, default) != HistoryChange.Applied)
+                throw new Exception("Favorite history unmark failed");
         }
         const string materials = "/api/materials";
         var savedFinal = (await Api.Request(materials, new { action = "get", kind = "final", source_text = "ephemeral", direction = "en2zh" }))["material"]!;

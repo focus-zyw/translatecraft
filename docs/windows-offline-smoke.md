@@ -94,6 +94,23 @@ with TemporaryDirectory() as tmp, patch.object(web_server, "warm_azure"), patch.
 
 用打印的地址启动 Debug `TranslateCraft.exe --smoke <地址>`，打开「收藏复习」并确认原条目。夹具窗口按 Enter 启动替换服务，再在旧对话框点「记得」。应提示关闭并重新打开，且不会前进到完成页。关闭收藏对话框再打开，确认看到新条目。只对新条目评分一次，退出桌面，再按 Enter 检查夹具统计只有一条「记得」。用独立账户执行，结束后丢弃调试修改。在 Linux 上编译和接口测试不能验证原生窗口行为。
 
+## 翻译历史重启验收
+
+使用同一一次性虚拟机及上面的收藏复习夹具。先运行生产客户端的回环检查：
+
+```powershell
+dotnet build tests/DesktopFavoriteChecks -c Release
+& $python -m tools.check_desktop_history --assembly tests/DesktopFavoriteChecks/bin/Release/net10.0/DesktopFavoriteChecks.dll
+```
+
+手动检查时，把一次性 Debug 副本的 `Shell.Smoke()` 方法体替换成 `Show(); await Browse("history");`。夹具中两个数据库各只有一条合成记录，且都设为未收藏。在第一段 `with backend` 中绑定 `engine`，并在每段启动后调用 `engine.set_history_starred(1, False)`。第二段等待退出后打印 `engine.history()`。每种操作使用一次全新的夹具。
+
+1. 打开原记录的列表。在删除或清空未收藏的确认框保持打开时，按夹具窗口的 Enter 替换服务，然后确认。星标操作则先替换服务，再点击旧列表的星标。
+2. 应提示服务已重启，并显示替换后的记录。确认该记录仍未收藏且未被删除。对刷新后的列表执行一次同样操作，应成功。
+3. 如需检查读取顺序，可在夹具的取消收藏提交前暂停请求，勾选「仅看收藏」，再放行写入。写入完成后列表应保持最新筛选，且已取消收藏的记录消失。还在读取、确认弹窗期间列表已换页，或未成功加载时，均不得使用旧列表清空。
+
+关闭窗口并丢弃调试副本。Linux 回环测试验证 HTTP 更新、重启冲突及读取顺序，原生确认框和控件状态以这次 Windows 操作为准。
+
 ## 纠音接口离线检查（独立运行）
 
 使用已安装 Playwright 和 Chromium 的测试环境运行 `python -m tools.check_web_assessment --chromium <浏览器可执行文件路径>`。脚本用临时数据库、合成 PCM 和模拟 HTTPS 服务检查同源接口。未同意时应拒绝发送，缺少有效准确度时应返回错误，显式重试应使用原片段，换录后应使用新片段。另用 `python -m unittest discover -s tests -p test_assessment.py` 检查并发拒绝、超时释放和评分格式。
