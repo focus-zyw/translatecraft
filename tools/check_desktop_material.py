@@ -36,7 +36,7 @@ def check(root, dotnet, assembly):
         return body
 
     def intercept(self):
-        if self.path == ENROLL and mode == "enroll-old":
+        if self.path == ENROLL and mode in ("enroll-old", "preview-old"):
             self._read_json_body()
             return self.send_error(404)
         if self.path == ROUTE and mode == "old":
@@ -52,9 +52,14 @@ def check(root, dotnet, assembly):
         return post(self)
 
     def respond(self, data, status=200):
-        if self.path == ENROLL and status == 200 and mode == "enroll-lost":
+        if self.path == ENROLL and status == 200 and mode in ("enroll-lost", "preview-lost"):
             self.close_connection = True
             return
+        if self.path == "/api/materials" and status == 200:
+            if mode == "preview-missing":
+                data.pop("generation")
+            if mode == "preview-no-token":
+                data["items"][0].pop("revision_token")
         if self.path == ROUTE and status == 200:
             if mode == "missing":
                 data["material"].pop("revision_token")
@@ -77,7 +82,7 @@ def check(root, dotnet, assembly):
     with (patch.object(web_server, "azure_available", return_value=False), patch.object(web_server, "warm_azure"),
           patch.object(handler, "do_POST", intercept), patch.object(handler, "_send_json", respond),
           patch.object(handler, "_read_json_body", observe)):
-        for mode in ("restart", "enroll-restart"):
+        for mode in ("restart", "enroll-restart", "preview-restart"):
             requests.clear()
             proc = None
             try:
@@ -100,7 +105,10 @@ def check(root, dotnet, assembly):
                     else:
                         lessons = engine.store.material_request(dict(action="lessons"))["items"]
                         assert {item["mode"] for item in lessons} == {"recall", "dictation"}
-                        assert [r for r in requests if r[1] != "get"] == [(ENROLL, "enroll")] * 4
+                        reads = "/api/materials" if mode.startswith("preview") else ROUTE
+                        operation = "library" if mode.startswith("preview") else "get"
+                        assert requests == [(reads, operation)] * 2 + [(ENROLL, "enroll")] * 2 + [
+                            (reads, operation), (ENROLL, "enroll"), (ENROLL, "enroll")]
                     print(out.strip())
             finally:
                 if proc and proc.poll() is None:
@@ -124,14 +132,17 @@ def check(root, dotnet, assembly):
                 assert len([action for _, action in requests if action != "get"]) == counts.get(mode, 1)
                 assert all(path == ROUTE for path, _ in requests), (mode, requests)
 
-        for mode in ("enroll-old", "enroll-lost"):
+        for mode in ("enroll-old", "enroll-lost", "preview-missing", "preview-no-token", "preview-old", "preview-lost"):
             requests.clear()
             with backend(root, mode, pending=False) as (origin, engine, _):
                 original = seed(engine.store, "original")
                 subprocess.run(command(origin), check=True, timeout=35)
-                assert requests == [(ROUTE, "get"), (ENROLL, "enroll")], requests
+                expected = [("/api/materials", "library")] if mode.startswith("preview") else [(ROUTE, "get")]
+                if mode not in ("preview-missing", "preview-no-token"):
+                    expected.append((ENROLL, "enroll"))
+                assert requests == expected, requests
                 lessons = engine.store.material_request(dict(action="lessons"))["items"]
-                assert [item["mode"] for item in lessons] == (["recall"] if mode == "enroll-lost" else [])
+                assert [item["mode"] for item in lessons] == (["recall"] if mode.endswith("-lost") else [])
                 assert engine.store.material_request(dict(action="get", kind="word", id=1))["material"] == original
 
 

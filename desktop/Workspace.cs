@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -186,17 +187,16 @@ public partial class Shell
 
         string Label(string kind) => typeLabels[Array.IndexOf(kinds, kind)];
 
-        async Task Preview()
+        async Task Preview(int token)
         {
-            int token = ++librarySelection;
             preview.Children.Clear();
             if (list.SelectedItem is not ListBoxItem { Tag: JsonNode row }) return;
             var kind = row["kind"]!.ToString();
-            var id = row["id"];
-            var data = await Api.Request("/api/materials", new { action = "library", kind, id });
-            if (token != librarySelection || currentView != ShellView.Library) return;
-            if (data["items"]!.AsArray().Count == 0) { preview.Children.Add(Caption("此条目已删除，请刷新。")); return; }
-            var item = data["items"]![0]!;
+            var id = row["id"]!.GetValue<long>();
+            bool Visible() => token == librarySelection && currentView == ShellView.Library;
+            var (item, enrollment) = await MaterialEditor.Preview(Api, kind, id);
+            if (!Visible()) return;
+            if (item == null) { preview.Children.Add(Caption("此条目已删除，请刷新。")); return; }
             var channels = item["channels"]!.ToString().Replace("extension", "浏览器扩展").Replace("web", "工作台").Replace("hud", "悬浮窗");
             var date = DateTimeOffset.FromUnixTimeMilliseconds(item["updated_at"]!.GetValue<long>()).LocalDateTime;
             preview.Children.Add(Caption($"{Label(kind)}   ·   {date:yyyy.MM.dd HH:mm}   {channels}", 18));
@@ -207,7 +207,7 @@ public partial class Shell
             preview.Children.Add(tools);
             tools.Children.Add(ActionButton("编辑与版本", async () =>
             {
-                var material = await MaterialEditor.Open(Api, kind, id!.GetValue<long>());
+                var material = await MaterialEditor.Open(Api, kind, id);
                 if (token != librarySelection || currentView != ShellView.Library) return;
                 EditMaterial(this, kind, material);
                 if (currentView == ShellView.Library) await Load(page);
@@ -219,11 +219,23 @@ public partial class Shell
                     StartLesson(english, item["id"]?.GetValue<int>(), kind, item["current_version"]?.GetValue<int>());
                     return Task.CompletedTask;
                 }));
+            var enrollmentActions = new WrapPanel { IsEnabled = enrollment != null };
+            var feedback = Caption(enrollment == null ? "无法确认材料版本。刷新资料库后可重新尝试加入练习。" : "", 13);
+            preview.Children.Add(enrollmentActions);
+            preview.Children.Add(feedback);
             foreach (var (title, mode) in new[] { ("加入听写", "dictation"), ("加入复述", "recall") })
-                tools.Children.Add(ActionButton(title, async () =>
+                enrollmentActions.Children.Add(ActionButton(title, async () =>
                 {
-                    await Api.Request("/api/materials", new { action = "enroll", id, @base = item["current_version"], mode });
-                    status.Text = "已" + title + " · 可切换到今日学习开始练习";
+                    if (!Visible() || enrollment == null || enrollment.Blocked) return;
+                    enrollmentActions.IsEnabled = false;
+                    feedback.Text = "";
+                    try
+                    {
+                        await enrollment.Enroll(mode);
+                        if (Visible()) feedback.Text = "已" + title + " · 可切换到今日学习开始练习";
+                    }
+                    catch (IOException error) { if (Visible()) feedback.Text = error.Message; }
+                    finally { enrollmentActions.IsEnabled = !enrollment.Blocked; }
                 }));
         }
 
@@ -311,7 +323,15 @@ public partial class Shell
 
         prev.Click += async (_, _) => await Load(page - 1);
         next.Click += async (_, _) => await Load(page + 1);
-        list.SelectionChanged += async (_, _) => { try { await Preview(); } catch (Exception ex) { status.Text = ex.Message; } };
+        list.SelectionChanged += async (_, _) =>
+        {
+            int token = ++librarySelection;
+            try { await Preview(token); }
+            catch (Exception ex)
+            {
+                if (token == librarySelection && currentView == ShellView.Library) status.Text = ex.Message;
+            }
+        };
         debounce.Tick += async (_, _) => await Load(0);
         query.TextChanged += (_, _) => { libraryRevision++; list.Items.Clear(); debounce.Stop(); debounce.Start(); };
         query.KeyDown += async (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; await Load(0); } };

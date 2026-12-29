@@ -5,6 +5,12 @@ internal static class MaterialChecks
 {
     public static async Task Run(Service api, string scenario)
     {
+        if (scenario.StartsWith("preview-", StringComparison.Ordinal))
+        {
+            await Preview(api, scenario);
+            Console.WriteLine($"{scenario} passed");
+            return;
+        }
         var draft = new JsonObject { ["content"] = "Saved draft", ["notes"] = "Private fixture note" };
         Task<MaterialEditor> Open() => MaterialEditor.Open(api, "word", 1);
 
@@ -99,11 +105,44 @@ internal static class MaterialChecks
         Console.WriteLine($"{scenario} passed");
     }
 
-    private static async Task Refused(Func<Task> attempt)
+    private static async Task Preview(Service api, string scenario)
+    {
+        Task<(JsonNode? Item, MaterialEditor? Enrollment)> Load() => MaterialEditor.Preview(api, "word", 1);
+        var (item, enrollment) = await Load();
+        Check(item?["source_text"]?.GetValue<string>() == "original");
+        if (scenario is "preview-missing" or "preview-no-token")
+        {
+            Check(enrollment == null && item?["content"]?.GetValue<string>() == "Second revision");
+            return;
+        }
+        Check(enrollment != null);
+        if (scenario == "preview-restart")
+        {
+            var (_, second) = await Load();
+            Console.WriteLine("ready");
+            await Console.In.ReadLineAsync();
+            var refused = await Refused(() => enrollment!.Enroll("dictation"));
+            Check(refused.Message.Contains("刷新资料库"));
+            await Refused(() => second!.Enroll("recall"));
+            Check(enrollment!.Blocked && second!.Blocked && item?["source_text"]?.GetValue<string>() == "original");
+            var (current, fresh) = await Load();
+            Check(current?["source_text"]?.GetValue<string>() == "replacement");
+            await fresh!.Enroll("dictation");
+            await fresh.Enroll("recall");
+            Check(!fresh.Blocked);
+            return;
+        }
+        var failed = await Refused(() => enrollment!.Enroll("recall"));
+        Check(failed.Message.Contains(scenario == "preview-lost" ? "今日学习" : "更新服务"));
+        Check(!failed.Message.Contains("草稿"));
+        Check(enrollment!.Blocked && item?["source_text"]?.GetValue<string>() == "original");
+        await Refused(() => enrollment.Enroll("recall"));
+    }
+
+    private static async Task<Exception> Refused(Func<Task> attempt)
     {
         try { await attempt(); }
-        catch (IOException) { return; }
-        catch (InvalidOperationException) { return; }
+        catch (Exception error) when (error is IOException or InvalidOperationException) { return error; }
         throw new Exception("Unsafe or unconfirmed material operation was accepted");
     }
 

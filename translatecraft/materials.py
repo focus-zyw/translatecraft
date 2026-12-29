@@ -336,7 +336,11 @@ def _library(db, data):
         ORDER BY CASE kind WHEN 'final' THEN 0 WHEN 'history' THEN 2 ELSE 1 END,
             updated_at DESC,id DESC LIMIT 21 OFFSET :offset
     """, params).fetchall()
-    return {"items": [dict(r) for r in rows[:20]], "more": len(rows)>20}
+    items = [dict(row) for row in rows[:20]]
+    if detail and kind != "history":
+        for item in items:
+            item["revision_token"] = _revision_token(db, item["id"], item["current_version"])
+    return {"items": items, "more": len(rows)>20}
 
 
 _LESSONS = """SELECT m.id,m.current_version,m.kind,l.mode,m.direction,m.created_at,

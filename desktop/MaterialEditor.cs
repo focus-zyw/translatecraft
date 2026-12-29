@@ -12,20 +12,28 @@ internal sealed class MaterialEditor
     private readonly Service api;
     private readonly string kind, generation, token;
     private readonly long id, version;
+    private readonly bool fromPreview;
     private bool busy;
     public JsonNode Material { get; }
     public bool Blocked { get; private set; }
 
     private MaterialEditor(Service api, string kind, long id, JsonNode reply)
+        : this(api, kind, id, reply["generation"],
+            reply["material"] ?? throw new IOException("材料已不存在，请刷新列表。"), requireVersions: true)
+    {
+    }
+
+    private MaterialEditor(Service api, string kind, long id, JsonNode? server, JsonNode item, bool requireVersions)
     {
         this.api = api;
         this.kind = kind;
         this.id = id;
-        if (reply["generation"] is not JsonValue serial || !serial.TryGetValue<string>(out var instance)
+        fromPreview = !requireVersions;
+        if (server is not JsonValue serial || !serial.TryGetValue<string>(out var instance)
             || !Guid.TryParseExact(instance, "N", out _))
             throw new IOException("本机服务版本不支持安全编辑，请更新服务。");
         generation = instance;
-        Material = reply["material"] ?? throw new IOException("材料已不存在，请刷新列表。");
+        Material = item;
         if (Material["revision_token"] is not JsonValue value || !value.TryGetValue<string>(out var revision)
             || (revision != "" && !Guid.TryParseExact(revision, "N", out _))
             || Material["id"]?.GetValue<long>() != id || Material["kind"]?.GetValue<string>() != kind
@@ -33,9 +41,9 @@ internal sealed class MaterialEditor
             throw new IOException("无法确认材料版本，请刷新列表。");
         token = revision;
         version = Material["current_version"]!.GetValue<long>();
-        if (Material["versions"] is not JsonArray { Count: > 0 } versions ||
+        if (requireVersions && (Material["versions"] is not JsonArray { Count: > 0 } versions ||
             versions[0]?["version"]?.GetValue<long>() != version ||
-            versions[0]?["content"] is not JsonValue content || !content.TryGetValue<string>(out _))
+            versions[0]?["content"] is not JsonValue content || !content.TryGetValue<string>(out _)))
             throw new IOException("材料内容不完整，请刷新列表。");
     }
 
@@ -52,6 +60,21 @@ internal sealed class MaterialEditor
             throw new IOException("本机服务版本不支持安全编辑，请更新服务。", error);
         }
         catch (OperationCanceledException error) { throw new IOException("打开材料超时，请重试。", error); }
+    }
+
+    public static async Task<(JsonNode? Item, MaterialEditor? Enrollment)> Preview(Service api, string kind, long id)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var reply = await api.Request("/api/materials", new { action = "library", kind, id }, timeout.Token);
+        var items = reply["items"]!.AsArray();
+        if (items.Count == 0) return (null, null);
+        var item = items[0]!;
+        if (kind == "history") return (item, null);
+        try { return (item, new MaterialEditor(api, kind, id, reply["generation"], item, requireVersions: false)); }
+        catch (Exception error) when (error is IOException or InvalidOperationException or FormatException)
+        {
+            return (item, null);
+        }
     }
 
     private JsonObject Bound(string action) => new()
@@ -117,16 +140,20 @@ internal sealed class MaterialEditor
             or HttpStatusCode.MethodNotAllowed)
         {
             Blocked = true;
-            throw new IOException(error.Status == HttpStatusCode.Conflict
-                ? "材料或本机服务已变化。草稿仍在本窗口，请复制后重新打开材料。"
-                : "本机服务版本不支持安全编辑。草稿仍在本窗口，请复制后更新服务。", error);
+            var message = error.Status == HttpStatusCode.Conflict
+                ? (fromPreview ? "材料或本机服务已变化。请刷新资料库后重新选择材料。"
+                    : "材料或本机服务已变化。草稿仍在本窗口，请复制后重新打开材料。")
+                : (fromPreview ? "本机服务版本不支持安全加入练习，请更新服务。"
+                    : "本机服务版本不支持安全编辑。草稿仍在本窗口，请复制后更新服务。");
+            throw new IOException(message, error);
         }
         catch (Exception error) when (error is IOException or HttpRequestException or JsonException
             or FormatException or InvalidOperationException or OperationCanceledException)
         {
             Blocked = true;
             throw new IOException(action == "enroll"
-                ? "加入结果未确认。草稿仍在本窗口，请在今日学习核对练习。"
+                ? (fromPreview ? "加入结果未确认。请在今日学习核对练习。"
+                    : "加入结果未确认。草稿仍在本窗口，请在今日学习核对练习。")
                 : "操作结果未确认。草稿仍在本窗口，请先核对当前版本。", error);
         }
         finally { busy = false; }

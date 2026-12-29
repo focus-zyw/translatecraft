@@ -521,7 +521,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = store.material_request(body)
-                if bound_material or action in ("daily", "rate"):
+                if (bound_material or action in ("daily", "rate")
+                        or (action == "library" and "id" in body and body.get("kind") != "history")):
                     result["generation"] = self.server.history_generation
                 self._send_json(result)
             except materials.Conflict as exc:

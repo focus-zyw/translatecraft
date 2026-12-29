@@ -353,7 +353,7 @@ class MaterialTests(unittest.TestCase):
         self.addCleanup(server.stop)
 
         def post(path, data, expected=200):
-            req = Request(origin + "/api/materials/" + path, data=json.dumps(data).encode(),
+            req = Request(origin + "/api/materials" + path, data=json.dumps(data).encode(),
                           headers={"Origin": origin, "Content-Type": "application/json"})
             try:
                 with urlopen(req, timeout=4) as reply:
@@ -365,20 +365,28 @@ class MaterialTests(unittest.TestCase):
 
         material = self.send(dict(action="save", kind="word", base=0, source_text="original", content="释义"))["material"]
         address = dict(kind="word", id=material["id"])
-        detail = post("edit", dict(address, action="get"))
-        current = dict(address, action="enroll", base=1, base_token=material["revision_token"],
-                       generation=detail["generation"], mode="dictation")
+        detail = post("/edit", dict(address, action="get"))
+        preview = post("", dict(address, action="library"))
+        row = preview["items"][0]
+        self.assertEqual(row["revision_token"], material["revision_token"])
+        self.assertNotIn("versions", row)
+        self.assertEqual(preview["generation"], detail["generation"])
+        listing = post("", {"action": "library", "kind": "word"})
+        self.assertNotIn("generation", listing)
+        self.assertNotIn("revision_token", listing["items"][0])
+        current = dict(address, action="enroll", base=row["current_version"], base_token=row["revision_token"],
+                       generation=preview["generation"], mode="dictation")
         for missing in ("generation", "base_token"):
-            post("enroll", {key: value for key, value in current.items() if key != missing}, 400)
-        post("enroll", dict(current, action="unenroll"), 400)
+            post("/enroll", {key: value for key, value in current.items() if key != missing}, 400)
+        post("/enroll", dict(current, action="unenroll"), 400)
         for mismatch in (dict(generation="old"), dict(base_token=""), dict(kind="sentence")):
-            post("enroll", current | mismatch, 409)
+            post("/enroll", current | mismatch, 409)
         edited = self.send(dict(address, action="save", base=1, content="新释义"))["material"]
-        post("enroll", current, 409)
+        post("/enroll", current, 409)
         self.assertEqual(self.send(dict(action="lessons"))["items"], [])
         for mode in ("dictation", "recall"):
             request = dict(current, base=2, base_token=edited["revision_token"], mode=mode)
-            self.assertEqual(post("enroll", request), {"ok": True, "generation": detail["generation"]})
+            self.assertEqual(post("/enroll", request), {"ok": True, "generation": detail["generation"]})
         self.assertEqual({row["mode"] for row in self.send(dict(action="lessons"))["items"]}, {"dictation", "recall"})
 
     def test_partial_word_save_preserves_review_fields(self):
