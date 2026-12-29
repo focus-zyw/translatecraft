@@ -207,9 +207,9 @@ public partial class Shell
             preview.Children.Add(tools);
             tools.Children.Add(ActionButton("编辑与版本", async () =>
             {
-                var detail = await Api.Request("/api/materials", new { action = "get", kind, id });
+                var material = await MaterialEditor.Open(Api, kind, id!.GetValue<long>());
                 if (token != librarySelection || currentView != ShellView.Library) return;
-                if (detail["material"] is JsonNode material) EditMaterial(this, kind, material);
+                EditMaterial(this, kind, material);
                 if (currentView == ShellView.Library) await Load(page);
             }));
             var english = item["direction"]!.ToString() == "zh2en" ? item["content"]!.ToString() : item["source_text"]!.ToString();

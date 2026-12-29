@@ -309,6 +309,40 @@ class MaterialTests(unittest.TestCase):
         # Existing desktop clients still use the unversioned operation.
         self.assertEqual(post(dict(grade, id=result["card"]["id"]))["reviewed"], 2)
 
+    def test_strict_editor_requires_existing_material_and_exact_revision(self):
+        cfg = AppConfig(config_path=self.path.parent / "config.json",
+                        glossary_path=self.path.parent / "glossary.json", db_path=self.path)
+        engine = TranslationEngine(cfg)
+        self.addCleanup(engine.close)
+        server = WorkbenchServer(cfg, engine, port=0, icon_path=self.path.parent / "tc.ico")
+        origin = server.start()
+        self.addCleanup(server.stop)
+
+        def post(data, expected=200):
+            req = Request(origin + "/api/materials/edit", data=json.dumps(data).encode(),
+                          headers={"Origin": origin, "Content-Type": "application/json"})
+            try:
+                with urlopen(req, timeout=4) as reply:
+                    self.assertEqual(reply.status, expected)
+                    return json.load(reply)
+            except HTTPError as error:
+                error.close()
+                self.assertEqual(error.code, expected)
+
+        saved = self.send(NEW)["material"]
+        detail = post(dict(action="get", kind="final", id=saved["id"]))
+        self.assertEqual(detail["material"], saved)
+        removal = dict(action="delete", kind="final", id=saved["id"], base=1,
+                       base_token=saved["revision_token"], generation=detail["generation"])
+        for key in ("id", "kind", "base_token", "generation", "base"):
+            post({k: v for k, v in removal.items() if k != key}, 400)
+        post(dict(removal, action="save", id=None, base=0), 400)
+        post(dict(removal, base_token=""), 409)
+        post(dict(removal, generation="stale"), 409)
+        self.assertEqual(post(dict(removal, action="get"))["material"], saved)
+        self.assertTrue(post(removal)["deleted"])
+        self.assertIsNone(post(dict(removal, action="get"))["material"])
+
     def test_partial_word_save_preserves_review_fields(self):
         cfg = AppConfig(glossary_path=self.path.parent / "glossary.json", db_path=self.path, web_port=0)
         engine = TranslationEngine(cfg)

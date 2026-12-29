@@ -179,8 +179,7 @@ public partial class Shell
                             }
                             else
                             {
-                                var detail = await Api.Request("/api/materials", new { action = "get", kind, id = item["id"]!.GetValue<int>() });
-                                var material = detail["material"]!;
+                                var material = await MaterialEditor.Open(Api, kind, item["id"]!.GetValue<long>());
                                 if (id != revision || !window.IsVisible) return;
                                 EditMaterial(window, kind, material);
                                 await Load(page);

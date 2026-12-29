@@ -3,6 +3,11 @@ using TranslateCraft;
 using var api = new Service();
 api.Connect(new Uri(args[0]));
 var scenario = args[1];
+if (scenario.StartsWith("material-", StringComparison.Ordinal))
+{
+    await MaterialChecks.Run(api, scenario["material-".Length..]);
+    return;
+}
 if (scenario.StartsWith("daily-", StringComparison.Ordinal))
 {
     await DailyChecks.Run(api, scenario["daily-".Length..]);

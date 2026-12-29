@@ -64,8 +64,9 @@ public partial class Shell
         window.ShowDialog();
     }
 
-    void EditMaterial(Window owner, string kind, JsonNode? item, string english = "", string note = "")
+    void EditMaterial(Window owner, string kind, MaterialEditor? editor, string english = "", string note = "")
     {
+        var item = editor?.Material;
         var panel = new StackPanel { Margin = new Thickness(22) };
         var win = Dialog(item == null ? "新建材料" : "材料与版本", Scroll(panel), 800, 740, owner);
         var versions = item?["versions"]?.AsArray();
@@ -78,6 +79,29 @@ public partial class Shell
         panel.Children.Add(Caption("原文", 18)); panel.Children.Add(src);
         if (kind is "grammar" or "mistake") { panel.Children.Add(Caption("主题")); panel.Children.Add(topic); }
         var attributes = new Dictionary<string, TextBox>();
+        var status = Caption("");
+        bool busy = false;
+        win.Closing += (_, e) => { if (busy) e.Cancel = true; };
+        var mutations = new List<UIElement>();
+        bool saved = false;
+        async Task Change(string action, JsonObject? fields = null, long? restoreVersion = null)
+        {
+            if (busy || editor!.Blocked) return;
+            busy = true;
+            panel.IsEnabled = false;
+            status.Text = "";
+            try { await editor.Change(action, fields, restoreVersion); }
+            catch (IOException error) { status.Text = error.Message; return; }
+            finally
+            {
+                busy = false;
+                panel.IsEnabled = true;
+                if (editor.Blocked)
+                    foreach (var button in mutations) button.Visibility = Visibility.Collapsed;
+            }
+            saved = true;
+            win.Close();
+        }
         if (versions != null)
         {
             var pick = new ComboBox { ItemsSource = versions.Select(v => $"版本 {v!["version"]}  ·  {v["variant"]}  {v["model"]}").ToArray(), SelectedIndex = 0, Padding = new Thickness(7) };
@@ -110,15 +134,18 @@ public partial class Shell
                     StartLesson(target, item["id"]?.GetValue<int>(), kind, item["current_version"]?.GetValue<int>());
                     return Task.CompletedTask;
                 }));
+                mutations.Add(practice);
                 panel.Children.Add(Caption("加入练习", 17)); panel.Children.Add(practice); panel.Children.Add(feedback);
             }
             actions.Children.Add(ActionButton("查看生成稿", () => { old.Text = versions[pick.SelectedIndex]!["generated"]?.ToString() ?? ""; return Task.CompletedTask; }));
-            actions.Children.Add(ActionButton("恢复所选版本", async () =>
+            var restore = ActionButton("恢复所选版本", async () =>
             {
+                var version = versions[pick.SelectedIndex]!["version"]!.GetValue<long>();
                 if (MessageBox.Show(win, "恢复为新版本？当前未保存的修改将丢失。", "版本恢复", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-                await Api.Request("/api/materials", new { action = "restore", kind, id = item!["id"], @base = item["current_version"], version = versions[pick.SelectedIndex]!["version"] });
-                win.Close();
-            }));
+                await Change("restore", restoreVersion: version);
+            });
+            mutations.Add(restore);
+            actions.Children.Add(restore);
             actions.Children.Add(ActionButton("导出全部版本", async () =>
             {
                 var file = new SaveFileDialog { Filter = "JSON|*.json", FileName = "TranslateCraft.json" };
@@ -139,29 +166,74 @@ public partial class Shell
             }
         }
         var footer = new WrapPanel { Margin = new Thickness(0, 16, 0, 0) };
-        footer.Children.Add(ActionButton("保存", async () =>
+        JsonObject Draft()
         {
-            var data = new JsonObject
+            var draft = new JsonObject { ["content"] = content.Text };
+            foreach (var pair in attributes) draft[pair.Key] = pair.Value.Text;
+            return draft;
+        }
+        var save = ActionButton("保存", async () =>
+        {
+            var draft = Draft();
+            if (editor != null) { await Change("save", draft); return; }
+            draft["action"] = "save";
+            draft["kind"] = kind;
+            draft["source_text"] = src.Text;
+            draft["topic"] = topic.Text;
+            draft["base"] = 0;
+            await Api.Request("/api/materials", draft);
+            win.Close();
+        }, true);
+        mutations.Add(save);
+        footer.Children.Add(save);
+        if (editor != null)
+        {
+            var delete = ActionButton("删除材料", async () =>
             {
-                ["action"] = "save",
-                ["kind"] = kind,
-                ["source_text"] = src.Text,
-                ["content"] = content.Text,
-                ["topic"] = topic.Text,
-                ["base"] = item?["current_version"]?.GetValue<int>() ?? 0
+                if (MessageBox.Show(win, "将永久删除这份材料及其所有版本，继续吗？", "删除材料", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                await Change("delete");
+            });
+            mutations.Add(delete);
+            footer.Children.Add(delete);
+            footer.Children.Add(ActionButton("复制草稿", () =>
+            {
+                var draft = Draft();
+                draft["source_text"] = src.Text;
+                draft["topic"] = topic.Text;
+                CopyText(string.Join("\n\n", draft.Select(pair => $"{pair.Key}\n{pair.Value}")));
+                return Task.CompletedTask;
+            }));
+            var checkedVersion = Field("", 100);
+            checkedVersion.IsReadOnly = true;
+            checkedVersion.Visibility = Visibility.Collapsed;
+            footer.Children.Add(ActionButton("只读核对", async () =>
+            {
+                if (busy) return;
+                busy = true;
+                panel.IsEnabled = false;
+                try
+                {
+                    var current = await editor.Inspect();
+                    status.Text = current == null ? "材料已不存在。" : $"当前版本 V{current["current_version"]}。请核对内容后重新打开材料。";
+                    var latestSaved = current?["versions"]?[0];
+                    checkedVersion.Text = latestSaved == null ? "" : string.Join("\n", Draft()
+                        .Select(pair => $"{pair.Key}: {latestSaved[pair.Key]?.ToString()}"));
+                    checkedVersion.Visibility = latestSaved == null ? Visibility.Collapsed : Visibility.Visible;
+                }
+                catch (IOException error) { status.Text = error.Message; checkedVersion.Visibility = Visibility.Collapsed; }
+                finally { busy = false; panel.IsEnabled = true; }
+            }));
+            panel.Children.Add(checkedVersion);
+            var originalDraft = Draft().ToJsonString();
+            win.Closing += (_, e) =>
+            {
+                if (e.Cancel || saved || Draft().ToJsonString() == originalDraft) return;
+                e.Cancel = MessageBox.Show(win, "关闭并放弃窗口内未确认的草稿？", "材料草稿",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes;
             };
-            if (item != null) data["id"] = item["id"]!.DeepClone();
-            foreach (var pair in attributes) data[pair.Key] = pair.Value.Text;
-            await Api.Request("/api/materials", data);
-            win.Close();
-        }, true));
-        if (item != null) footer.Children.Add(ActionButton("删除材料", async () =>
-        {
-            if (MessageBox.Show(win, "将永久删除这份材料及其所有版本，继续吗？", "删除材料", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            await Api.Request("/api/materials", new { action = "delete", kind, id = item["id"], @base = item["current_version"] });
-            win.Close();
-        }));
+        }
         panel.Children.Add(footer);
+        panel.Children.Add(status);
         win.ShowDialog();
     }
 }

@@ -111,6 +111,23 @@ dotnet build tests/DesktopFavoriteChecks -c Release
 
 核对只使用本次服务连接中最近 64 个带请求编号的评分回执。过期或重启后请重新打开队列查看实际进度，缺少回执不能证明写入失败。旧客户端仍可调用原接口，不具备实例保护。Linux 回环与交叉编译不验证原生控件行为。
 
+## 桌面材料编辑器重启验收
+
+在隔离的 Windows 测试账户运行以下回环检查。测试直接编译桌面端的材料客户端，不需要打开 WPF 窗口。
+
+```powershell
+dotnet build tests/DesktopFavoriteChecks -c Release
+& $python -m tools.check_desktop_material --assembly tests/DesktopFavoriteChecks/bin/Release/net10.0/DesktopFavoriteChecks.dll
+```
+
+手动界面验收使用上面的两阶段回环夹具。在两段 `with backend` 中绑定 `engine`，并分别调用 `tools.check_desktop_material.seed(engine.store, "original")` 与 `seed(engine.store, "replacement")`，生成两个同 ID、同版本的生词。
+
+1. 在一次性 Debug 副本中，将 `Shell.Smoke()` 方法体临时改为 `Show(); await Browse("materials");`，编译后以 `TranslateCraft.exe --smoke <夹具地址>` 运行。
+2. 打开 original 的「材料与版本」，输入临时内容和笔记。夹具切换到 replacement 后，点击保存。编辑器应保留草稿，提示重新打开，并提供复制草稿和只读核对。分开重复恢复和删除测试，可在确认框打开时切换服务。
+3. 复制草稿并重新打开材料库。replacement 的内容、版本数应保持原样。确认看到 replacement 的新窗口后，执行一次明确选择的修改。关掉窗口并丢弃测试副本。
+
+若需检查丢包，按回环工具的 lost 情形使服务提交后丢弃响应。只读核对应能查看当前版本，保留本窗口的草稿，并且不再发送保存请求。遇到重启时无法确认旧操作是否提交，请重新打开并核对实际内容。此步骤仍待原生 WPF 界面执行。
+
 ## 翻译历史重启验收
 
 使用同一一次性虚拟机及上面的收藏复习夹具。先运行生产客户端的回环检查：

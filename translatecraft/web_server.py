@@ -471,7 +471,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             except (OSError, sqlite3.Error):
                 self._send_json({"error": "个人材料读写失败，请重试。"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        if path in ("/api/materials", "/api/materials/rate"):
+        if path in ("/api/materials", "/api/materials/rate", "/api/materials/edit"):
             if not self._is_workbench_json():
                 self._send_json({"error": "仅限本机工作台"}, status=HTTPStatus.FORBIDDEN)
                 return
@@ -487,6 +487,19 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": f"此材料操作超过 {MAX_JSON_BYTES} 字节，请缩短请求内容。"},
                                 status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                 return
+            edit = path == "/api/materials/edit"
+            if edit:
+                if (body.get("action") not in ("get", "save", "restore", "delete")
+                        or not isinstance(body.get("kind"), str)
+                        or type(body.get("id")) is not int or body["id"] <= 0
+                        or (body.get("action") != "get" and "generation" not in body)
+                        or ("generation" in body and (not isinstance(body.get("base_token"), str)
+                            or type(body.get("base")) is not int or body["base"] <= 0))):
+                    self._send_json({"error": "缺少有效的材料版本。请重新打开材料。"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                if "generation" in body and body["generation"] != self.server.history_generation:
+                    self._send_json({"error": "本机服务已重启，请重新打开材料。"}, status=HTTPStatus.CONFLICT)
+                    return
             # Only old clients grade via the generic route without a generation.
             # The server owns one immutable engine. Its store checks version and
             # attempt count inside the same write transaction as the grade.
@@ -507,7 +520,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = store.material_request(body)
-                if action in ("daily", "rate"):
+                if edit or action in ("daily", "rate"):
                     result["generation"] = self.server.history_generation
                 self._send_json(result)
             except materials.Conflict as exc:
