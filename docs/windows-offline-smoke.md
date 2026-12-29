@@ -128,6 +128,17 @@ dotnet build tests/DesktopFavoriteChecks -c Release
 
 若需检查丢包，按回环工具的 lost 情形使服务提交后丢弃响应。只读核对应能查看当前版本，保留本窗口的草稿，并且不再发送保存请求。遇到重启时无法确认旧操作是否提交，请重新打开并核对实际内容。此步骤仍待原生 WPF 界面执行。
 
+## 桌面词书中心重启验收
+
+在隔离的 Windows 测试账户运行生产客户端的回环检查。测试使用两份临时数据库和合成词条。
+
+```powershell
+dotnet build tests/DesktopFavoriteChecks -c Release
+& $python -m tools.check_desktop_wordbook --assembly tests/DesktopFavoriteChecks/bin/Release/net10.0/DesktopFavoriteChecks.dll
+```
+
+原生界面可用上面的两阶段回环夹具，暂将一次性 Debug 副本的 `Shell.Smoke()` 改为 `Show(); await Books(this);`。搜索 focus，切换同端口后台后从旧词书操作。应提示刷新且旧页不可继续写入。点击「刷新」，核对状态后再修改。改变筛选条件时旧条目应消失，查询完成后可继续操作。用回环工具的 lost 情形验证提交成功后响应丢失，界面应提示核对，刷新只读取结果。原生界面步骤仍待 Windows 执行。
+
 ## 翻译历史重启验收
 
 使用同一一次性虚拟机及上面的收藏复习夹具。先运行生产客户端的回环检查：

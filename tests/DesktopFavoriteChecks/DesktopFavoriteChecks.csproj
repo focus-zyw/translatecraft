@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../desktop/DailyReview.cs" Link="DailyReview.cs" />
     <Compile Include="../../desktop/MaterialEditor.cs" Link="MaterialEditor.cs" />
+    <Compile Include="../../desktop/WordbookPage.cs" Link="WordbookPage.cs" />
     <Compile Include="../../desktop/Service.cs" Link="Service.cs" />
     <Compile Include="../../desktop/FavoriteReview.cs" Link="FavoriteReview.cs" />
     <Compile Include="../../desktop/HistoryPage.cs" Link="HistoryPage.cs" />

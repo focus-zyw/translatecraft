@@ -23,43 +23,103 @@ public partial class Shell
         var exam = new ComboBox { ItemsSource = new[] { "全部", "四级", "六级", "考研", "雅思", "托福" }, SelectedIndex = 0, Padding = new Thickness(10) };
         var state = new ComboBox { ItemsSource = new[] { "全部状态", "已掌握", "未掌握" }, SelectedIndex = 0, Padding = new Thickness(10) };
         var order = new ComboBox { ItemsSource = new[] { "词频", "字母" }, SelectedIndex = 0, Padding = new Thickness(10) };
-        int page = 1, revision = 0;
-        async Task Load(int number, string action = "wordbooks", string word = "", bool known = false)
+        var status = Caption("", 13);
+        DockPanel.SetDock(status, Dock.Top);
+        panel.Children.Insert(1, status);
+        WordbookPage? displayed = null;
+        bool busy = false, closed = false;
+        window.Closed += (_, _) => closed = true;
+
+        void ShowPage(WordbookPage snapshot)
         {
-            int id = ++revision;
-            var data = await Api.Request("/api/materials", new
-            {
-                action,
-                word,
-                known,
-                query = query.Text,
-                page = number,
-                exam = new[] { "all", "cet4", "cet6", "ky", "ielts", "toefl" }[exam.SelectedIndex],
-                state = new[] { "all", "known", "unknown" }[state.SelectedIndex],
-                order = order.SelectedIndex == 0 ? "frequency" : "az"
-            });
-            if (id != revision) return;
-            page = data["page"]!.GetValue<int>();
-            window.Title = $"词书中心 · {data["count"]} 条    {page} / {data["pages"]}";
+            displayed = snapshot;
+            window.Title = $"词书中心 · {snapshot.Count} 条    {snapshot.Page} / {snapshot.Pages}";
             list.Children.Clear();
-            foreach (var entry in data["items"]!.AsArray())
+            foreach (var entry in snapshot.Entries)
             {
-                var name = entry!["word"]!.ToString();
-                bool ready = entry["known"]!.GetValue<bool>();
                 var row = new DockPanel { Margin = new Thickness(0, 7, 0, 7) };
-                void Right(Button b) { DockPanel.SetDock(b, Dock.Right); row.Children.Add(b); }
-                Right(ActionButton(ready ? "已掌握" : "标为掌握", () => Load(page, "mastery", name, !ready)));
-                var save = ActionButton("收录", () => Load(page, "book_save", name));
-                if (entry["saved"]!.GetValue<bool>()) { save.Content = "已收录"; save.IsEnabled = false; }
+                void Right(Button button) { DockPanel.SetDock(button, Dock.Right); row.Children.Add(button); }
+                var mark = ActionButton(entry.Known ? "已掌握" : "标为掌握",
+                    () => Write(snapshot, () => snapshot.ToggleMastery(entry)));
+                mark.IsEnabled = snapshot.CanWrite;
+                Right(mark);
+                var save = ActionButton(entry.Saved ? "已收录" : "收录",
+                    () => Write(snapshot, () => snapshot.Collect(entry)));
+                save.IsEnabled = snapshot.CanWrite && !entry.Saved;
                 Right(save);
-                Right(ActionButton("朗读", () => { Api.Command("speak", name, "en-US"); return Task.CompletedTask; }));
-                row.Children.Add(Caption(name + "   " + entry["meaning"]));
+                Right(ActionButton("朗读", () => { Api.Command("speak", entry.Word, "en-US"); return Task.CompletedTask; }));
+                row.Children.Add(Caption(entry.Word + "   " + entry.Meaning));
                 list.Children.Add(row);
             }
-            if (action == "wordbooks") scroll.ScrollToHome();
         }
+
+        async Task Write(WordbookPage snapshot, Func<Task<WordbookPage>> change)
+        {
+            if (busy || closed || !ReferenceEquals(displayed, snapshot) || !snapshot.CanWrite) return;
+            busy = true;
+            bar.IsEnabled = list.IsEnabled = false;
+            status.Text = "";
+            try
+            {
+                var updated = await change();
+                if (!closed) ShowPage(updated);
+            }
+            catch (IOException error)
+            {
+                if (!closed)
+                {
+                    ShowPage(snapshot);
+                    status.Text = error.Message;
+                }
+            }
+            finally
+            {
+                busy = false;
+                if (!closed) bar.IsEnabled = list.IsEnabled = true;
+            }
+        }
+
+        async Task Load(int page)
+        {
+            if (busy || closed) return;
+            busy = true;
+            bar.IsEnabled = list.IsEnabled = false;
+            displayed = null;
+            list.Children.Clear();
+            status.Text = "读取词书中…";
+            try
+            {
+                var request = new WordbookQuery(query.Text, page,
+                    new[] { "all", "cet4", "cet6", "ky", "ielts", "toefl" }[exam.SelectedIndex],
+                    new[] { "all", "known", "unknown" }[state.SelectedIndex],
+                    order.SelectedIndex == 0 ? "frequency" : "az");
+                var snapshot = await WordbookPage.Load(Api, request);
+                if (closed) return;
+                ShowPage(snapshot);
+                status.Text = snapshot.CanWrite ? "" : "当前词书仅供查看，请更新服务后刷新。";
+                scroll.ScrollToHome();
+            }
+            catch (Exception error) { if (!closed) status.Text = error.Message; }
+            finally
+            {
+                busy = false;
+                if (!closed) bar.IsEnabled = list.IsEnabled = true;
+            }
+        }
+        void FiltersChanged()
+        {
+            displayed = null;
+            list.Children.Clear();
+            status.Text = "查询条件已变化，请重新查询。";
+        }
+        query.TextChanged += (_, _) => FiltersChanged();
+        foreach (var filter in new[] { exam, state, order })
+            filter.SelectionChanged += (_, _) => FiltersChanged();
+
+        int CurrentPage() => displayed?.Page ?? 1;
         foreach (var item in new Control[]{exam,state,order,query,ActionButton("查询",()=>Load(1),true),
-            ActionButton("上一页",()=>Load(Math.Max(1,page-1))),ActionButton("下一页",()=>Load(page+1))}) bar.Children.Add(item);
+            ActionButton("刷新",()=>Load(CurrentPage())),
+            ActionButton("上一页",()=>Load(Math.Max(1,CurrentPage()-1))),ActionButton("下一页",()=>Load(CurrentPage()+1))}) bar.Children.Add(item);
         await Load(1);
         window.ShowDialog();
     }
