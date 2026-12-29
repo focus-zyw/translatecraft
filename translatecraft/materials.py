@@ -407,15 +407,8 @@ def exchange(db, data, channel="web"):
         raise ValueError("无效的材料类型")
     if action == "search":
         return _search(db, data, kind)
-    if action == "revision":
-        version = db.execute(_VERSIONS + """ JOIN personal_materials m ON m.id=v.material_id
-            WHERE m.kind=? AND v.material_id=? AND v.version=?""",
-            (kind, _number(data, "id"), _number(data, "version"))).fetchone()
-        if version is None:
-            raise ValueError("找不到所选版本，请重新打开材料。")
-        return {"revision": dict(version)}
     editor = data.get("editor_view") is True
-    if action not in ("get", "save", "restore", "delete"):
+    if action not in ("get", "revision", "save", "restore", "delete"):
         raise ValueError("未知材料操作")
     row = _find(db, data, kind)
     # A restored database can reuse the same numeric base on a different branch.
@@ -425,6 +418,15 @@ def exchange(db, data, channel="web"):
         if (not 1 <= expected <= row["current_version"] or
                 data["base_token"] != _revision_token(db, row["id"], expected)):
             raise Conflict("材料版本已变化，请复制当前修改后重新打开。")
+    if action == "revision":
+        mid, version = _number(data, "id"), _number(data, "version")
+        if "base_token" in data and version > _number(data, "base"):
+            raise Conflict("所选版本不在当前材料快照中，请重新打开。")
+        item = db.execute(_VERSIONS + " WHERE v.material_id=? AND v.version=?",
+                          (mid, version)).fetchone() if row else None
+        if item is None:
+            raise ValueError("找不到所选版本，请重新打开材料。")
+        return {"revision": dict(item)}
     if action == "get":
         result = {"material": _detail(db, row, editor)}
         if editor and row is not None and data.get("query"):

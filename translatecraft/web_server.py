@@ -490,7 +490,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             bound_material = path in ("/api/materials/edit", "/api/materials/enroll")
             if bound_material:
-                actions = ("get", "save", "restore", "delete") if path == "/api/materials/edit" else ("enroll",)
+                actions = ("get", "revision", "save", "restore", "delete") if path == "/api/materials/edit" else ("enroll",)
                 if (body.get("action") not in actions
                         or not isinstance(body.get("kind"), str)
                         or type(body.get("id")) is not int or body["id"] <= 0

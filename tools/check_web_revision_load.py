@@ -61,7 +61,7 @@ def check(browser, origin, store):
         assert page.input_value("#final-text") == expected["versions"][0]["content"]
     page.fill("#final-text", "Unsaved draft")
     start = monotonic()
-    with page.expect_response("**/api/materials") as response, page.expect_download() as event:
+    with page.expect_response("**/api/materials/edit") as response, page.expect_download() as event:
         page.click("#final-export")
     path = event.value.path()
     exported = report("Export", response, start)
@@ -72,7 +72,7 @@ def check(browser, origin, store):
         const send = window.fetch;
         window.fetch = async (...args) => {
             const response = await send(...args);
-            if (args[0] === '/api/materials' && JSON.parse(args[1].body).version === 1) {
+            if (args[0] === '/api/materials/edit' && JSON.parse(args[1].body).version === 1) {
                 await new Promise(resolve => window.releaseFirst = resolve);
             }
             return response;
@@ -80,7 +80,7 @@ def check(browser, origin, store):
     }""")
     page.select_option("#final-right", "1")
     page.wait_for_function("() => !!window.releaseFirst")
-    with page.expect_response("**/api/materials") as response:
+    with page.expect_response("**/api/materials/edit") as response:
         page.select_option("#final-right", "2")
     assert int(response.value.headers["content-length"]) < opened
     expect(page.locator("#final-restore")).to_contain_text("恢复 V2")

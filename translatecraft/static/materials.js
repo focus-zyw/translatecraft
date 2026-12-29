@@ -23,7 +23,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   }
   const field = el("text"), left = el("left"), right = el("right");
   const originals = new WeakMap();
-  let current, candidate, editorBinding, initial = "", busy = false, page = 0, queryTimer, diffTimer;
+  let current, candidate, editorBinding, editorWriteBlocked, initial = "", busy = false, page = 0, queryTimer, diffTimer;
   let generation = 0, comparison;
   const book = name => document.getElementById("material-" + name);
   const exam = book("exam");
@@ -580,7 +580,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     editorBinding = validEditorMaterial(material) && instanceId(backend) && revisionToken(material.revision_token)
       ? { generation: backend, base_token: material.revision_token } : null;
     const readOnly = material.current_version !== 0 && !editorBinding;
-    lockEditorWrites(readOnly);
+    lockEditorWrites(editorWriteBlocked = readOnly);
+    el("export").disabled = readOnly;
     editedFields.clear();
     current = material;
     candidate = proposal;
@@ -637,20 +638,27 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   const draftValues = () => ({ ...values(), generated: (candidate || current.versions[0])?.generated });
   // Comparison reads must not cancel an export or change the draft's conflict base.
   async function loadRevision(version) {
-    const material = current;
+    const material = current, binding = editorBinding;
+    if (!binding) {
+      el("diff-note").textContent = editorUpgrade;
+      return;
+    }
     const controller = comparison = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const response = await fetch("/api/materials", {
+      const response = await fetch("/api/materials/edit", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ action: "revision", kind, id: material.id, version }),
+        body: JSON.stringify({ action: "revision", kind, id: material.id, version,
+          base: material.current_version, ...binding }),
+        credentials: "omit", redirect: "error",
       });
-      const { revision: item } = await response.json();
+      if (!response.ok) throw new Error("历史版本读取失败");
+      const data = await response.json();
+      const item = data.revision;
       controller.signal.throwIfAborted();
-      if (current !== material) return;
-      if (!response.ok || item?.material_id !== material.id || item.version !== version) {
-        throw new Error("历史版本不匹配");
-      }
+      if (current !== material || comparison !== controller || editor.hidden || !dialog.open) return;
+      if (data.generation !== binding.generation || item?.material_id !== material.id || item.version !== version ||
+          typeof item.content !== "string" || typeof item.generated !== "string") throw new Error("历史版本不匹配");
       material.versions.push(item);
       compare();
     } catch {
@@ -700,7 +708,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     diffTimer = setTimeout(compare, 140);
   };
   function write(action) {
-    if (busy || editor.hidden || !current || (!editorBinding && (current.current_version !== 0 || !candidate))) return;
+    if (busy || editor.hidden || editorWriteBlocked || !current ||
+        (!editorBinding && (current.current_version !== 0 || !candidate))) return;
     const identity = editorBinding ? { id: current.id } :
       { source_text: current.source_text, direction: current.direction, topic: current.topic || "" };
     const binding = editorBinding;
@@ -745,8 +754,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       show(data.material, null, message, data.generation);
     }, true, (uncertain, code) => {
       if (binding && (uncertain || code === 409 || code === 404 || code === 405)) {
-        editorBinding = null;
-        lockEditorWrites(true);
+        lockEditorWrites(editorWriteBlocked = true);
       }
       if (!uncertain) return;
       el("verify").textContent = action === "delete" ? "核对删除结果" : "核对保存结果";
@@ -763,7 +771,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
               status("该材料仍在本机，最新为 V" + material.current_version + "。已保留编辑内容，请按需复制后重新打开。");
             } else {
               el("verify").hidden = el("delete").hidden = el("export").hidden = true;
-              el("save").disabled = el("restore").disabled = true;
+              lockEditorWrites(editorWriteBlocked = true);
               status("该材料已不存在。已保留编辑内容，请按需复制后返回材料库。");
             }
             return;
@@ -800,8 +808,25 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   };
   el("export").onclick = () => {
     // Export the saved history without changing the editor's draft or conflict base.
-    request({ action: "get", id: current.id }, ({ material }) => {
-      if (!material) return status("材料已被删除，无法导出。已保留编辑内容。", true);
+    if (editor.hidden || !dialog.open || !editorBinding || el("export").hidden) return;
+    const source = current, binding = editorBinding;
+    request({ action: "get", id: source.id, base: source.current_version, ...binding }, data => {
+      if (current !== source || editor.hidden || !dialog.open) return;
+      const { material } = data;
+      if (data.generation !== binding.generation)
+        throw new Error("无法确认导出内容所属的材料，请重新打开材料。");
+      if (material === null) return status("材料已被删除，无法导出。已保留编辑内容。", true);
+      if (!validEditorMaterial(material, source.id) || material.source_text !== source.source_text ||
+          material.current_version < source.current_version ||
+          (material.current_version === source.current_version
+            ? material.revision_token !== binding.base_token
+            : !instanceId(material.revision_token) || material.revision_token === binding.base_token))
+        throw new Error("导出内容与当前材料不匹配，请重新打开材料。");
+      if (material.versions.length !== material.current_version ||
+          material.versions.some((version, index) => version?.material_id !== source.id ||
+            version.version !== material.current_version - index ||
+            typeof version.content !== "string" || typeof version.generated !== "string"))
+        throw new Error("历史记录不完整，无法导出。请重新打开材料。");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([JSON.stringify(material, null, 2)], { type: "application/json" }));
       a.download = "translatecraft-" + material.kind + "-" + material.id + ".json";

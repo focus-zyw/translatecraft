@@ -346,6 +346,16 @@ class MaterialTests(unittest.TestCase):
         post(dict(removal, base_token=""), 409)
         post(dict(removal, generation="stale"), 409)
         self.assertEqual(post(dict(removal, action="get"))["material"], saved)
+        revision = dict(removal, action="revision", version=1)
+        self.assertEqual(post(revision)["revision"], saved["versions"][0])
+        post({key: value for key, value in revision.items() if key != "generation"}, 400)
+        post(dict(revision, base_token=""), 409)
+        post(dict(revision, generation="stale"), 409)
+        new = post(dict(removal, action="save", content="Second revision"))["material"]
+        # A known old base may export newer history on the same record.
+        self.assertEqual(post(dict(removal, action="get"))["material"], new)
+        post(dict(revision, version=2), 409)
+        removal.update(base=2, base_token=new["revision_token"])
         self.assertTrue(post(removal)["deleted"])
         self.assertIsNone(post(dict(removal, action="get"))["material"])
 
