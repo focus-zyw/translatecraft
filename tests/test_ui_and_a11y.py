@@ -182,6 +182,20 @@ class UiAndAccessibilityTests(unittest.TestCase):
                     data = json.load(response)
                 self.assertTrue(data["persistent"])
                 self.assertEqual([c["grade"] for c in data["cards"]], ["retry", "known", "pending"])
+                before = store.review_state()
+                headers = {"Content-Type": "application/json",
+                           "X-TranslateCraft-History-Generation": data["generation"]}
+                for request_headers, payload, status in [
+                    ({"Content-Type": "application/json"}, {}, 409),
+                    (headers, {"cards": cards, "request_id": "a"*32}, 400),
+                    (headers, {"cards": cards, "base": data["revision"]}, 400),
+                ]:
+                    request = urllib.request.Request(url + "/commit", data=json.dumps(payload).encode(),
+                                                     headers=request_headers)
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        urllib.request.urlopen(request, timeout=3)
+                    self.assertEqual(error.exception.code, status)
+                    self.assertEqual(store.review_state(), before)
             finally:
                 server.stop()
                 engine.close()

@@ -160,10 +160,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _history_is_current(self) -> bool:
+    def _history_is_current(self, *, required: bool = False) -> bool:
         generations = self.headers.get_all("X-TranslateCraft-History-Generation")
         # Older local API clients send only an ID.
-        if generations is None or generations == [self.server.history_generation]:
+        if (generations is None and not required) or generations == [self.server.history_generation]:
             return True
         self._send_json({"code": "history_restarted", "error": "工作台服务已重启，请刷新历史记录后重试。"},
                         status=HTTPStatus.CONFLICT)
@@ -612,17 +612,20 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass  # Stopped or switched tracks during synthesis.
             return
-        if path == "/api/review":
+        if path in ("/api/review", "/api/review/commit"):
+            guarded = path == "/api/review/commit"
             store = self.server.engine.store
             body = self._read_json_body()
-            if not self._history_is_current():
+            if not self._history_is_current(required=guarded):
                 return
-            if store is None:
+            if store is None or (guarded and store.db_path is None):
                 self._send_json({"error": "未启用本地记录"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
                 return
             try:
-                if "base" in body and type(body["base"]) is not int:
+                if (guarded or "base" in body) and type(body.get("base")) is not int:
                     raise ValueError("无效的复习版本")
+                if guarded and not isinstance(body.get("request_id"), str):
+                    raise ValueError("缺少复习请求编号")
                 revision = store.save_review(body.get("cards"), body.get("base"), body.get("request_id"))
             except materials.Conflict as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)

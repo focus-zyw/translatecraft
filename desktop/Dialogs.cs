@@ -284,77 +284,83 @@ public partial class Shell
                 }));
             }
         }
-        ShowCard(await Api.Request("/api/materials", new { action = "daily" }));
-        win.ShowDialog();
-    }
-
-    async Task<long> SaveFavorites(JsonArray rows, long revision, JsonNode? card = null, string? grade = null)
-    {
-        var saved = await Api.Request("/api/review", new
+        try { ShowCard(await Api.Request("/api/materials", new { action = "daily" })); }
+        catch (Service.RequestRejected ex) when (ex.Status == System.Net.HttpStatusCode.ServiceUnavailable)
         {
-            @base = revision,
-            cards = rows.Select(c => new { id = c!["id"], grade = c == card ? grade : c["grade"]!.ToString() })
-        });
-        if (card != null) card["grade"] = grade;
-        return saved["revision"]!.GetValue<long>();
-    }
-
-    async Task<long> BeginFavorites(JsonArray rows, long revision)
-    {
-        foreach (var row in rows)
-            if (row!["grade"]?.ToString() != "known") row["grade"] = "pending";
-        return await SaveFavorites(rows, revision);
+            view.Children.Add(Caption("每日材料复习暂不可用，仍可打开收藏复习。"));
+        }
+        win.ShowDialog();
     }
 
     async Task Favorites(Window owner)
     {
-        var snapshot = await Api.Request("/api/review");
-        var revision = snapshot["revision"]!.GetValue<long>();
-        var rows = snapshot["cards"]!.AsArray();
-        if (rows.Count == 0)
+        using var lifetime = new CancellationTokenSource();
+        var token = lifetime.Token;
+        void Cancel(object? _, EventArgs __) => lifetime.Cancel();
+        owner.Closed += Cancel;
+        try
         {
-            rows = (await Api.Request("/api/history?starred=1"))["items"]!.AsArray();
-            if (rows.Count > 0) revision = await BeginFavorites(rows, revision);
-        }
-        if (rows.Count == 0) { MessageBox.Show(owner, "先在翻译历史中标星，再开始复习。"); return; }
-        var view = new StackPanel { Margin = new Thickness(28) };
-        var win = Dialog("收藏复习", Scroll(view), 680, 520, owner);
-        void Next()
-        {
-            view.Children.Clear();
-            var card = rows.FirstOrDefault(c => c!["grade"]!.ToString() == "pending");
-            if (card == null)
+            var round = await FavoriteReview.Open(Api, token);
+            if (token.IsCancellationRequested) return;
+            if (round.Cards.Count == 0)
             {
-                view.Children.Add(Caption("本轮完成", 22));
-                var retry = rows.Where(c => c!["grade"]!.ToString() == "retry").ToList();
-                if (retry.Count > 0) view.Children.Add(ActionButton($"重练 {retry.Count} 条", async () =>
-                {
-                    var next = new JsonArray();
-                    foreach (var c in rows.Except(retry)) next.Add(c!.DeepClone());
-                    foreach (var c in retry) next.Add(c!.DeepClone());
-                    revision = await BeginFavorites(next, revision);
-                    rows = next;
-                    Next();
-                }));
+                MessageBox.Show(owner, "先在翻译历史中标星，再开始复习。");
                 return;
             }
-            view.Children.Add(Caption(card["source_text"]!.ToString(), 22));
-            var answer = Caption(card["translation"]!.ToString(), 18);
-            answer.Visibility = Visibility.Collapsed;
-            view.Children.Add(ActionButton("查看译文", () => { answer.Visibility = Visibility.Visible; return Task.CompletedTask; }));
-            view.Children.Add(answer);
-            foreach (var (key, label) in new[] { ("known", "记得"), ("retry", "再练") })
-                view.Children.Add(ActionButton(label, async () =>
+            await round.Start(token);
+            if (token.IsCancellationRequested) return;
+            var view = new StackPanel { Margin = new Thickness(28) };
+            var win = Dialog("收藏复习", Scroll(view), 680, 520, owner);
+            win.Closed += Cancel;
+
+            async Task Update(Func<CancellationToken, Task> change)
+            {
+                view.IsEnabled = false;
+                try
                 {
-                    view.IsEnabled = false;
-                    try
-                    {
-                        revision = await SaveFavorites(rows, revision, card, key);
-                        Next();
-                    }
-                    finally { view.IsEnabled = true; }
+                    await change(token);
+                    if (!token.IsCancellationRequested) ShowRound();
+                }
+                finally { if (!token.IsCancellationRequested) view.IsEnabled = true; }
+            }
+
+            void ShowRound()
+            {
+                view.Children.Clear();
+                if (round.Blocked is string blocked)
+                {
+                    view.Children.Add(Caption(blocked, 18));
+                    return;
+                }
+                if (round.Unconfirmed)
+                {
+                    view.Children.Add(Caption("进度未确认。可核对保存结果，或关闭窗口并重新打开复习。", 18));
+                    view.Children.Add(ActionButton("核对保存结果", () => Update(round.Confirm)));
+                    return;
+                }
+                if (!round.Persistent) view.Children.Add(Caption("临时复习进度仅在此窗口有效。"));
+                if (round.Current is not { } card)
+                {
+                    view.Children.Add(Caption("本轮完成", 22));
+                    var retry = round.Cards.Count(c => c.Grade == "retry");
+                    if (retry > 0) view.Children.Add(ActionButton($"重练 {retry} 条", () => Update(round.Retry)));
+                    return;
+                }
+                view.Children.Add(Caption(card.Source, 22));
+                var answer = Caption(card.Translation, 18);
+                answer.Visibility = Visibility.Collapsed;
+                view.Children.Add(ActionButton("查看译文", () =>
+                {
+                    answer.Visibility = Visibility.Visible;
+                    return Task.CompletedTask;
                 }));
+                view.Children.Add(answer);
+                foreach (var (key, label) in new[] { ("known", "记得"), ("retry", "再练") })
+                    view.Children.Add(ActionButton(label, () => Update(ct => round.Grade(card, key, ct))));
+            }
+            ShowRound();
+            win.ShowDialog();
         }
-        Next(); win.ShowDialog();
+        finally { owner.Closed -= Cancel; }
     }
 }

@@ -58,6 +58,42 @@ Invoke-OfflineSmoke 'study-reader'
 - 第二次另查学习页、资料库、WebView2 Markdown 和 Harper 返回结果、原生对话框打开关闭。查看第二组的 today、library、library-night 截图。失败时记录提交号、退出码、控制台以及存在时的 `build/wpf-smoke/smoke-error.log`，不要沿用失败目录的旧截图。
 - 不设置 LAB、MIC、HUMAN 或评分相关开关，不运行 `tools.wpf_live`。本检查不验证真人录音、真实语音或模型、全局热键、凭据恢复、安装包和已安装浏览器扩展。验收后丢弃虚拟机快照。
 
+## 收藏复习重启验收
+
+从包含此改动的 bundle 克隆 `dev/history-restart-guard`。上面的 `TC_TEST_STUDY=1` 检查会通过桌面生产客户端提交「再练 → 重练 → 记得」，并核对本机统计增加两次。客户端重启保护可在 Linux 或 Windows 上先跑同一套生产 C# 类：
+
+```powershell
+dotnet build tests/DesktopFavoriteChecks -c Release
+& $python -m tools.check_desktop_favorite_review --assembly tests/DesktopFavoriteChecks/bin/Release/net10.0/DesktopFavoriteChecks.dll
+```
+
+手动验证原生对话框时，仅在一次性 Debug 源码副本中临时将 `Shell.Smoke()` 方法体替换成 `Show(); await Review();`，重新编译。另开一个 PowerShell 窗口，在仓库内启动以下回环夹具：
+
+```powershell
+$root = (Get-Location).Path
+$python = '.\.venv\Scripts\python.exe'
+@'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlparse
+from unittest.mock import patch
+from tools.check_desktop_favorite_review import backend, web_server
+
+with TemporaryDirectory() as tmp, patch.object(web_server, "warm_azure"), patch.object(web_server, "azure_available", return_value=False):
+    root = Path(tmp)
+    with backend(root, "old", source="Original favorite") as (url, _, rev):
+        print(url, flush=True)
+        input("Press Enter to replace the service: ")
+    with backend(root, "new", source="Replacement favorite", port=urlparse(url).port) as (current, engine, revision):
+        assert current == url and revision == rev
+        input("Press Enter after closing the desktop: ")
+        print(engine.store.learning_counts()[0])
+'@ | Set-Content (Join-Path $root 'favorite-fixture.py') -Encoding utf8
+& $python (Join-Path $root 'favorite-fixture.py')
+```
+
+用打印的地址启动 Debug `TranslateCraft.exe --smoke <地址>`，打开「收藏复习」并确认原条目。夹具窗口按 Enter 启动替换服务，再在旧对话框点「记得」。应提示关闭并重新打开，且不会前进到完成页。关闭收藏对话框再打开，确认看到新条目。只对新条目评分一次，退出桌面，再按 Enter 检查夹具统计只有一条「记得」。用独立账户执行，结束后丢弃调试修改。在 Linux 上编译和接口测试不能验证原生窗口行为。
+
 ## 纠音接口离线检查（独立运行）
 
 使用已安装 Playwright 和 Chromium 的测试环境运行 `python -m tools.check_web_assessment --chromium <浏览器可执行文件路径>`。脚本用临时数据库、合成 PCM 和模拟 HTTPS 服务检查同源接口。未同意时应拒绝发送，缺少有效准确度时应返回错误，显式重试应使用原片段，换录后应使用新片段。另用 `python -m unittest discover -s tests -p test_assessment.py` 检查并发拒绝、超时释放和评分格式。

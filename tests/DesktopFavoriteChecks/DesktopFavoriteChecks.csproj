@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../desktop/Service.cs" Link="Service.cs" />
+    <Compile Include="../../desktop/FavoriteReview.cs" Link="FavoriteReview.cs" />
+  </ItemGroup>
+</Project>

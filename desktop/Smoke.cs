@@ -88,13 +88,12 @@ public partial class Shell
         {
             var favorite = (await Api.Request("/api/history"))["items"]![0]!.DeepClone();
             await Api.Request("/api/history/star", new { id = favorite["id"], starred = true });
-            var round = new System.Text.Json.Nodes.JsonArray(favorite);
-            var revision = (await Api.Request("/api/review"))["revision"]!.GetValue<long>();
             var before = (await Api.Request("/api/learning"))["lifetime"]!.GetValue<int>();
-            revision = await BeginFavorites(round, revision);
-            revision = await SaveFavorites(round, revision, favorite, "retry");
-            revision = await BeginFavorites(round, revision);
-            await SaveFavorites(round, revision, favorite, "known");
+            var round = await FavoriteReview.Open(Api, default);
+            await round.Start(default);
+            await round.Grade(round.Current!, "retry", default);
+            await round.Retry(default);
+            await round.Grade(round.Current!, "known", default);
             if ((await Api.Request("/api/learning"))["lifetime"]!.GetValue<int>() != before + 2)
                 throw new Exception("Favorite first grade or retry missing");
             await Api.Request("/api/history/star", new { id = favorite["id"], starred = false });

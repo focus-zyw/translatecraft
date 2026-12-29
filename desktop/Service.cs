@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
@@ -94,13 +95,26 @@ internal sealed class Service : IDisposable
         return (await response.Content.ReadAsByteArrayAsync(token), marks ?? []);
     }
 
-    public async Task<JsonNode> Request(string path, object? body = null, CancellationToken ct = default)
+    internal sealed class RequestRejected(HttpStatusCode status, string message) : IOException(message)
     {
-        using var response = body == null ? await http.GetAsync(path, ct) : await http.PostAsync(path, Body(body), ct);
+        public HttpStatusCode Status { get; } = status;
+    }
+
+    public async Task<JsonNode> Request(string path, object? body = null, CancellationToken ct = default,
+        string? historyGeneration = null)
+    {
+        using var request = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, path);
+        if (body != null) request.Content = Body(body);
+        if (historyGeneration != null) request.Headers.Add("X-TranslateCraft-History-Generation", historyGeneration);
+        using var response = await http.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var error = response.Content.Headers.ContentType?.MediaType == "application/json"
+                ? await response.Content.ReadFromJsonAsync<JsonNode>(ct) : null;
+            throw new RequestRejected(response.StatusCode, error?["error"]?.ToString() ?? "本机服务请求失败");
+        }
         var result = await response.Content.ReadFromJsonAsync<JsonNode>(ct);
-        if (result == null || !response.IsSuccessStatusCode)
-            throw new IOException(result?["error"]?.ToString() ?? "本机服务请求失败");
-        return result;
+        return result ?? throw new IOException("本机服务返回空白结果");
     }
 
     public async Task<JsonNode> Stream(string path, object body, Action<string> progress, CancellationToken ct)
