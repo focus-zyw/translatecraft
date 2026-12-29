@@ -165,7 +165,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         # Older local API clients send only an ID.
         if generations is None or generations == [self.server.history_generation]:
             return True
-        self._send_json({"error": "工作台服务已重启，请刷新历史记录后重试。"}, status=HTTPStatus.CONFLICT)
+        self._send_json({"code": "history_restarted", "error": "工作台服务已重启，请刷新历史记录后重试。"},
+                        status=HTTPStatus.CONFLICT)
         return False
 
     def _send_json(self, payload: object, status: HTTPStatus = HTTPStatus.OK) -> None:
@@ -248,6 +249,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             store = self.server.engine.store
             revision, cards, receipt = store.review_state() if store else (0, [], None)
             self._send_json({"persistent": store is not None and store.db_path is not None,
+                             "generation": self.server.history_generation,
                              "cards": cards, "revision": revision, "receipt": receipt})
             return
         if path == "/api/status":
@@ -613,6 +615,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/review":
             store = self.server.engine.store
             body = self._read_json_body()
+            if not self._history_is_current():
+                return
             if store is None:
                 self._send_json({"error": "未启用本地记录"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
                 return
@@ -626,7 +630,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
-            self._send_json({"ok": True, "revision": revision})
+            self._send_json({"ok": True, "revision": revision, "generation": self.server.history_generation})
             return
         if path == "/api/warmup":
             body = self._read_json_body()

@@ -872,7 +872,11 @@
   let persistent = false;
   let saveQueue = Promise.resolve();
   let reviewVersion = 0, reviewRevision;
+  let reviewGeneration = null;
+  let roundGeneration = null;
+  let roundPersistent = false;
   let reviewSaveFailure = null;
+  const reviewRestartMessage = "工作台服务已重启，请核对收藏后重新打开复习。";
   const listenOnly = document.getElementById("listen-only");
   const cardSource = document.getElementById("review-source");
   const speech = createSpeechPlayer(translated => {
@@ -903,18 +907,23 @@
     reviewStart.title = reviewResume.hidden ? "复习当前页的收藏" : "开启新一轮将替换上次进度";
   }
 
-  async function loadReview() {
+  async function loadReview(acceptSnapshot = () => true) {
     const version = ++reviewVersion;
     await saveQueue;
     try {
       const resp = await fetch("/api/review", { cache: "no-store", signal: AbortSignal.timeout(10000) });
       if (!resp.ok) throw new Error();
       const data = await resp.json();
-      if (version !== reviewVersion) return;
+      if (version !== reviewVersion || review.open) return;
+      if (typeof data.generation !== "string" || !data.generation) throw new Error();
+      if (!acceptSnapshot(data)) return;
+      // A temporary round lives in this page even when the temporary service restarts.
+      const keepPageRound = !persistent && !data.persistent;
       persistent = data.persistent;
       reviewSaveFailure = null;
+      reviewGeneration = data.generation;
       reviewRevision = data.revision;
-      updateResume(data.cards);
+      if (!keepPageRound) updateResume(data.cards);
       return true;
     } catch {
       if (version === reviewVersion) showToast("复习进度读取失败，请刷新重试");
@@ -927,11 +936,12 @@
     }));
     const snapshot = cards.every(c => c.grade === "known") ? [] : cards;
     updateResume(snapshot);
-    if (!persistent) {
+    if (!roundPersistent) {
       reviewSave.textContent = "仅本次页面有效";
       return;
     }
     const version = ++reviewVersion;
+    const generation = roundGeneration;
     // The store records the last grade before clearing a completed round.
     const grades = cards.map(({ id, grade }) => ({ id, grade }));
     reviewSave.textContent = "正在保存…";
@@ -944,13 +954,18 @@
       let response;
       try {
         response = await fetch("/api/review", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true,
+          method: "POST", headers: {
+            "Content-Type": "application/json", "X-TranslateCraft-History-Generation": generation,
+          }, body, keepalive: true,
           signal: AbortSignal.timeout(10000),
         });
-        if (response.status === 409) throw new Error("conflict");
+        if (response.status === 409) {
+          const conflict = await response.json().catch(() => null);
+          throw new Error(conflict?.code === "history_restarted" ? "restart" : "conflict");
+        }
         if (!response.ok) throw new Error();
         const result = await response.json();
-        if (!result.ok || !Number.isSafeInteger(result.revision)) throw new Error();
+        if (!result.ok || result.generation !== generation || !Number.isSafeInteger(result.revision)) throw new Error();
         reviewRevision = result.revision;
         if (version === reviewVersion) reviewSave.textContent = "进度已保存到本机";
       } catch (error) {
@@ -959,6 +974,7 @@
         const check = await fetch("/api/review", { cache: "no-store", signal: AbortSignal.timeout(10000) });
         if (!check.ok) throw error;
         const saved = await check.json();
+        if (saved.generation !== generation) throw new Error("restart");
         if (saved.receipt !== requestId || !Number.isSafeInteger(saved.revision) ||
             saved.revision <= reviewRevision) throw error;
         reviewRevision = saved.revision;
@@ -968,8 +984,9 @@
       reviewSaveFailure = error;
       if (version !== reviewVersion) return;
       reviewAction.disabled = reviewAgain.disabled = true;
-      reviewSave.textContent = error.message === "conflict"
-        ? "其他窗口已更新收藏或进度，请关闭后重新打开复习。" : "进度未确认，已暂停保存。请关闭后重新打开复习。";
+      if (error.message === "restart") reviewSave.textContent = reviewRestartMessage;
+      else if (error.message === "conflict") reviewSave.textContent = "其他窗口已更新收藏或进度，请关闭后重新打开复习。";
+      else reviewSave.textContent = "进度未确认，已暂停保存。请关闭后重新打开复习。";
       // Keep the current round's base frozen while it is visible. The optimistic
       // Resume button must reflect the persisted round once this dialog closes.
       if (!review.open) {
@@ -1016,23 +1033,43 @@
     showCard();
   }
 
+  function reviewStillCurrent(generation, currentGeneration = reviewGeneration) {
+    if (generation && generation === currentGeneration) return true;
+    showToast(reviewRestartMessage, true);
+    refreshHistory(historyPage);
+    return false;
+  }
+
   reviewResume.addEventListener("click", async () => {
-    if (persistent && !await loadReview()) return;
     if (reviewResume.hidden || review.open) return;
+    const generation = reviewGeneration;
+    if (persistent && (!await loadReview() || !reviewStillCurrent(generation))) return;
+    if (reviewResume.hidden || review.open) return;
+    roundGeneration = generation;
+    roundPersistent = persistent;
     round = savedRound;
     retry = round.filter(c => c.grade === "retry");
     cardIndex = round.length - round.filter(c => c.grade === "pending").length;
     review.showModal();
-    reviewSave.textContent = persistent ? "已恢复上次进度" : "仅本次页面有效";
+    reviewSave.textContent = roundPersistent ? "已恢复上次进度" : "仅本次页面有效";
     if (cardIndex === round.length) beginRound(retry);
     else showCard();
   });
   reviewStart.addEventListener("click", async () => {
-    if ((persistent || reviewRevision === undefined) && !await loadReview()) return;
     if (review.open || !pageFavorites.length) return;
-    if (!reviewResume.hidden && !window.confirm("开始新一轮会替换未完成的复习进度。继续吗？")) return;
+    const items = pageFavorites;
+    const generation = historyGeneration;
+    const loaded = await loadReview(data => {
+      if (!reviewStillCurrent(generation, data.generation) || pageFavorites !== items) return false;
+      const pageInProgress = !persistent && !reviewResume.hidden;
+      const savedInProgress = data.cards.some(card => card.grade !== "known");
+      return !(pageInProgress || savedInProgress) || window.confirm("开始新一轮会替换未完成的复习进度。继续吗？");
+    });
+    if (!loaded || review.open) return;
+    roundGeneration = generation;
+    roundPersistent = persistent;
     review.showModal();
-    beginRound(pageFavorites);
+    beginRound(items);
   });
   document.getElementById("review-close").addEventListener("click", () => review.close());
   review.addEventListener("close", () => {
