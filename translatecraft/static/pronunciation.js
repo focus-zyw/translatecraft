@@ -87,6 +87,26 @@ function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
     return contexts.get(text);
   }
 
+  function renderWordHeader(container, head) {
+    const previous = container === result && container.firstElementChild;
+    if (!previous) {
+      container.replaceChildren(head);
+      return;
+    }
+    // Keep keyboard focus and the dialog opener when delayed phonetics enrich the same word.
+    const controls = Array.from(head.children);
+    controls.forEach((control, index) => {
+      const old = previous.children[index];
+      if (!old) previous.append(control);
+      else if (old.tagName === control.tagName && old.textContent === control.textContent) old.onclick = control.onclick;
+      else old.replaceWith(control);
+    });
+    while (previous.children.length > controls.length) previous.lastElementChild.remove();
+    for (const child of Array.from(container.children).slice(1)) {
+      if (!child.classList.contains("ipa-meaning")) child.remove();
+    }
+  }
+
   function render(container, { word, readings, meaning, vocabulary }, token, message = "", contextual = false, context = "") {
     const head = document.createElement("div");
     head.className = "sheet-controls";
@@ -114,7 +134,6 @@ function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
       else { clearWord(); field.focus(); }
     };
     head.append(close);
-    container.replaceChildren(head);
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "btn-ghost ipa-custom";
@@ -125,13 +144,13 @@ function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
     save.type = "button";
     save.className = "btn-subtle ipa-save-word";
     save.textContent = "加入生词本";
+    save.setAttribute("aria-haspopup", "dialog");
     save.onclick = () => {
       hide();
       collect("word", word, { content: meaning || "", context: context || (contextual ? getEnglish() : ""),
         us: dictionary.resolve(current, "us").ipa || "", uk: dictionary.resolve(current, "uk").ipa || "" });
     };
-    head.insertBefore(save, close);
-    appendVocabulary(container, vocabulary);
+    head.insertBefore(save, container === result && !contextual ? title.nextSibling : close);
     if (vocabulary?.lemma) {
       const saveBase = document.createElement("button");
       saveBase.type = "button";
@@ -144,6 +163,15 @@ function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
       };
       head.insertBefore(saveBase, close);
     }
+    renderWordHeader(container, head);
+    if (meaning && !container.querySelector(".ipa-meaning")) {
+      const definition = document.createElement("div");
+      definition.className = "ipa-meaning";
+      definition.textContent = meaning;
+      definition.title = "ECDICT 本地词典";
+      container.append(definition);
+    }
+    appendVocabulary(container, vocabulary);
     if (token?.parts) {
       const split = document.createElement("div");
       split.className = "ipa-parts";
@@ -215,13 +243,6 @@ function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
       info.textContent = message;
       container.append(info);
     }
-    if (meaning) {
-      const definition = document.createElement("div");
-      definition.className = "ipa-meaning";
-      definition.textContent = meaning;
-      definition.title = "ECDICT 本地词典";
-      container.append(definition);
-    }
     const more = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "美式词典与重音 · CMUdict";
@@ -285,9 +306,12 @@ function setupPronunciation(speech, getEnglish, collect, verifiedPost) {
       if (id === queryId) result.textContent = error.message;
     }
   }
-  byId("ipa-form").onsubmit = event => {
+  const form = byId("ipa-form");
+  form.onsubmit = event => {
     event.preventDefault();
     showWord(field.value.trim());
+    // Bring the form and the new result into view before any delayed response.
+    form.scrollIntoView({block: "start", inline: "nearest"});
   };
   field.oninput = clearWord;
 

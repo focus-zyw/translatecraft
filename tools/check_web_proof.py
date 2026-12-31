@@ -76,7 +76,7 @@ def check_storage_failure(browser, origin):
         row = tab.locator("#ipa-result .ipa-pair > span").first
         expect(row).to_have_attribute("data-dialect", key)
         expect(row).to_contain_text("/kɑr/" if key == "us" else "/kɑː/")
-        expect(tab.locator("#ipa-result button").first).to_have_text(
+        expect(tab.locator("#ipa-result button").filter(has_text="式朗读").first).to_have_text(
             "美式朗读" if key == "us" else "英式朗读")
 
     token = {"text": "car", "us": "kɑr", "uk": "kɑː", "sources": {"us": "fixture", "uk": "fixture"}}

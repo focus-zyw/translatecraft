@@ -267,17 +267,18 @@
       </section>
     </div>
 
-    <section class="ipa-bar" aria-label="英美音标查询">
+    <section class="ipa-bar" aria-label="查词与英美音标">
       <form id="ipa-form" class="sheet-controls">
-        <label for="ipa-word">英美音标</label>
+        <label for="ipa-word">查词与音标</label>
         <input id="ipa-word" lang="en" maxlength="100" spellcheck="false" autocomplete="off"
                placeholder="输入英文单词" required>
-        <button type="submit" class="btn-subtle">查音标</button>
+        <button type="submit" class="btn-subtle">查询</button>
       </form>
+      <div id="ipa-result" aria-live="polite" hidden></div>
       <button type="button" id="ipa-sentence-btn" class="btn-subtle" aria-expanded="false" aria-controls="ipa-sentence">整句音标</button>
       <button type="button" id="ipa-dictionary-btn" class="btn-subtle" aria-haspopup="dialog">个人发音词典</button>
       <button type="button" id="material-open" class="btn-subtle" aria-haspopup="dialog">个人材料库</button>
-      <button type="button" id="material-word" class="btn-ghost" aria-haspopup="dialog" title="选中英文单词后收录，或手动输入">收录生词</button>
+      <button type="button" id="material-word" class="btn-ghost" aria-haspopup="dialog" title="收录原文或译文中选中的英文单词，也可手动输入">收录选词</button>
       <button type="button" id="material-sentence" class="btn-ghost" aria-haspopup="dialog" title="收录所选英文，未选中时使用当前英文和译文">收录例句</button>
       <button type="button" id="material-expression" class="btn-ghost" aria-haspopup="dialog" title="选中英文短语后点击，或手动输入">收录表达</button>
       <select id="ipa-dialect" aria-label="音标顺序与 Harper 拼写偏好" title="同步修改 Harper 拼写偏好">
@@ -287,7 +288,6 @@
       <label class="checkbox-row" for="ipa-hover"><input type="checkbox" id="ipa-hover" checked>悬停查词</label>
       <span class="ipa-note">与 Harper 拼写偏好同步</span>
       <div id="ipa-sentence" hidden></div>
-      <div id="ipa-result" aria-live="polite" hidden></div>
     </section>
     <aside id="ipa-card" aria-label="单词发音" hidden></aside>
 
@@ -416,6 +416,14 @@
 
       <div id="shelf-body" class="shelf-body">
       <div id="panel-learning" role="tabpanel" aria-labelledby="tab-learning" class="tab-panel" hidden>
+        <div class="learn-actions">
+          <button id="learn-daily" class="btn-primary" type="button" aria-haspopup="dialog">每日复习</button>
+          <a id="learn-lookup" class="btn-subtle" href="#ipa-word">查词与音标</a>
+          <button id="learn-books" class="btn-subtle" type="button" aria-haspopup="dialog">词书中心</button>
+          <button id="learn-review" class="btn-subtle" type="button">查看收藏复习</button>
+          <button id="learn-train" class="btn-subtle" type="button">去跟读</button>
+          <span id="learn-saved"></span>
+        </div>
         <div class="learn-grid">
           <section class="learn-today">
             <h3>今日学习</h3>
@@ -434,14 +442,6 @@
             <div id="learn-chart" aria-label="每天完成的学习项数"></div>
             <p id="learn-stats"></p>
           </section>
-        </div>
-        <div class="learn-actions">
-          <button id="learn-daily" class="btn-primary" type="button" aria-haspopup="dialog">每日复习</button>
-          <button id="learn-books" class="btn-subtle" type="button" aria-haspopup="dialog">词书中心</button>
-          <a id="learn-lookup" class="btn-subtle" href="#ipa-word">查词与音标</a>
-          <button id="learn-review" class="btn-subtle" type="button">查看收藏复习</button>
-          <button id="learn-train" class="btn-subtle" type="button">去跟读</button>
-          <span id="learn-saved"></span>
         </div>
         <small>完整练完一侧或评定一张复习卡计 1 项。按本机日期每日重置进度。</small>
       </div>
@@ -734,7 +734,10 @@
       </div>
     </section>
     <section id="final-editor" hidden>
-      <div id="final-meta"></div>
+      <div class="final-bar">
+        <div id="final-meta"></div>
+        <button id="final-study-word" class="btn-subtle" type="button" hidden>去每日复习</button>
+      </div>
       <div id="final-source" dir="auto"></div>
       <div id="material-vocabulary"></div>
       <section id="material-ai" hidden>

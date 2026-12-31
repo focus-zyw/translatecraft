@@ -307,6 +307,11 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     queueMicrotask(() => daily("refresh").focus());
   }
   book("daily").onclick = document.getElementById("learn-daily").onclick = daily("refresh").onclick = () => reviewDaily();
+  el("study-word").onclick = () => {
+    if (!canLeave()) return;
+    reviewDaily();
+    daily("refresh").focus();
+  };
   const bookNames = { all: "全部词汇", ...examNames };
   let selectedBook = "all", bookPage = 1, bookSnapshot = null;
   function wordRow(item, snapshot) {
@@ -621,6 +626,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     current = material;
     candidate = proposal;
     const version = material.current_version;
+    el("study-word").hidden = kind !== "word" || !version;
     const draft = proposal || material.versions[0];
     library.hidden = true;
     editor.hidden = el("back").hidden = false;
