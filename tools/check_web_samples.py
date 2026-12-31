@@ -9,6 +9,7 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 
 from tools.check_web_practice import AppConfig, TranslationEngine, web_server
+from translatecraft.codex_worker import WorkerStreamError
 
 
 def check(browser, origin, screenshot):
@@ -80,6 +81,53 @@ def check(browser, origin, screenshot):
         print(f"{width}×{height}: zero automatic requests, preview, draft confirmation, explicit shortcut and settings passed")
 
 
+def check_login_failure(browser, origin):
+    page = browser.new_page()
+    outside = []
+    attempts = []
+
+    def local_only(route):
+        if route.request.url.startswith(origin + "/"):
+            route.continue_()
+        else:
+            outside.append(route.request.url)
+            route.abort()
+
+    def provider(**kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            return "已完成的译文", {}, "fixture"
+        if len(attempts) == 2:
+            raise WorkerStreamError(
+                "unexpected status 401 Unauthorized: sign-in expired; /fixture/private-config; fixture-auth-marker"
+            )
+        raise WorkerStreamError("The model does not exist or you do not have access to it.")
+
+    page.route("**/*", local_only)
+    page.goto(origin)
+    source = page.locator("#source-input")
+    source.fill("Synthetic translation to keep.")
+    result, error = page.locator("#gear1-prose"), page.locator("#error-banner")
+    with patch.object(TranslationEngine, "_run_turn", side_effect=provider):
+        source.press("Control+Enter")
+        expect(result).to_contain_text("已完成的译文")
+        page.locator("#regenerate-btn").click()
+        expect(error).to_contain_text("HTTP 401")
+        expect(error).to_contain_text("重新登录 Codex")
+        expect(error).not_to_contain_text("/fixture/private-config")
+        expect(error).not_to_contain_text("fixture-auth-marker")
+        expect(source).to_have_value("Synthetic translation to keep.")
+        expect(result).to_contain_text("已完成的译文")
+        error.get_by_role("button", name="查看运行设置").click()
+        expect(page.locator("#tab-settings")).to_be_focused()
+        assert len(attempts) == 2
+        page.locator("#regenerate-btn").click()
+        expect(error).to_contain_text("The model does not exist or you do not have access to it.")
+        assert len(attempts) == 3 and not outside
+    page.close()
+    print("Simulated Codex 401 retains the prior result, with no raw details, retry or model change")
+
+
 def main(executable, screenshot):
     external = []
     original_connect = socket.connect
@@ -102,7 +150,9 @@ def main(executable, screenshot):
             server = web_server.WorkbenchServer(cfg, engine, port=0, icon_path=root/"test.ico")
             browser = pw.chromium.launch(executable_path=executable)
             try:
-                check(browser, server.start(), screenshot)
+                origin = server.start()
+                check(browser, origin, screenshot)
+                check_login_failure(browser, origin)
                 assert not external, external
             finally:
                 browser.close()

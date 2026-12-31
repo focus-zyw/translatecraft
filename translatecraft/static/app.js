@@ -653,11 +653,15 @@
   }
 
   function showTranslationError(message) {
-    if (!/^(config\.json 中的 codex_path 无效：|未找到 Codex CLI。)/.test(message)) {
+    const missingCli = /^(config\.json 中的 codex_path 无效：|未找到 Codex CLI。)/.test(message);
+    const unauthorized = /^unexpected status 401 Unauthorized(?:[:\s]|$)/i.test(message);
+    if (!missingCli && !unauthorized) {
       els.errorBanner.textContent = `翻译失败：${message}`;
       return;
     }
-    els.errorBanner.textContent = "找不到本机 Codex CLI。请安装并登录 Codex，或检查本机配置文件中的 codex_path。原文已保留。";
+    els.errorBanner.textContent = unauthorized
+      ? "Codex 登录验证失败（HTTP 401）。请在本机重新登录 Codex CLI，然后手动开始互译。原文已保留。"
+      : "找不到本机 Codex CLI。请安装并登录 Codex，或检查本机配置文件中的 codex_path。原文已保留。";
     const settings = document.createElement("button");
     settings.className = "btn-subtle";
     settings.type = "button";
