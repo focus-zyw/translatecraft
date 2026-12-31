@@ -658,12 +658,19 @@
     </div>
   </dialog>
   <dialog id="final-dialog" aria-labelledby="final-title">
-    <div class="final-bar">
-      <h2 id="final-title">个人定稿</h2>
-      <button id="final-back" class="btn-ghost" type="button" hidden>全部定稿</button>
-      <button id="final-close" class="btn-ghost" type="button">关闭</button>
+    <div class="final-header">
+      <div class="final-bar">
+        <h2 id="final-title" tabindex="-1">个人定稿</h2>
+        <div id="final-editor-actions" class="final-bar" hidden>
+          <span id="final-draft-state" role="status" hidden>有未保存的内容</span>
+          <button id="final-save" class="btn-primary" type="button">保存定稿</button>
+          <button id="final-verify" class="btn-subtle" type="button" hidden>核对保存结果</button>
+        </div>
+        <button id="final-back" class="btn-ghost" type="button" hidden>全部定稿</button>
+        <button id="final-close" class="btn-ghost" type="button">关闭</button>
+      </div>
+      <div id="final-status" role="status"></div>
     </div>
-    <div id="final-status" role="status"></div>
     <section id="books-panel" hidden>
       <button id="books-verify" type="button" class="btn-subtle" hidden>核对本机词书状态</button>
       <div id="books-stats" role="group" aria-label="按词书查看掌握覆盖率"></div>
@@ -764,26 +771,27 @@
         <label for="final-notes">个人笔记<textarea id="final-notes" rows="2" maxlength="10000" placeholder="记录用法、易错点或记忆提示"></textarea></label>
       </div>
       <div class="final-bar">
-        <button id="final-save" class="btn-primary" type="button">保存定稿</button>
-        <button id="final-verify" class="btn-subtle" type="button" hidden>核对保存结果</button>
         <button id="final-copy" class="btn-subtle" type="button">复制译文</button>
         <button id="material-speak" class="btn-ghost" type="button" hidden title="使用当前朗读服务和语速">朗读英文</button>
         <button id="material-collect" class="btn-ghost" type="button">收录为例句</button>
-        <button id="final-export" class="btn-ghost" type="button">导出版本</button>
-        <button id="final-delete" class="btn-ghost" type="button">删除定稿</button>
       </div>
-      <div id="final-versions">
-      <h3>版本对比</h3>
-      <p class="telemetry-text">选择两个版本查看差异。右侧选中旧版后，可恢复为新版本。</p>
-      <div class="final-pair">
-        <div><select id="final-left" aria-label="对比基准"></select><div id="final-before" dir="auto"></div></div>
-        <div><select id="final-right" aria-label="对比版本"></select><div id="final-after" dir="auto"></div></div>
-      </div>
-      <div class="final-bar">
-        <span id="final-diff-note"></span>
-        <button id="final-restore" type="button" class="btn-subtle" hidden>恢复右侧版本</button>
-      </div>
-      </div>
+      <details id="final-versions" hidden>
+        <summary id="final-version-summary">版本历史与导出</summary>
+        <button id="final-export" class="btn-subtle" type="button">导出全部已保存版本</button>
+        <h3>版本对比</h3>
+        <p class="telemetry-text">选择两个版本查看差异。右侧选中旧版后，可恢复为新版本。</p>
+        <div class="final-pair">
+          <div><select id="final-left" aria-label="对比基准"></select><div id="final-before" dir="auto"></div></div>
+          <div><select id="final-right" aria-label="对比版本"></select><div id="final-after" dir="auto"></div></div>
+        </div>
+        <div class="final-bar">
+          <span id="final-diff-note" role="status"></span>
+          <button id="final-restore" type="button" class="btn-subtle" hidden>恢复右侧版本</button>
+        </div>
+        <div class="final-danger">
+          <button id="final-delete" class="btn-ghost" type="button">删除定稿</button>
+        </div>
+      </details>
     </section>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

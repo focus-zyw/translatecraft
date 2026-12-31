@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import expect, sync_playwright
 
 from tools.check_web_temporary import backend, speech_config, web_server
+from tools.check_web_versions import open_version_tools
 from translatecraft.storage import TranslationStore
 
 MATERIALS = re.compile(r"/api/materials(?:/edit)?$")
@@ -73,6 +74,8 @@ def check(root, browser):
             for page, action in zip(pages, ACTIONS, strict=True):
                 page.fill("#final-text", "未保存草稿")
                 page.fill("#final-notes", "Fixture draft note")
+                if action != "save":
+                    open_version_tools(page)
                 if action == "restore":
                     page.select_option("#final-right", "1")
                     expect(page.locator("#final-restore")).to_be_visible()

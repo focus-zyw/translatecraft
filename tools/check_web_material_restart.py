@@ -10,6 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from tools.backup_database import snapshot
 from tools.check_web_restart import backend
+from tools.check_web_versions import open_version_tools
 
 
 def check(root, page):
@@ -120,6 +121,7 @@ def check(root, page):
         for tab in stale:
             tab.fill("#final-text", draft)
             tab.fill("#final-notes", notes + " edited")
+            open_version_tools(tab)
             tab.select_option("#final-right", "1")
             expect(tab.locator("#final-restore")).to_be_visible()
 
@@ -155,6 +157,7 @@ def check(root, page):
         fresh.fill("#final-text", "新库第三版")
         fresh.click("#final-save")
         expect(fresh.locator("#final-title")).to_contain_text("V3")
+        open_version_tools(fresh)
         fresh.select_option("#final-right", "1")
         fresh.once("dialog", lambda d: d.accept())
         fresh.click("#final-restore")

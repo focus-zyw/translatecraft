@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from tools.check_harper import translation
+from tools.check_web_versions import open_version_tools
 from translatecraft import ecdict
 from translatecraft.config import AppConfig
 from translatecraft.engine import TranslationEngine
@@ -28,6 +29,7 @@ def check(page, origin):
     second.locator(".proof-detail button").first.click()
     second.locator(".final-variant").click()
     expect(draft).to_have_value("She goes to school.")
+    open_version_tools(page)
     expect(page.locator("#final-before del")).to_have_text("go")
     expect(page.locator("#final-after ins")).to_have_text("goes")
     page.click("#final-save")

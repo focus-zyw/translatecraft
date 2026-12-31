@@ -21,7 +21,13 @@ def open_material(browser, origin, version=2):
     return page
 
 
+def open_version_tools(page):
+    if not page.locator("#final-versions").evaluate("details => details.open"):
+        page.locator("#final-version-summary").click()
+
+
 def download(page):
+    open_version_tools(page)
     with page.expect_download() as event:
         page.click("#final-export")
     return json.loads(event.value.path().read_text(encoding="utf-8"))
@@ -63,6 +69,7 @@ def check(browser, origin, store):
 
     # A stale delete must not remove the newer revision.
     stale_delete.fill("#final-text", "Unpublished deletion draft")
+    open_version_tools(stale_delete)
     stale_delete.once("dialog", lambda d: d.accept())
     with stale_delete.expect_response("**/api/materials/edit") as response:
         stale_delete.click("#final-delete")
@@ -122,6 +129,7 @@ def check(browser, origin, store):
     for committed in (False, True):
         if committed:
             a = open_material(browser, origin, version=4)
+            open_version_tools(a)
         a.route("**/api/materials/edit", lose_delete)
         a.once("dialog", lambda d: d.accept())
         a.click("#final-delete")

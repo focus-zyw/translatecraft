@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect
 
 from tools.check_web_practice import run
+from tools.check_web_versions import open_version_tools
 from translatecraft.storage import TranslationStore
 
 
@@ -76,6 +77,7 @@ def remove(browser, origin, store):
         expect(page.locator("#final-notes")).to_have_value("Synthetic memory cue")
     b.fill("#final-notes", "Unpublished draft")
     a.once("dialog", lambda dialog: dialog.accept())
+    open_version_tools(a)
     a.click("#final-delete")
     expect(a.locator("#final-library")).to_be_visible()
     b.click("#final-save")

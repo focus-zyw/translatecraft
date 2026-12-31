@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect
 
 from tools.check_web_practice import run
+from tools.check_web_versions import open_version_tools
 
 
 def daily(browser, origin):
@@ -75,6 +76,7 @@ def check(browser, origin, store):
     expect(b.locator("#final-title")).to_contain_text("V3")
     assert request("get", id=mid)["material"]["versions"][0]["notes"] == "After grading"
     assert request()["reviewed"] == 1 and request()["new"] == 9
+    open_version_tools(b)
     b.click("#final-delete")
     expect(b.locator("#final-list button")).to_have_count(10)
     assert request("get", id=mid)["material"] is None

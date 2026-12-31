@@ -1968,11 +1968,22 @@ button.ipa-cell:hover, #ipa-sentence-btn[aria-expanded="true"] { background: var
 #material-correction small { color: var(--ink-secondary); }
 #syntax-explanation .save-study { margin-left: 10px; }
 .final-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.final-header { background: var(--bg-sheet); }
+@media (min-width: 621px) {
+  #final-dialog:has(#final-editor:not([hidden])) { scroll-padding-block-start: 110px; }
+  #final-dialog:has(#final-editor:not([hidden])) .final-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding-block: 4px;
+  }
+}
 #final-title { font-size: 1.15rem; margin: 0 auto 0 0; }
 #final-status, #final-meta, #final-diff-note, #final-list small, #final-page {
   color: var(--ink-secondary); font-size: .84rem;
 }
 #final-status { margin: 10px 0 14px; }
+#final-draft-state { color: var(--status-warn); font-size: .84rem; }
 #final-status.final-error, #final-delete { color: var(--status-err); }
 #final-dialog :is(input,textarea,select) {
   width: 100%;
@@ -1995,7 +2006,16 @@ button.ipa-cell:hover, #ipa-sentence-btn[aria-expanded="true"] { background: var
 .final-pair :is(del,ins) { border-radius: 3px; }
 .final-pair del { background: #612731; color: #ffd7d7; }
 .final-pair ins { background: #184b3d; color: #abffdc; }
-#final-delete, #final-restore { margin-left: auto; }
+#final-restore { margin-left: auto; }
+#final-versions { margin-top: 12px; border-top: 1px solid var(--border-subtle); }
+#final-versions summary {
+  cursor: pointer;
+  padding: 9px 4px;
+  color: var(--ink-primary);
+  border-radius: var(--radius-control);
+}
+#final-versions summary:hover { background: var(--bg-hover); }
+.final-danger { border-top: 1px solid var(--border-subtle); margin-top: 12px; padding-top: 8px; }
 #final-list { display: grid; gap: 8px; margin: 12px 0; }
 #final-list button {
   display: grid; gap: 5px; text-align: left; color: var(--ink-primary); padding: 12px;

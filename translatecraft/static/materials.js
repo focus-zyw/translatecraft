@@ -4,6 +4,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   const dialog = el("dialog"), editor = el("editor"), library = el("library");
   const daily = key => document.getElementById("daily-" + key);
   const shelf = key => document.getElementById("books-" + key);
+  const versions = el("versions"), editorActions = el("editor-actions");
   let pendingRead, wakeTimer, wakeAt, retries = 0;
   const retryDelays = [5000, 15000, 60000];
   function retryReview() {
@@ -61,18 +62,21 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   function dirty() {
     return !editor.hidden && snapshot() !== initial;
   }
+  function setEditorVisible(visible) {
+    editor.hidden = editorActions.hidden = !visible;
+    if (!visible) stopComparison();
+  }
   function canLeave() {
     return !busy && (!dirty() || confirm("放弃尚未保存的修改？"));
   }
   dialog.oncancel = event => { if (!canLeave()) event.preventDefault(); };
   el("close").onclick = () => { if (canLeave()) dialog.close(); };
   dialog.onclose = () => {
-    comparison?.abort();
+    stopComparison();
     leaveDaily();
     shelf("panel").hidden = true;
     generation++;
     clearTimeout(queryTimer);
-    clearTimeout(diffTimer);
   };
   window.addEventListener("beforeunload", event => {
     if (dialog.open && (dirty() || busy)) {
@@ -95,7 +99,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     if (!dialog.open) dialog.showModal();
     status(write ? "正在写入本机…" : "正在读取材料…");
     busy = write;
-    if (write) editor.inert = daily("panel").inert = shelf("panel").inert = true;
+    if (write) editorActions.inert = editor.inert = daily("panel").inert = shelf("panel").inert = true;
     let awaitingResponse = false, responseStatus;
     try {
       const body = JSON.stringify({ ...payload, kind });
@@ -146,7 +150,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       if (pendingRead === controller) pendingRead = null;
       if (token === generation && !shelf("panel").hidden) shelf("list").inert = false;
       if (write) {
-        editor.inert = daily("panel").inert = shelf("panel").inert = false;
+        editorActions.inert = editor.inert = daily("panel").inert = shelf("panel").inert = false;
         busy = false;
       }
     }
@@ -157,10 +161,10 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   const sourceNames = { web: "工作台", hud: "悬浮窗", extension: "浏览器扩展" };
   const origins = channels => channels.map(key => sourceNames[key]).filter(Boolean).join(" / ");
   function search(next = 0) {
-    comparison?.abort();
     leaveDaily();
     shelf("panel").hidden = true;
-    editor.hidden = el("back").hidden = true;
+    setEditorVisible(false);
+    el("back").hidden = true;
     library.hidden = false;
     el("title").textContent = "个人材料库";
     const name = books[kind][1];
@@ -230,7 +234,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     if (busy) return;
     clearTimeout(wakeTimer);
     wakeAt = undefined;
-    editor.hidden = library.hidden = true;
+    setEditorVisible(false);
+    library.hidden = true;
     daily("panel").hidden = el("back").hidden = false;
     el("title").textContent = "每日复习";
     el("back").textContent = "返回材料库";
@@ -463,7 +468,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   };
   book("books").onclick = document.getElementById("learn-books").onclick = () => {
     leaveDaily();
-    editor.hidden = library.hidden = true;
+    setEditorVisible(false);
+    library.hidden = true;
     el("back").hidden = shelf("panel").hidden = false;
     el("title").textContent = "词书中心";
     el("back").textContent = "返回材料库";
@@ -528,7 +534,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
   function openEditor(identity, proposal = null, query = "", selection = null) {
     el("back").textContent = "返回" + books[kind][0];
     if (!selection) {
-      editor.hidden = library.hidden = true;
+      setEditorVisible(false);
+      library.hidden = true;
       el("back").hidden = false;
     }
     const bind = selection ? {
@@ -591,7 +598,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
           const generated = isFinal() && !matches(match.content);
           left.value = generated ? "generated" : String(current.current_version);
           right.value = String(match.version);
-          compare();
+          if (versions.open) compare();
+          else versions.open = true;
           status("关键词命中 V" + match.version + (generated ? " 的生成稿" : "") + "，编辑框保留最新版。");
         }
       }
@@ -614,7 +622,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       typeof material.versions[0].content === "string";
   }
 
-  function show(material, proposal, message, backend) {
+  function show(material, proposal, message, backend, keepVersions = false) {
     el("verify").hidden = true;
     el("verify").onclick = null;
     editorBinding = validEditorMaterial(material) && instanceId(backend) && revisionToken(material.revision_token)
@@ -629,7 +637,8 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     el("study-word").hidden = kind !== "word" || !version;
     const draft = proposal || material.versions[0];
     library.hidden = true;
-    editor.hidden = el("back").hidden = false;
+    setEditorVisible(true);
+    el("back").hidden = false;
     const [title, name, label] = books[kind];
     el("title").textContent = version ? title + " · V" + version : "新建" + name;
     el("meta").textContent = isFinal() ? [direction(material), draft.gear + " 档", draft.variant, draft.model].filter(Boolean).join(" · ") :
@@ -652,11 +661,18 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     book("context-label").textContent = contextName();
     el("context").rows = study() ? 4 : 2;
     book("collect").hidden = !isFinal() || !version || Boolean(proposal);
-    el("versions").hidden = !isFinal() && !version;
+    versions.hidden = !isFinal() && !version;
+    if (!keepVersions || versions.hidden) {
+      versions.open = false;
+      el("before").textContent = el("after").textContent = el("diff-note").textContent = "";
+      el("restore").hidden = true;
+    }
+    el("version-summary").textContent = version ? "版本历史与导出" : "与原始生成稿对比";
     el("copy").textContent = isFinal() ? "复制译文" : "复制英文";
     el("delete").textContent = "删除" + name;
     for (const key of fields) input(key).value = draft[key] || "";
     initial = snapshot();
+    el("draft-state").hidden = version > 0;
     el("save").textContent = version ? "保存新版本" : "保存" + name;
     el("delete").hidden = el("export").hidden = !version;
     left.replaceChildren(new Option("原始生成稿", "generated"));
@@ -674,6 +690,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       "保存在本机，与模型缓存和互译记录分开管理。"), readOnly);
     compare();
     dialog.scrollTop = 0;
+    el("title").focus({preventScroll: true});
   }
   const revision = select => current.versions.find(v => v.version === Number(select.value));
   const draftValues = () => ({ ...values(), generated: (candidate || current.versions[0])?.generated });
@@ -697,7 +714,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       const data = await response.json();
       const item = data.revision;
       controller.signal.throwIfAborted();
-      if (current !== material || comparison !== controller || editor.hidden || !dialog.open) return;
+      if (current !== material || comparison !== controller || editor.hidden || !dialog.open || !versions.open) return;
       if (data.generation !== binding.generation || item?.material_id !== material.id || item.version !== version ||
           typeof item.content !== "string" || typeof item.generated !== "string") throw new Error("历史版本不匹配");
       material.versions.push(item);
@@ -710,16 +727,20 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       clearTimeout(timeout);
     }
   }
-  function compare() {
+  function stopComparison() {
     clearTimeout(diffTimer);
     comparison?.abort();
     comparison = null;
+  }
+  function compare() {
+    stopComparison();
+    if (editor.hidden || !dialog.open) return;
     book("correction").hidden = kind !== "mistake" || !field.value;
     if (!book("correction").hidden) {
       renderMaterialDiff(document.getElementById("mistake-before"), document.getElementById("mistake-after"),
         current.source_text, field.value);
     }
-    if (el("versions").hidden) return;
+    if (!versions.open || versions.hidden) return;
     if (current.version_index) {
       // Retain only the latest revision and the two selected for comparison.
       const selected = [Number(left.value), Number(right.value)].filter(Boolean);
@@ -741,12 +762,14 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     if (target) el("restore").textContent = "恢复 V" + target.version + " 为新版本";
     el("diff-note").textContent = renderMaterialDiff(el("before"), el("after"), before, after);
   }
+  versions.ontoggle = compare;
   left.onchange = right.onchange = compare;
   for (const key of fields) input(key).oninput = () => {
     editedFields.add(key);
+    el("draft-state").hidden = current.current_version > 0 && !dirty();
     clearTimeout(diffTimer);
     right.value = "edit";
-    diffTimer = setTimeout(compare, 140);
+    if (versions.open || kind === "mistake") diffTimer = setTimeout(compare, 140);
   };
   function write(action) {
     if (busy || editor.hidden || editorWriteBlocked || !current ||
@@ -792,7 +815,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
       }
       const message = data.unchanged ? "内容与最新版本相同，未重复保存。" :
         (action === "restore" ? "已恢复为 " : "已保存 ") + "V" + data.material.current_version;
-      show(data.material, null, message, data.generation);
+      show(data.material, null, message, data.generation, true);
     }, true, (uncertain, code) => {
       if (binding && (uncertain || code === 409 || code === 404 || code === 405)) {
         lockEditorWrites(editorWriteBlocked = true);
@@ -831,7 +854,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
             status("未能核对保存结果或编辑内容已变化。已保留草稿，请复制后再重新打开。", true);
             return;
           }
-          show(material, null, "已核对本机保存版本 V" + latest.version, data.generation);
+          show(material, null, "已核对本机保存版本 V" + latest.version, data.generation, true);
         });
       };
     });

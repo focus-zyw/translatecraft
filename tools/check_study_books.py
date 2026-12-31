@@ -6,6 +6,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from tests.test_reading_tutor import _TutorFakeWorker, EN_SENTENCE
 from tools.check_harper import translation
+from tools.check_web_versions import open_version_tools
 from translatecraft.config import AppConfig
 from translatecraft.engine import TranslationEngine
 from translatecraft.web_server import WorkbenchServer
@@ -91,6 +92,7 @@ def check(page, origin):
     page.wait_for_selector("#final-editor")
     expect(page.locator("#material-ai")).to_be_visible()
     assert page.locator("#final-dialog").evaluate("el => el.clientWidth === el.scrollWidth")
+    open_version_tools(page)
     page.select_option("#final-right", "1")
     page.once("dialog", lambda d: d.accept())
     page.click("#final-restore")

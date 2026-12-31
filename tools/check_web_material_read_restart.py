@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import expect, sync_playwright
 
 from tools.check_web_temporary import backend, speech_config, web_server
+from tools.check_web_versions import open_version_tools
 from translatecraft.storage import TranslationStore
 
 MATERIALS = re.compile(r"/api/materials(?:/edit)?$")
@@ -49,6 +50,7 @@ def check(root, browser):
         page = open_editor(browser, origin, "Original")
         page.fill("#final-text", "Unpublished draft")
         page.fill("#final-notes", "Unpublished notes")
+        open_version_tools(page)
     with backend(root, new, port=urlparse(origin).port) as current:
         assert current == origin
         downloads = []
@@ -72,6 +74,7 @@ def check(root, browser):
         expect(page.locator("#final-notes")).to_have_value("Unpublished notes")
 
         fresh = open_editor(browser, origin, "Replacement")
+        open_version_tools(fresh)
         requests = []
         fresh.on("request", lambda request: requests.append(urlparse(request.url).path) if MATERIALS.search(request.url) else None)
         fresh.on("download", lambda download: downloads.append(download))
