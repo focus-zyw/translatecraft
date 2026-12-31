@@ -703,6 +703,7 @@ kbd {
   color: var(--status-err);
   font-size: 0.875rem;
 }
+#error-banner { scroll-margin-block: 12px; }
 
 .empty-state {
   margin: auto 0;

@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 from socket import socket
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -61,8 +62,12 @@ def check(browser, origin, screenshot):
         assert translations == []
 
         # Ctrl+Enter still sends the explicit request through the real local HTTP API.
+        page.evaluate("window.scrollTo(0, 0)")
         source.press("Control+Enter")
         expect(error).to_contain_text("找不到本机 Codex CLI")
+        expect(error).to_be_in_viewport(ratio=1)
+        if width == 800:
+            expect(error).to_be_focused()
         expect(error).not_to_contain_text("missing-codex-fixture")
         expect(source).to_have_value("并发幂等锁")
         assert [payload["text"] for payload in translations] == ["并发幂等锁"]
@@ -77,6 +82,26 @@ def check(browser, origin, screenshot):
         expect(page.locator("#settings-dirty-badge")).to_be_visible()
         expect(source).to_have_value("并发幂等锁")
         assert len(translations) == 1 and not external
+        if width == 800:
+            release = Event()
+
+            def denied(**kwargs):
+                assert release.wait(10)
+                raise WorkerStreamError("unexpected status 403 Forbidden: fixture")
+
+            with patch.object(TranslationEngine, "_run_turn", side_effect=denied):
+                page.locator("#nav-translate").click()
+                source.fill("Stay in the learning view after a delayed failure.")
+                try:
+                    source.press("Control+Enter")
+                    expect(page.locator("#output-live")).to_have_attribute("aria-busy", "true")
+                    page.locator("#nav-learn").click()
+                    expect(page.locator("#tab-learning")).to_be_focused()
+                finally:
+                    release.set()
+                expect(error).to_contain_text("HTTP 403")
+                expect(page.locator("#tab-learning")).to_be_focused()
+            assert len(translations) == 2 and not external
         page.close()
         print(f"{width}×{height}: zero automatic requests, preview, draft confirmation, explicit shortcut and settings passed")
 

@@ -563,6 +563,8 @@
       state.abortController.abort();
     }
     const controller = new AbortController();
+    const workspace = els.sourceSheet.closest("main");
+    const initialScroll = workspace.contains(document.activeElement) ? window.scrollY : null;
     const previous = state.lastResult;
     state.abortController = controller;
     state.userAborted = false;
@@ -634,6 +636,15 @@
         showTranslationError(err.message);
         els.errorBanner.hidden = false;
         els.latencyBadge.textContent = restore ? "异常 · 保留上次译文" : "异常";
+        // On a stacked layout, reveal the error if the user is still at the translation.
+        const bounds = els.errorBanner.getBoundingClientRect();
+        const focus = document.activeElement;
+        if (initialScroll !== null && Math.abs(window.scrollY - initialScroll) < 1 &&
+            (workspace.contains(focus) || focus === document.body) && !document.querySelector("dialog[open]") &&
+            (bounds.top < 0 || bounds.bottom > window.innerHeight)) {
+          els.errorBanner.scrollIntoView({block: "nearest", inline: "nearest"});
+          els.errorBanner.focus({preventScroll: true});
+        }
       }
     } finally {
       if (state.abortController !== controller) return;
