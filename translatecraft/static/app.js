@@ -655,13 +655,24 @@
   function showTranslationError(message) {
     const missingCli = /^(config\.json 中的 codex_path 无效：|未找到 Codex CLI。)/.test(message);
     const unauthorized = /^unexpected status 401 Unauthorized(?:[:\s]|$)/i.test(message);
-    if (!missingCli && !unauthorized) {
+    const forbidden = /^unexpected status 403 Forbidden(?:[:\s]|$)/i.test(message);
+    const unavailableModel = /^The (?:requested )?model\b[^\r\n]* does not exist or you do not have access to it\b/i.test(message) ||
+      (/^unexpected status 404 Not Found:/i.test(message) && /"code"\s*:\s*"model_not_found"/.test(message));
+    let guidance;
+    if (missingCli) {
+      guidance = "找不到本机 Codex CLI。请安装并登录 Codex，或检查本机配置文件中的 codex_path。原文已保留。";
+    } else if (unauthorized) {
+      guidance = "Codex 登录验证失败（HTTP 401）。请在本机重新登录 Codex CLI，然后手动开始互译。原文已保留。";
+    } else if (forbidden) {
+      guidance = "Codex 拒绝访问（HTTP 403）。请检查当前账号和模型访问权限，然后手动开始互译。原文已保留。";
+    } else if (unavailableModel) {
+      guidance = "模型不可用或当前账号无权访问。请在运行设置中核对模型名称和账号权限。原文已保留。";
+    }
+    if (!guidance) {
       els.errorBanner.textContent = `翻译失败：${message}`;
       return;
     }
-    els.errorBanner.textContent = unauthorized
-      ? "Codex 登录验证失败（HTTP 401）。请在本机重新登录 Codex CLI，然后手动开始互译。原文已保留。"
-      : "找不到本机 Codex CLI。请安装并登录 Codex，或检查本机配置文件中的 codex_path。原文已保留。";
+    els.errorBanner.textContent = guidance;
     const settings = document.createElement("button");
     settings.className = "btn-subtle";
     settings.type = "button";

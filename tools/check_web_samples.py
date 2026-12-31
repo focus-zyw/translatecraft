@@ -81,7 +81,7 @@ def check(browser, origin, screenshot):
         print(f"{width}×{height}: zero automatic requests, preview, draft confirmation, explicit shortcut and settings passed")
 
 
-def check_login_failure(browser, origin):
+def check_translation_failures(browser, origin):
     page = browser.new_page()
     outside = []
     attempts = []
@@ -93,15 +93,23 @@ def check_login_failure(browser, origin):
             outside.append(route.request.url)
             route.abort()
 
+    failures = [
+        ("unexpected status 401 Unauthorized: sign-in expired; /fixture/private-config; fixture-auth-marker",
+         "HTTP 401", "重新登录 Codex"),
+        ("unexpected status 403 Forbidden: /fixture/private-config; fixture-auth-marker",
+         "HTTP 403", "账号和模型访问权限"),
+        ('unexpected status 404 Not Found: {"error":{"code":"model_not_found","message":"fixture-auth-marker"}}',
+         "模型不可用", "核对模型名称"),
+        ("The model does not exist or you do not have access to it.", "模型不可用", "核对模型名称"),
+    ]
+
     def provider(**kwargs):
         attempts.append(1)
         if len(attempts) == 1:
             return "已完成的译文", {}, "fixture"
-        if len(attempts) == 2:
-            raise WorkerStreamError(
-                "unexpected status 401 Unauthorized: sign-in expired; /fixture/private-config; fixture-auth-marker"
-            )
-        raise WorkerStreamError("The model does not exist or you do not have access to it.")
+        if len(attempts) <= len(failures) + 1:
+            raise WorkerStreamError(failures[len(attempts) - 2][0])
+        raise WorkerStreamError("模型未返回有效译文，请重试。")
 
     page.route("**/*", local_only)
     page.goto(origin)
@@ -111,21 +119,22 @@ def check_login_failure(browser, origin):
     with patch.object(TranslationEngine, "_run_turn", side_effect=provider):
         source.press("Control+Enter")
         expect(result).to_contain_text("已完成的译文")
+        for count, (_, label, guidance) in enumerate(failures, start=2):
+            page.locator("#regenerate-btn").click()
+            expect(error).to_contain_text(label)
+            expect(error).to_contain_text(guidance)
+            expect(error).not_to_contain_text("/fixture/private-config")
+            expect(error).not_to_contain_text("fixture-auth-marker")
+            expect(source).to_have_value("Synthetic translation to keep.")
+            expect(result).to_contain_text("已完成的译文")
+            error.get_by_role("button", name="查看运行设置").click()
+            expect(page.locator("#tab-settings")).to_be_focused()
+            assert len(attempts) == count
         page.locator("#regenerate-btn").click()
-        expect(error).to_contain_text("HTTP 401")
-        expect(error).to_contain_text("重新登录 Codex")
-        expect(error).not_to_contain_text("/fixture/private-config")
-        expect(error).not_to_contain_text("fixture-auth-marker")
-        expect(source).to_have_value("Synthetic translation to keep.")
-        expect(result).to_contain_text("已完成的译文")
-        error.get_by_role("button", name="查看运行设置").click()
-        expect(page.locator("#tab-settings")).to_be_focused()
-        assert len(attempts) == 2
-        page.locator("#regenerate-btn").click()
-        expect(error).to_contain_text("The model does not exist or you do not have access to it.")
-        assert len(attempts) == 3 and not outside
+        expect(error).to_contain_text("模型未返回有效译文，请重试。")
+        assert len(attempts) == len(failures) + 2 and not outside
     page.close()
-    print("Simulated Codex 401 retains the prior result, with no raw details, retry or model change")
+    print("401, 403 and two unavailable-model shapes retain the previous result and give safe guidance")
 
 
 def main(executable, screenshot):
@@ -152,7 +161,7 @@ def main(executable, screenshot):
             try:
                 origin = server.start()
                 check(browser, origin, screenshot)
-                check_login_failure(browser, origin)
+                check_translation_failures(browser, origin)
                 assert not external, external
             finally:
                 browser.close()
