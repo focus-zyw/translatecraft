@@ -1638,6 +1638,23 @@
     els.tabSettings.addEventListener("click", () => selectTab("settings"));
   }
 
+  function focusWorkbenchSection(target) {
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "start"});
+  }
+  for (const id of ["nav-translate", "learn-lookup"]) {
+    const link = document.getElementById(id);
+    link.addEventListener("click", event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      focusWorkbenchSection(document.getElementById(link.hash.slice(1)));
+    });
+  }
+  document.getElementById("nav-learn").addEventListener("click", () => {
+    selectTab("learning");
+    focusWorkbenchSection(document.getElementById("tab-learning"));
+  });
+
   const tabOrder = [
     { key: "glossary", el: els.tabGlossary },
     { key: "history", el: els.tabHistory },

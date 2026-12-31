@@ -221,7 +221,7 @@ function createMaterialLibrary(speak, wordDetails, renderMarkdown, workbenchStat
     el("query").focus();
   }
   el("open").onclick = () => browse("final");
-  book("open").onclick = () => browse("word");
+  book("open").onclick = document.getElementById("nav-library").onclick = () => browse("word");
   const ratingNames = { again: "忘了", hard: "困难", good: "记住了", easy: "轻松" };
   const dueDate = seconds => new Date(seconds * 1000).toLocaleString("zh-CN", {
     month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,

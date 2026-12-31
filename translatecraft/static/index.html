@@ -52,7 +52,13 @@
       </div>
     </header>
 
-    <main id="main-content" class="desk-grid">
+    <nav class="workbench-nav" aria-label="工作台导航">
+      <a id="nav-translate" class="btn-ghost" href="#main-content">翻译</a>
+      <button id="nav-learn" class="btn-ghost" type="button" aria-controls="panel-learning">学习</button>
+      <button id="nav-library" class="btn-ghost" type="button" aria-haspopup="dialog">资料库</button>
+    </nav>
+
+    <main id="main-content" class="desk-grid" tabindex="-1">
       <!-- Left Source Sheet -->
       <section id="source-sheet" class="sheet sheet-source" aria-labelledby="source-heading">
         <div class="sheet-bar">
@@ -432,6 +438,7 @@
         <div class="learn-actions">
           <button id="learn-daily" class="btn-primary" type="button" aria-haspopup="dialog">每日复习</button>
           <button id="learn-books" class="btn-subtle" type="button" aria-haspopup="dialog">词书中心</button>
+          <a id="learn-lookup" class="btn-subtle" href="#ipa-word">查词与音标</a>
           <button id="learn-review" class="btn-subtle" type="button">查看收藏复习</button>
           <button id="learn-train" class="btn-subtle" type="button">去跟读</button>
           <span id="learn-saved"></span>

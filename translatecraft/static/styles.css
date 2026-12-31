@@ -60,6 +60,7 @@ html {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   scrollbar-color: var(--border-control) var(--bg-housing);
+  scroll-padding-block-start: 56px;
 }
 
 body {
@@ -171,8 +172,36 @@ kbd {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workbench-nav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  margin-block: -8px;
+  padding: 5px;
+  background: var(--bg-sheet);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+}
+
+.workbench-nav .btn-ghost {
+  min-height: 34px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--ink-primary);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+#learn-lookup {
+  min-height: 34px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  text-decoration: none;
 }
 
 .brand-cluster {
