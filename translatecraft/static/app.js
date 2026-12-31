@@ -631,7 +631,7 @@
           showToast("已中止当前互译");
         }
       } else {
-        els.errorBanner.textContent = `翻译失败：${err.message}`;
+        showTranslationError(err.message);
         els.errorBanner.hidden = false;
         els.latencyBadge.textContent = restore ? "异常 · 保留上次译文" : "异常";
       }
@@ -650,6 +650,23 @@
       }
       els.submitLabel.textContent = "开始互译";
     }
+  }
+
+  function showTranslationError(message) {
+    if (!/^(config\.json 中的 codex_path 无效：|未找到 Codex CLI。)/.test(message)) {
+      els.errorBanner.textContent = `翻译失败：${message}`;
+      return;
+    }
+    els.errorBanner.textContent = "找不到本机 Codex CLI。请安装并登录 Codex，或检查本机配置文件中的 codex_path。原文已保留。";
+    const settings = document.createElement("button");
+    settings.className = "btn-subtle";
+    settings.type = "button";
+    settings.textContent = "查看运行设置";
+    settings.onclick = () => {
+      selectTab("settings", !state.savedSettings);
+      focusWorkbenchSection(els.tabSettings);
+    };
+    els.errorBanner.append(" ", settings);
   }
 
   function abortActiveTranslation() {
@@ -1513,7 +1530,7 @@
   });
   setInterval(() => { if (!document.hidden && !learning.hidden) refreshLearning(); }, 5000);
 
-  function selectTab(tabName) {
+  function selectTab(tabName, reloadSettings = true) {
     setShelfCollapsed(false, true);
     const tabs = [
       { key: "learning", tab: document.getElementById("tab-learning"), panel: learning, hint: "三端训练与收藏复习 · 本机统计" },
@@ -1534,7 +1551,7 @@
     }
     if (tabName === "history") refreshHistory();
     if (tabName === "learning") refreshLearning();
-    if (tabName === "settings") refreshSettings();
+    if (tabName === "settings" && reloadSettings) refreshSettings();
   }
 
   // Event bindings
@@ -1622,12 +1639,19 @@
     refreshStatus();
   });
 
-  document.querySelectorAll(".sample-chip").forEach((chip) => {
+  document.querySelectorAll("[data-sample], [data-sample-md]").forEach((chip) => {
     chip.addEventListener("click", () => {
-      els.sourceInput.value = chip.dataset.sampleMd ? SAMPLE_MARKDOWN : chip.dataset.sample || "";
-      state.direction = "auto";
-      updateCounter();
-      runTranslate(false);
+      const markdown = Boolean(chip.dataset.sampleMd);
+      const sample = markdown ? SAMPLE_MARKDOWN : chip.dataset.sample;
+      const current = els.sourceInput.value;
+      if (sample !== current) {
+        if (current && !window.confirm("用示例替换当前原文和译文吗？")) return;
+        els.sourceInput.value = sample;
+        state.direction = "auto";
+        updateCounter();
+      }
+      if (markdown !== state.sourcePreview) setSourcePreview(markdown);
+      showToast("示例已填入。点击「开始互译」或按 Ctrl+Enter 翻译。");
     });
   });
 
